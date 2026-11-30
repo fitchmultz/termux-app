@@ -18,7 +18,7 @@ No tmux is required. Each pane owns its terminal view, PTY size, scroll position
 
 ## Adaptive extra keys
 
-The default keys keep the same two rows on normal portrait and unfolded screens, and automatically compact into a single horizontally scrollable 48dp row when available window height drops below 320dp (such as cover-screen landscape with the soft keyboard open). They form a compact right-aligned group rather than stretching across the inner display. Width follows the rendered labels and at least 48dp touch targets; row height is at least 48dp. Custom matrices retain their configured rows and full-width layout.
+The default keys keep the same two rows on normal portrait and unfolded screens, and automatically compact into a single horizontally scrollable 48dp row when usable window height (after system bar and IME insets) drops below 336dp (48dp header + 96dp two-row controls + 192dp terminal budget, such as cover-screen landscape with the soft keyboard open). They form a compact right-aligned group rather than stretching across the inner display. Width follows the rendered labels and at least 48dp touch targets; row height is at least 48dp. Custom matrices retain their configured rows and full-width layout.
 
 | Ctrl / previous session | Alt / next session | Up / PageUp | Esc | Tab | Sessions |
 | --- | --- | --- | --- | --- | --- |

@@ -42,7 +42,7 @@
 
         <!-- Extra keys colors. -->
         <item name="extraKeysButtonTextColor">@color/fold_chrome_on_surface</item>
-        <item name="extraKeysButtonActiveTextColor">@color/fold_chrome_accent</item>
+        <item name="extraKeysButtonActiveTextColor">@color/fold_chrome_accent_text</item>
         <item name="extraKeysButtonBackgroundColor">@color/fold_chrome_surface</item>
         <item name="extraKeysButtonActiveBackgroundColor">@color/fold_chrome_surface_elevated</item>
     </style>

@@ -191,6 +191,14 @@ public class FoldControlsTest {
         int surfaceBg = ContextCompat.getColor(activity, R.color.fold_chrome_surface);
         int accentText = ContextCompat.getColor(activity, R.color.fold_chrome_accent_text);
         assertTrue("Accent text on chrome surface meets WCAG AA contrast", ColorUtils.calculateContrast(accentText, surfaceBg) >= 4.5);
+        android.util.TypedValue activeTextTv = new android.util.TypedValue();
+        android.util.TypedValue activeBgTv = new android.util.TypedValue();
+        activity.getTheme().resolveAttribute(com.termux.shared.R.attr.extraKeysButtonActiveTextColor, activeTextTv, true);
+        activity.getTheme().resolveAttribute(com.termux.shared.R.attr.extraKeysButtonActiveBackgroundColor, activeBgTv, true);
+        int activeKeyText = activeTextTv.resourceId != 0 ? ContextCompat.getColor(activity, activeTextTv.resourceId) : activeTextTv.data;
+        int activeKeyBg = activeBgTv.resourceId != 0 ? ContextCompat.getColor(activity, activeBgTv.resourceId) : activeBgTv.data;
+        assertTrue("Active extra-key text meets WCAG AA contrast on active button surface",
+            ColorUtils.calculateContrast(activeKeyText, activeKeyBg) >= 4.5);
         android.widget.EditText legacyInput = (android.widget.EditText) android.view.LayoutInflater.from(activity)
             .inflate(R.layout.view_terminal_toolbar_text_input, null);
         assertTrue("Legacy toolbar text input meets WCAG AA contrast on chrome surface",
@@ -212,6 +220,12 @@ public class FoldControlsTest {
         assertFalse(panes.isShowingBoth());
         assertTrue(panes.isPaired());
         assertEquals(View.VISIBLE, headerRestore.getVisibility());
+        // Growing back just past the 288dp vertical split floor (plus 96dp two-row toolbar = 384dp
+        // root height -> 294dp pane budget, or 246dp while the 48dp single-pane header is showing)
+        // must restore split immediately without a 48dp dead band from the single-pane header.
+        TerminalPaneLayoutTest.size(root, 900, 390);
+        assertTrue("Vertical split restores cleanly without a 48dp single-pane header dead band", panes.isShowingBoth());
+        assertEquals(View.GONE, header.getVisibility());
         TerminalPaneLayoutTest.size(root, 900, 650);
         assertTrue(panes.isShowingBoth());
     }

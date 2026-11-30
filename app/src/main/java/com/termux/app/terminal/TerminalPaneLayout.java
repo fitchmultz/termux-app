@@ -331,7 +331,13 @@ public final class TerminalPaneLayout extends LinearLayout {
         }
         boolean tight = false;
         if (MeasureSpec.getMode(heightSpec) != MeasureSpec.UNSPECIFIED) {
-            float heightDp = MeasureSpec.getSize(heightSpec) / density;
+            int measuredHeightPx = MeasureSpec.getSize(heightSpec);
+            int reclaimableHeaderPx = (measuredHeightPx > 0
+                && singlePaneHeader != null
+                && singlePaneHeader.getVisibility() == VISIBLE)
+                ? Math.max(singlePaneHeader.getMeasuredHeight(), dp((int) PANE_HEADER_DP))
+                : 0;
+            float heightDp = (measuredHeightPx + reclaimableHeaderPx) / density;
             float minHeightDp = getOrientation() == VERTICAL ? MIN_VERTICAL_SPLIT_HEIGHT_DP : MIN_HORIZONTAL_SPLIT_HEIGHT_DP;
             tight = heightDp > 0 && heightDp < minHeightDp;
         }
