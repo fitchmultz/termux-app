@@ -175,8 +175,10 @@ public final class EvidenceDock {
                 message(R.string.evidence_no_bracketed_paste);
                 return;
             }
-            target.getEmulator().paste(payload);
-            if (send) target.write("\r");
+            if (!target.getEmulator().tryPaste(payload, send ? "\r" : null)) {
+                message(R.string.evidence_delivery_failed);
+                return;
+            }
             editor.setText("");
             draft(target.mHandle).files.clear();
             saveDraft();
@@ -370,7 +372,7 @@ public final class EvidenceDock {
         state.putParcelable("evidence_pending_share", pendingShare);
         state.putString("evidence_picker_target", mPicker == null ? null : mPicker.handle);
         state.putString("evidence_picker_label", mPicker == null ? null : mPicker.label);
-        state.putBoolean("evidence_visible", activity.findViewById(R.id.terminal_toolbar_stacked_text_input_row).getVisibility() == View.VISIBLE);
+        state.putBoolean("evidence_visible", activity.isEvidenceDockVisible());
     }
 
     public void restoreState(Bundle state) {

@@ -677,7 +677,11 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         final boolean showNow = mPreferences.toogleShowTerminalToolbar();
         Logger.showToast(this, (showNow ? getString(R.string.msg_enabling_terminal_toolbar) : getString(R.string.msg_disabling_terminal_toolbar)), true);
         terminalToolbarContainer.setVisibility(showNow ? View.VISIBLE : View.GONE);
-        if (showNow && isTerminalToolbarTextInputViewSelected()) {
+        if (!showNow) {
+            View stackedTextInputRow = findViewById(R.id.terminal_toolbar_stacked_text_input_row);
+            if (stackedTextInputRow != null) stackedTextInputRow.setVisibility(View.GONE);
+            if (mTerminalView != null) mTerminalView.requestFocus();
+        } else if (isTerminalToolbarTextInputViewSelected()) {
             // Focus the text input view if just revealed.
             EditText textInputView = getTerminalToolbarTextInputView();
             if (textInputView != null) textInputView.requestFocus();
@@ -1009,8 +1013,14 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
     }
 
     private boolean isTerminalToolbarTextInputStackedVisible() {
+        return isEvidenceDockVisible();
+    }
+
+    public boolean isEvidenceDockVisible() {
+        View container = getTerminalToolbarContainer();
         View stackedTextInputRow = findViewById(R.id.terminal_toolbar_stacked_text_input_row);
-        return stackedTextInputRow != null &&
+        return container != null && container.getVisibility() == View.VISIBLE &&
+            stackedTextInputRow != null &&
             stackedTextInputRow.getVisibility() == View.VISIBLE;
     }
 

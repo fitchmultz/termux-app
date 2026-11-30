@@ -49,5 +49,6 @@
     <string name="evidence_empty">The draft is empty.</string>
     <string name="evidence_file_note">Files are local paths, not uploads. The receiving program must support reading them.</string>
     <string name="evidence_delivered">Draft inserted. Imported files remain in private storage.</string>
+    <string name="evidence_delivery_failed">Could not send to terminal; draft kept.</string>
     <string name="evidence_changed_target">The target changed or exited. Nothing was sent.</string>
 </resources>

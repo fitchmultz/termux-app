@@ -110,6 +110,31 @@ public class ExtraKeysEditorTest {
     }
 
     @Test
+    public void saveStripsEmptyRowsAndScrollsHelpAndActionsAboveStickyBar() throws Exception {
+        ActivityController<ExtraKeysActivity> controller = Robolectric.buildActivity(ExtraKeysActivity.class).setup();
+        ExtraKeysActivity activity = controller.get();
+        tap(activity, "Add row");
+        tap(activity, "Save");
+        ExtraKeyButton[][] keys = new ExtraKeysInfo(ExtraKeysLayout.saved(activity), "default",
+            ExtraKeysConstants.CONTROL_CHARS_ALIASES).getMatrix();
+        assertEquals("Empty trailing row must be pruned on Save", 2, keys.length);
+        controller.pause().stop().destroy();
+
+        controller = Robolectric.buildActivity(ExtraKeysActivity.class).setup();
+        activity = controller.get();
+        android.widget.ScrollView scroll = null;
+        ViewGroup screen = (ViewGroup) ((ViewGroup) root(activity)).getChildAt(0);
+        for (int i = 0; i < screen.getChildCount(); i++) {
+            if (screen.getChildAt(i) instanceof android.widget.ScrollView) scroll = (android.widget.ScrollView) screen.getChildAt(i);
+        }
+        assertNotNull(scroll);
+        assertFalse("Add row should scroll inside ScrollView", text(scroll, "Add row").isEmpty());
+        assertTrue("Save stays outside ScrollView in sticky footer", text(scroll, "Save").isEmpty());
+        assertFalse("Save stays visible in root screen", text(screen, "Save").isEmpty());
+        controller.pause().stop().destroy();
+    }
+
+    @Test
     @Config(qualifiers = "w400dp-h800dp-night-mdpi")
     public void customKeyTextSurvivesRotationAndCancelDoesNotSave() throws Exception {
         ActivityController<ExtraKeysActivity> controller = Robolectric.buildActivity(ExtraKeysActivity.class).setup();

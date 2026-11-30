@@ -60,18 +60,17 @@ public final class ExtraKeysActivity extends AppCompatActivity {
             return;
         }
         LinearLayout screen = column();
+        screen.setFitsSystemWindows(true);
         setContentView(screen);
-        TextView heading = new TextView(this);
-        heading.setText(R.string.controls_title);
-        heading.setTextSize(20);
-        screen.addView(heading);
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout body = column();
+        body.setPadding(0, 0, 0, 0);
         TextView help = new TextView(this);
         help.setText(R.string.controls_instructions);
-        screen.addView(help);
-        ScrollView scroll = new ScrollView(this);
+        body.addView(help);
         rows = column();
-        scroll.addView(rows);
-        screen.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        rows.setPadding(0, 0, 0, 0);
+        body.addView(rows);
         LinearLayout actions = new LinearLayout(this);
         actions.addView(button(getString(R.string.controls_add_row), v -> { layout.addRow(); changed(); }));
         actions.addView(button(getString(R.string.controls_reset), v -> new AlertDialog.Builder(this)
@@ -82,14 +81,16 @@ public final class ExtraKeysActivity extends AppCompatActivity {
                     render();
                 } catch (JSONException e) { message(R.string.controls_invalid); }
             }).show()));
-        screen.addView(actions);
+        body.addView(actions);
+        scroll.addView(body);
+        screen.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
         LinearLayout finish = new LinearLayout(this);
-        finish.addView(button(getString(android.R.string.cancel), v -> finish()));
+        finish.addView(button(getString(android.R.string.cancel), v -> finish()), new LinearLayout.LayoutParams(0, -2, 1));
         finish.addView(button(getString(R.string.controls_save), v -> {
             boolean saved = useFile ? ExtraKeysLayout.useFile(this) : layout.save(this);
             if (saved) { setResult(RESULT_OK); finish(); }
             else message(R.string.controls_save_failed);
-        }));
+        }), new LinearLayout.LayoutParams(0, -2, 1));
         screen.addView(finish);
         render();
         if (state != null && state.getInt("customRow", -1) >= 0) {

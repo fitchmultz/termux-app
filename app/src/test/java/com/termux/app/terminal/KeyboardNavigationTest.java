@@ -564,6 +564,21 @@ public class KeyboardNavigationTest {
         idle();
         assertSame(second, activity.getCurrentSession());
         assertFalse(Shadows.shadowOf(input).isSoftInputVisible());
+
+        // Tapping the other pane's header must not pop the hidden soft keyboard when show-soft-keyboard-on-navigation=false.
+        android.view.ViewGroup otherPane = (android.view.ViewGroup) activity.getTerminalPanes().getChildAt(2);
+        android.view.ViewGroup otherHeader = (android.view.ViewGroup) otherPane.getChildAt(0);
+        otherHeader.getChildAt(0).performClick();
+        idle();
+        assertSame(first, activity.getCurrentSession());
+        assertFalse("Pane header tap must not pop hidden soft keyboard", Shadows.shadowOf(input).isSoftInputVisible());
+
+        // Hiding the terminal toolbar must also hide the Evidence Dock so Back/state agree with visibility.
+        activity.showEvidenceDock();
+        assertTrue(activity.isEvidenceDockVisible());
+        activity.toggleTerminalToolbar();
+        assertFalse("Hiding toolbar must collapse Evidence Dock", activity.isEvidenceDockVisible());
+        assertEquals(View.GONE, activity.findViewById(com.termux.R.id.terminal_toolbar_stacked_text_input_row).getVisibility());
         controller.pause().stop().destroy();
     }
 }

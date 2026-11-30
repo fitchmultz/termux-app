@@ -4156,6 +4156,16 @@ public final class TerminalEmulator implements TerminalRendererState {
 
     /** If DECSET 2004 is set, prefix paste with "\033[200~" and suffix with "\033[201~". */
     public void paste(String text) {
+        tryPaste(text, null);
+    }
+
+    /** Atomically admit a sanitized paste (with optional bracketed framing). */
+    public boolean tryPaste(String text) {
+        return tryPaste(text, null);
+    }
+
+    /** Atomically admit a sanitized paste plus optional trailing sequence (e.g. "\r") in one write. */
+    public boolean tryPaste(String text, String suffix) {
         // First: Always remove escape key and C1 control characters [0x80,0x9F]:
         text = text.replaceAll("(\u001B|[\u0080-\u009F])", "");
         // Second: Replace all newlines (\n) or CRLF (\r\n) with carriage returns (\r).
@@ -4165,7 +4175,12 @@ public final class TerminalEmulator implements TerminalRendererState {
         boolean bracketed = isDecsetInternalBitSet(DECSET_BIT_BRACKETED_PASTE_MODE);
         // One admission event: a full input ring must not leave a partial paste frame behind.
         if (bracketed) text = "\033[200~" + text + "\033[201~";
+        if (suffix != null) text = text + suffix;
+        if (mSession instanceof TerminalSession) {
+            return ((TerminalSession) mSession).tryWrite(text);
+        }
         mSession.write(text);
+        return true;
     }
 
     /** Immutable, visible-row-only presentation retained during one synchronized frame. */

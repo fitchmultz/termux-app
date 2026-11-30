@@ -736,7 +736,8 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
         for (TerminalView terminal : mActivity.getTerminalViews()) {
             terminal.setOnFocusChangeListener((view, hasFocus) -> {
                 if (hasFocus) mActivity.getTerminalPanes().activate((TerminalView) view);
-                boolean suppressShow = mKeyboard.suppressesAutomaticShow();
+                boolean suppressShow = mKeyboard.suppressesAutomaticShow() ||
+                    !mActivity.getProperties().shouldShowSoftKeyboardOnNavigation();
                 view.post(() -> {
                     boolean inputFocused = mActivity.isTerminalToolbarTextInputViewSelected();
                     for (TerminalView pane : mActivity.getTerminalViews()) inputFocused |= pane.hasFocus();
