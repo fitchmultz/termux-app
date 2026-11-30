@@ -33,7 +33,7 @@ done
 
 # Gradle's client JVM must start before evaluating build.gradle toolchains; keg-only
 # Homebrew openjdk@21 on macOS is not registered with /usr/libexec/java_home.
-if [ -z "${JAVA_HOME:-}" ] && ! java -version >/dev/null 2>&1; then
+if [ -z "${JAVA_HOME:-}" ]; then
   if command -v brew >/dev/null 2>&1 && [ -d "$(brew --prefix openjdk@21 2>/dev/null)/libexec/openjdk.jdk/Contents/Home" ]; then
     export JAVA_HOME="$(brew --prefix openjdk@21)/libexec/openjdk.jdk/Contents/Home"
   elif command -v mise >/dev/null 2>&1 && mise where java@temurin-21 >/dev/null 2>&1; then
