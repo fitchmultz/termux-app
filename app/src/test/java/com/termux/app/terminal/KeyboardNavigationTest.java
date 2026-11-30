@@ -573,6 +573,23 @@ public class KeyboardNavigationTest {
         assertSame(first, activity.getCurrentSession());
         assertFalse("Pane header tap must not pop hidden soft keyboard", Shadows.shadowOf(input).isSoftInputVisible());
 
+        // Even with the legacy toolbar ViewPager on page 1 (text-input page), tapping a pane header must not pop a hidden IME.
+        activity.getTerminalToolbarViewPager().setCurrentItem(1, false);
+        idle();
+        input.hideSoftInputFromWindow(activity.getTerminalView().getWindowToken(), 0);
+        assertFalse(Shadows.shadowOf(input).isSoftInputVisible());
+        android.view.ViewGroup primaryPane = (android.view.ViewGroup) activity.getTerminalPanes().getChildAt(0);
+        android.view.ViewGroup primaryHeader = (android.view.ViewGroup) primaryPane.getChildAt(0);
+        primaryHeader.getChildAt(0).performClick();
+        idle();
+        assertTrue(activity.getTerminalView().hasFocus());
+        assertFalse("Pane header tap must not pop hidden soft keyboard when legacy pager is on page 1",
+            Shadows.shadowOf(input).isSoftInputVisible());
+        activity.getTerminalToolbarViewPager().setCurrentItem(0, false);
+        idle();
+        input.hideSoftInputFromWindow(activity.getTerminalView().getWindowToken(), 0);
+        assertFalse(Shadows.shadowOf(input).isSoftInputVisible());
+
         // Hiding the terminal toolbar must also hide the Evidence Dock so Back/state agree with visibility.
         activity.toggleTerminalToolbarTextInput();
         assertTrue(activity.isEvidenceDockVisible());
