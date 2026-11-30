@@ -20,41 +20,93 @@
             android:id="@+id/drawer_layout"
             android:layout_width="match_parent"
             android:layout_alignParentTop="true"
-            android:layout_above="@+id/terminal_toolbar_container"
+            android:layout_alignParentBottom="true"
             android:layout_height="match_parent">
 
-            <LinearLayout
+            <RelativeLayout
                 android:layout_width="match_parent"
-                android:layout_height="match_parent"
-                android:orientation="vertical">
+                android:layout_height="match_parent">
 
                 <LinearLayout
                     android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:minHeight="32dp"
-                    android:orientation="horizontal"
-                    android:gravity="end"
-                    android:background="#161B22">
-                    <TextView
-                        android:id="@+id/terminal_session_title"
-                        android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_alignParentTop="true"
+                    android:layout_above="@+id/terminal_toolbar_container"
+                    android:orientation="vertical">
+
+                    <LinearLayout
+                        android:id="@+id/terminal_single_pane_header"
+                        android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:minHeight="32dp"
-                        android:layout_weight="1"
+                        android:orientation="horizontal"
                         android:gravity="center_vertical"
-                        android:paddingHorizontal="10dp"
-                        android:textColor="?attr/extraKeysButtonTextColor"
-                        android:textSize="13sp"
-                        android:singleLine="true"
-                        android:ellipsize="end" />
+                        android:background="@color/fold_chrome_surface">
+                        <TextView
+                            android:id="@+id/terminal_session_title"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:minHeight="32dp"
+                            android:layout_weight="1"
+                            android:gravity="center_vertical"
+                            android:paddingHorizontal="10dp"
+                            android:textColor="@color/fold_chrome_on_surface"
+                            android:textSize="13sp"
+                            android:singleLine="true"
+                            android:ellipsize="end" />
+                        <ImageButton
+                            android:id="@+id/terminal_restore_split_button"
+                            android:layout_width="48dp"
+                            android:layout_height="32dp"
+                            android:visibility="gone"
+                            android:src="@drawable/ic_fold_unmaximize"
+                            android:background="?attr/selectableItemBackgroundBorderless"
+                            android:contentDescription="@string/split_restore"
+                            app:tint="@color/fold_chrome_on_surface" />
+                        <ImageButton
+                            android:id="@+id/terminal_header_sessions_button"
+                            android:layout_width="48dp"
+                            android:layout_height="32dp"
+                            android:src="@drawable/ic_extra_sessions"
+                            android:background="?attr/selectableItemBackgroundBorderless"
+                            android:contentDescription="@string/extra_sessions"
+                            app:tint="@color/fold_chrome_on_surface" />
+                    </LinearLayout>
+
+                    <com.termux.app.terminal.TerminalPaneLayout
+                        android:id="@+id/terminal_panes"
+                        android:layout_width="match_parent"
+                        android:layout_height="0dp"
+                        android:layout_weight="1" />
                 </LinearLayout>
 
-                <com.termux.app.terminal.TerminalPaneLayout
-                    android:id="@+id/terminal_panes"
+                <LinearLayout
+                    android:id="@+id/terminal_toolbar_container"
+                    android:visibility="gone"
+                    android:orientation="vertical"
                     android:layout_width="match_parent"
-                    android:layout_height="0dp"
-                    android:layout_weight="1" />
-            </LinearLayout>
+                    android:layout_height="wrap_content"
+                    android:background="?attr/extraKeysButtonBackgroundColor"
+                    android:layout_alignParentBottom="true">
+
+                    <FrameLayout
+                        android:id="@+id/terminal_toolbar_stacked_text_input_row"
+                        android:visibility="gone"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content">
+
+                        <include layout="@layout/view_evidence_dock" />
+
+                    </FrameLayout>
+
+                    <com.termux.app.terminal.io.TerminalToolbarViewPager
+                        android:id="@+id/terminal_toolbar_view_pager"
+                        android:layout_width="match_parent"
+                        android:layout_height="48dp" />
+
+                </LinearLayout>
+
+            </RelativeLayout>
 
             <LinearLayout
                 android:id="@+id/terminal_sessions_drawer"
@@ -74,10 +126,10 @@
                     android:orientation="horizontal">
                     <ImageButton
                         android:id="@+id/settings_button"
-                        android:layout_width="40dp"
-                        android:layout_height="40dp"
+                        android:layout_width="48dp"
+                        android:layout_height="48dp"
                         android:src="@drawable/ic_settings"
-                        android:background="@null"
+                        android:background="?attr/selectableItemBackgroundBorderless"
                         android:contentDescription="@string/action_open_settings"
                         app:tint="?attr/termuxActivityDrawerImageTint" />
                 </LinearLayout>
@@ -94,12 +146,12 @@
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="48dp"
-                    android:background="#161B22"
+                    android:background="@color/fold_chrome_surface_elevated"
                     android:gravity="end"
                     android:orientation="horizontal">
                     <com.google.android.material.button.MaterialButton
                         style="@style/Widget.MaterialComponents.Button.TextButton"
-                        android:textColor="?attr/extraKeysButtonTextColor"
+                        android:textColor="@color/fold_chrome_on_surface"
                         android:id="@+id/evidence_dock_toggle"
                         android:layout_width="0dp"
                         android:layout_weight="1"
@@ -109,7 +161,7 @@
                         android:textAllCaps="false" />
                     <com.google.android.material.button.MaterialButton
                         style="@style/Widget.MaterialComponents.Button.TextButton"
-                        android:textColor="?attr/extraKeysButtonTextColor"
+                        android:textColor="@color/fold_chrome_on_surface"
                         android:id="@+id/terminal_pane_options"
                         android:layout_width="0dp"
                         android:layout_weight="1"
@@ -152,32 +204,6 @@
             </LinearLayout>
 
         </androidx.drawerlayout.widget.DrawerLayout>
-
-        <LinearLayout
-            android:id="@+id/terminal_toolbar_container"
-            android:visibility="gone"
-            android:orientation="vertical"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:background="@color/black"
-            android:layout_alignParentBottom="true">
-
-            <FrameLayout
-                android:id="@+id/terminal_toolbar_stacked_text_input_row"
-                android:visibility="gone"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content">
-
-                <include layout="@layout/view_evidence_dock" />
-
-            </FrameLayout>
-
-            <com.termux.app.terminal.io.TerminalToolbarViewPager
-                android:id="@+id/terminal_toolbar_view_pager"
-                android:layout_width="match_parent"
-                android:layout_height="48dp" />
-
-        </LinearLayout>
 
     </RelativeLayout>
 

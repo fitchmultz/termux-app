@@ -220,6 +220,7 @@ public final class ExtraKeysView extends GridLayout {
     }
     private ExtraKeyButton[][] configuredButtons;
     private boolean adaptiveRows;
+    private boolean compactSingleRow;
 
 
     public ExtraKeysView(Context context, AttributeSet attrs) {
@@ -565,12 +566,61 @@ public final class ExtraKeysView extends GridLayout {
 
     public void setAdaptiveRows(boolean adaptive) {
         adaptiveRows = adaptive;
+        applyRowLayout();
         requestLayout();
+    }
+
+    /** Compact multi-row adaptive controls into one scrollable row when vertical space is tight. */
+    public void setCompactSingleRow(boolean compact) {
+        if (compactSingleRow == compact) return;
+        compactSingleRow = compact;
+        applyRowLayout();
+    }
+
+    private boolean isCompactSingleRowActive() {
+        return compactSingleRow && adaptiveRows && configuredButtons != null && configuredButtons.length > 1;
+    }
+
+    private void applyRowLayout() {
+        if (configuredButtons == null || getChildCount() == 0) return;
+        boolean singleRow = isCompactSingleRowActive();
+        int targetRows = singleRow ? 1 : configuredButtons.length;
+        int targetCols = singleRow ? getChildCount() : maximumLength(configuredButtons);
+        if (getRowCount() == targetRows && getColumnCount() == targetCols) return;
+        stopScheduledExecutors();
+        if (mPopupWindow != null) dismissPopup();
+        if (singleRow) {
+            setColumnCount(Math.max(getColumnCount(), targetCols));
+            for (int i = 0; i < getChildCount(); i++) {
+                View child = getChildAt(i);
+                LayoutParams lp = (LayoutParams) child.getLayoutParams();
+                lp.rowSpec = GridLayout.spec(0, GridLayout.FILL, 1.f);
+                lp.columnSpec = GridLayout.spec(i, GridLayout.FILL, 1.f);
+                child.setLayoutParams(lp);
+            }
+            setRowCount(1);
+            setColumnCount(targetCols);
+        } else {
+            setRowCount(targetRows);
+            setColumnCount(Math.max(getColumnCount(), targetCols));
+            int index = 0;
+            for (int row = 0; row < configuredButtons.length; row++) {
+                for (int col = 0; col < configuredButtons[row].length && index < getChildCount(); col++) {
+                    View child = getChildAt(index++);
+                    LayoutParams lp = (LayoutParams) child.getLayoutParams();
+                    lp.rowSpec = GridLayout.spec(row, GridLayout.FILL, 1.f);
+                    lp.columnSpec = GridLayout.spec(col, GridLayout.FILL, 1.f);
+                    child.setLayoutParams(lp);
+                }
+            }
+            setColumnCount(targetCols);
+        }
     }
 
     /** Keep the default controls in a compact right-hand cluster without moving keys between rows. */
     public void fitRows(int width) {
         if (configuredButtons == null) return;
+        applyRowLayout();
         float density = getResources().getDisplayMetrics().density;
         float cellWidth = 48 * density;
         for (int i = 0; i < getChildCount(); i++) {
@@ -579,7 +629,8 @@ public final class ExtraKeysView extends GridLayout {
                 : button.getTransformationMethod().getTransformation(button.getText(), button);
             cellWidth = Math.max(cellWidth, button.getPaint().measureText(label.toString()) + 16 * density);
         }
-        int clusterWidth = (int) Math.ceil(cellWidth) * maximumLength(configuredButtons);
+        int cols = isCompactSingleRowActive() ? getChildCount() : maximumLength(configuredButtons);
+        int clusterWidth = (int) Math.ceil(cellWidth) * cols;
         setMinimumWidth(adaptiveRows ? Math.max(width, clusterWidth) : width);
         int left = adaptiveRows ? Math.max(0, width - clusterWidth) : 0;
         if (getPaddingLeft() != left) {

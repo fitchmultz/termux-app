@@ -5,12 +5,12 @@
     android:layout_height="wrap_content"
     android:orientation="vertical"
     android:paddingHorizontal="8dp"
-    android:background="#161B22">
+    android:background="@color/fold_chrome_surface">
     <TextView
         android:id="@+id/evidence_target"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:textColor="#7ED7DF"
+        android:textColor="@color/fold_chrome_accent_text"
         android:textSize="13sp"
         android:singleLine="true"
         android:ellipsize="end"
@@ -27,8 +27,8 @@
         android:imeOptions="flagNoFullscreen|flagNoEnterAction"
         android:importantForAutofill="no"
         android:saveEnabled="false"
-        android:textColor="#FFFFFF"
-        android:textColorHint="#B0BEC5"
+        android:textColor="@color/fold_chrome_on_surface"
+        android:textColorHint="@color/fold_chrome_on_surface_muted"
         android:textSize="15sp"
         android:hint="@string/evidence_hint" />
     <HorizontalScrollView

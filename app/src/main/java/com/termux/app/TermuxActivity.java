@@ -567,7 +567,24 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
 
         // Set termux terminal view
         mTerminalPanes = findViewById(R.id.terminal_panes);
-        mTerminalPanes.setSinglePaneTitle(findViewById(R.id.terminal_session_title));
+        View headerSessions = findViewById(R.id.terminal_header_sessions_button);
+        if (headerSessions != null) {
+            headerSessions.setOnClickListener(v -> {
+                DrawerLayout drawer = getDrawer();
+                if (drawer == null) return;
+                int gravity = getTerminalSessionDrawerGravity();
+                if (drawer.isDrawerOpen(gravity)) drawer.closeDrawer(gravity);
+                else drawer.openDrawer(gravity);
+            });
+        }
+        View headerRestoreSplit = findViewById(R.id.terminal_restore_split_button);
+        if (headerRestoreSplit != null) {
+            headerRestoreSplit.setOnClickListener(v -> mTerminalPanes.toggleMaximize());
+        }
+        mTerminalPanes.setSinglePaneChrome(
+            findViewById(R.id.terminal_single_pane_header),
+            findViewById(R.id.terminal_session_title),
+            headerRestoreSplit);
         mTerminalView = mTerminalPanes.getActiveTerminal();
         for (TerminalView terminal : getTerminalViews()) terminal.setTerminalViewClient(mTermuxTerminalViewClient);
         mTerminalPanes.setOnActiveChanged(this::onTerminalPaneChanged);

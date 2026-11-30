@@ -19,6 +19,7 @@ import com.termux.terminal.TerminalSession;
 public class TerminalToolbarViewPager extends ViewPager {
 
     private int rowHeight;
+    private boolean compactHeight;
 
     public TerminalToolbarViewPager(Context context, AttributeSet attrs) {
         super(context, attrs);
@@ -29,12 +30,19 @@ public class TerminalToolbarViewPager extends ViewPager {
         requestLayout();
     }
 
+    public void setCompactHeight(boolean compact) {
+        if (compactHeight == compact) return;
+        compactHeight = compact;
+        requestLayout();
+    }
+
     @Override
     protected void onMeasure(int widthSpec, int heightSpec) {
         // ViewPager populates its pages during measurement.
         super.onMeasure(widthSpec, heightSpec);
         ExtraKeysView keys = findViewById(R.id.terminal_toolbar_extra_keys);
         if (keys == null || rowHeight == 0) return;
+        keys.setCompactSingleRow(compactHeight);
         keys.fitRows(MeasureSpec.getSize(widthSpec));
         int height = rowHeight * keys.getRowCount();
         getLayoutParams().height = height;

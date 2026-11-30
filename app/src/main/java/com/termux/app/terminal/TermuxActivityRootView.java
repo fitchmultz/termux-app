@@ -16,6 +16,8 @@ import androidx.annotation.Nullable;
 import androidx.core.view.WindowInsetsCompat;
 
 import com.termux.app.TermuxActivity;
+import com.termux.R;
+import com.termux.app.terminal.io.TerminalToolbarViewPager;
 import com.termux.shared.logger.Logger;
 import com.termux.shared.view.ViewUtils;
 
@@ -77,6 +79,8 @@ public class TermuxActivityRootView extends LinearLayout implements ViewTreeObse
     public long lastExtraMarginResetTime;
 
     private static final long MARGIN_RESET_MIN_INTERVAL_MS = 40;
+    /** Compact multi-row adaptive extra keys into a single scrollable row below this height. */
+    private static final float COMPACT_TOOLBAR_HEIGHT_DP = 320f;
 
     /** Log root view events. */
     private boolean ROOT_VIEW_LOGGING_ENABLED = false;
@@ -113,6 +117,13 @@ public class TermuxActivityRootView extends LinearLayout implements ViewTreeObse
     @Override
     protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
         clearMultiWindowMargin();
+        if (MeasureSpec.getMode(heightMeasureSpec) != MeasureSpec.UNSPECIFIED) {
+            float density = getResources().getDisplayMetrics().density;
+            int contentHeight = Math.max(0, MeasureSpec.getSize(heightMeasureSpec) - getPaddingTop() - getPaddingBottom());
+            float heightDp = contentHeight / density;
+            TerminalToolbarViewPager pager = findViewById(R.id.terminal_toolbar_view_pager);
+            if (pager != null) pager.setCompactHeight(heightDp > 0 && heightDp < COMPACT_TOOLBAR_HEIGHT_DP);
+        }
         super.onMeasure(widthMeasureSpec, heightMeasureSpec);
 
         if (marginBottom != null) {
