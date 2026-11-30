@@ -79,8 +79,14 @@ public class TermuxActivityRootView extends LinearLayout implements ViewTreeObse
     public long lastExtraMarginResetTime;
 
     private static final long MARGIN_RESET_MIN_INTERVAL_MS = 40;
-    /** Compact multi-row adaptive extra keys into a single scrollable row below this height. */
-    private static final float COMPACT_TOOLBAR_HEIGHT_DP = 320f;
+    /**
+     * Compact multi-row adaptive extra keys into a single scrollable row when usable height
+     * (after status bar and IME padding) drops below 48dp header + 96dp two-row controls +
+     * 192dp (~12 readable terminal lines) = 336dp. Keeping 2 rows above 336dp preserves all
+     * thumb controls in Fold 8 cover portrait with the soft keyboard open (~400dp usable)
+     * while compacting in cover landscape with the soft keyboard open.
+     */
+    private static final float COMPACT_TOOLBAR_HEIGHT_DP = 48f + (2f * 48f) + 192f;
 
     /** Log root view events. */
     private boolean ROOT_VIEW_LOGGING_ENABLED = false;

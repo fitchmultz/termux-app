@@ -6,6 +6,6 @@
     <color name="fold_chrome_on_surface_muted">#5C5F77</color>
     <color name="fold_chrome_accent">#0F7A80</color>
     <color name="fold_chrome_on_accent">#FFFFFF</color>
-    <color name="fold_chrome_accent_text">#0F7A80</color>
+    <color name="fold_chrome_accent_text">#0A666B</color>
     <color name="fold_chrome_divider">#BCC0CC</color>
 </resources>

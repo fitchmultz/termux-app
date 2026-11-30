@@ -28,8 +28,11 @@ import java.util.function.Function;
 
 /** Two independent terminal views. Hiding a pane never ends or reattaches its session. */
 public final class TerminalPaneLayout extends LinearLayout {
-    private static final float MIN_HORIZONTAL_SPLIT_HEIGHT_DP = 140f;
-    private static final float MIN_VERTICAL_SPLIT_HEIGHT_DP = 280f;
+    /** Each split pane needs its 48dp header plus at least 96dp (~4-5 rows) of terminal space. */
+    private static final float PANE_HEADER_DP = 48f;
+    private static final float MIN_PANE_TERMINAL_DP = 96f;
+    private static final float MIN_HORIZONTAL_SPLIT_HEIGHT_DP = PANE_HEADER_DP + MIN_PANE_TERMINAL_DP;
+    private static final float MIN_VERTICAL_SPLIT_HEIGHT_DP = 2 * (PANE_HEADER_DP + MIN_PANE_TERMINAL_DP);
 
     private final TerminalView[] terminals = new TerminalView[2];
     private final LinearLayout[] panes = new LinearLayout[2];

@@ -104,7 +104,7 @@ public class FoldControlsTest {
         assertTrue(headerSessions.getWidth() >= 48);
         assertEquals(View.GONE, headerRestore.getVisibility());
         assertEquals("Single-pane terminal has no duplicate header or focus border", 0, panes.getActiveTerminal().getTop());
-        assertEquals(32, panes.getTop());
+        assertEquals(48, panes.getTop());
         assertEquals("Drawer fills full window height independent of toolbar",
             activity.findViewById(R.id.activity_termux_root_relative_layout).getHeight(),
             activity.findViewById(R.id.terminal_sessions_drawer).getHeight());
@@ -188,6 +188,15 @@ public class FoldControlsTest {
             assertTrue("Pane " + i + " header has opaque background", android.graphics.Color.alpha(bg) == 255);
             assertTrue("Pane " + i + " header meets WCAG AA contrast", ColorUtils.calculateContrast(fg, bg) >= 4.5);
         }
+        int surfaceBg = ContextCompat.getColor(activity, R.color.fold_chrome_surface);
+        int accentText = ContextCompat.getColor(activity, R.color.fold_chrome_accent_text);
+        assertTrue("Accent text on chrome surface meets WCAG AA contrast", ColorUtils.calculateContrast(accentText, surfaceBg) >= 4.5);
+        android.widget.EditText legacyInput = (android.widget.EditText) android.view.LayoutInflater.from(activity)
+            .inflate(R.layout.view_terminal_toolbar_text_input, null);
+        assertTrue("Legacy toolbar text input meets WCAG AA contrast on chrome surface",
+            ColorUtils.calculateContrast(legacyInput.getCurrentTextColor(), surfaceBg) >= 4.5);
+        assertEquals(48, activity.findViewById(R.id.terminal_header_sessions_button).getLayoutParams().height);
+        assertEquals(48, activity.findViewById(R.id.terminal_restore_split_button).getLayoutParams().height);
         panes.toggleMaximize();
         TerminalPaneLayoutTest.size(root, 900, 650);
         assertEquals(0, panes.getActiveTerminal().getTop());

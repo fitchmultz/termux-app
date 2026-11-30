@@ -38,7 +38,7 @@
                         android:id="@+id/terminal_single_pane_header"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:minHeight="32dp"
+                        android:minHeight="48dp"
                         android:orientation="horizontal"
                         android:gravity="center_vertical"
                         android:background="@color/fold_chrome_surface">
@@ -46,7 +46,7 @@
                             android:id="@+id/terminal_session_title"
                             android:layout_width="0dp"
                             android:layout_height="wrap_content"
-                            android:minHeight="32dp"
+                            android:minHeight="48dp"
                             android:layout_weight="1"
                             android:gravity="center_vertical"
                             android:paddingHorizontal="10dp"
@@ -57,7 +57,7 @@
                         <ImageButton
                             android:id="@+id/terminal_restore_split_button"
                             android:layout_width="48dp"
-                            android:layout_height="32dp"
+                            android:layout_height="48dp"
                             android:visibility="gone"
                             android:src="@drawable/ic_fold_unmaximize"
                             android:background="?attr/selectableItemBackgroundBorderless"
@@ -66,7 +66,7 @@
                         <ImageButton
                             android:id="@+id/terminal_header_sessions_button"
                             android:layout_width="48dp"
-                            android:layout_height="32dp"
+                            android:layout_height="48dp"
                             android:src="@drawable/ic_extra_sessions"
                             android:background="?attr/selectableItemBackgroundBorderless"
                             android:contentDescription="@string/extra_sessions"
