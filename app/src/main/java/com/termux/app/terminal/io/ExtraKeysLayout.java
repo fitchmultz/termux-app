@@ -35,6 +35,7 @@ public final class ExtraKeysLayout {
     public void add(int row, Object key) { rows.get(row).add(key); }
     public void remove(int row, int column) { rows.get(row).remove(column); }
     public void removeRow(int row) { rows.remove(row); }
+    public void pruneEmptyRows() { rows.removeIf(List::isEmpty); }
 
     public void move(int row, int column, int targetRow, int targetColumn) {
         Object key = rows.get(row).remove(column);
@@ -59,7 +60,10 @@ public final class ExtraKeysLayout {
         return saved == null ? fileLayout : saved;
     }
 
-    public boolean save(Context context) { return preferences(context).edit().putString("layout", json()).commit(); }
+    public boolean save(Context context) {
+        pruneEmptyRows();
+        return preferences(context).edit().putString("layout", json()).commit();
+    }
     public static boolean useFile(Context context) { return preferences(context).edit().remove("layout").commit(); }
     public static ExtraKeysLayout defaults() throws JSONException {
         return new ExtraKeysLayout(TermuxPropertyConstants.DEFAULT_IVALUE_EXTRA_KEYS);

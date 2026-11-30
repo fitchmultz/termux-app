@@ -2,6 +2,8 @@ package com.termux.shared.termux.extrakeys;
 
 import android.annotation.SuppressLint;
 import android.content.Context;
+import android.graphics.Canvas;
+import android.graphics.Paint;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
@@ -27,6 +29,7 @@ import android.widget.PopupWindow;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.core.view.ViewCompat;
 
 import com.google.android.material.button.MaterialButton;
 import com.termux.shared.R;
@@ -209,6 +212,10 @@ public final class ExtraKeysView extends GridLayout {
         private SpecialButtonsLongHoldRunnable hold;
         /** Whether repetition or a long hold already acted, so the release must not click again. */
         private boolean handled;
+        /** Whether the finger dragged off-key past touch slop, cancelling the tap. */
+        private boolean cancelled;
+        private float downX;
+        private float downY;
 
         /** Return to idle, cancelling any repeat or pending lock. */
         void cancel() {
@@ -218,6 +225,8 @@ public final class ExtraKeysView extends GridLayout {
             hold = null;
         }
     }
+    private final Set<View> mPopupButtons = new HashSet<>();
+    private final Paint mPopupIndicatorPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private ExtraKeyButton[][] configuredButtons;
     private boolean adaptiveRows;
     private boolean compactSingleRow;
@@ -418,6 +427,7 @@ public final class ExtraKeysView extends GridLayout {
 
         stopScheduledExecutors();
         dismissPopup();
+        mPopupButtons.clear();
 
         for(SpecialButtonState state : mSpecialButtons.values())
             state.buttons.clear();
@@ -479,6 +489,14 @@ public final class ExtraKeysView extends GridLayout {
                         androidx.appcompat.widget.TooltipCompat.setTooltipText(button, getContext().getString(description));
                     }
                 }
+                if (popup != null) {
+                    mPopupButtons.add(button);
+                    ViewCompat.addAccessibilityAction(button, popup.getDisplay(), (v, args) -> {
+                        performExtraKeyButtonHapticFeedback(v, popup, button);
+                        onAnyExtraKeyButtonClick(v, popup, button);
+                        return true;
+                    });
+                }
 
                 button.setOnClickListener(view -> {
                     performExtraKeyButtonHapticFeedback(view, buttonInfo, button);
@@ -486,29 +504,47 @@ public final class ExtraKeysView extends GridLayout {
                 });
 
                 button.setOnTouchListener((view, event) -> {
+                    final int slop = ViewConfiguration.get(getContext()).getScaledTouchSlop();
                     switch (event.getAction()) {
                         case MotionEvent.ACTION_DOWN:
+                            mActivePress.downX = event.getX();
+                            mActivePress.downY = event.getY();
+                            mActivePress.cancelled = false;
                             view.setBackgroundColor(mButtonActiveBackgroundColor);
                             // Release or cancellation ends this press's pending work.
                             startScheduledExecutors(view, buttonInfo, button);
                             return true;
 
                         case MotionEvent.ACTION_MOVE:
+                            float dx = event.getX() - mActivePress.downX;
+                            float dy = event.getY() - mActivePress.downY;
+                            boolean outsideHoriz = event.getX() < -slop || event.getX() > view.getWidth() + slop;
+                            boolean belowBottom = event.getY() > view.getHeight() + slop;
                             if (buttonInfo.getPopup() != null) {
-                                // Show popup on swipe up
-                                if (mPopupWindow == null && event.getY() < 0) {
+                                // Show popup only on intentional upward swipe past touch slop.
+                                if (mPopupWindow == null && !mActivePress.cancelled &&
+                                    event.getY() < 0 && dy < -slop && -dy > Math.abs(dx) && !outsideHoriz) {
                                     stopScheduledExecutors();
                                     view.setBackgroundColor(mButtonBackgroundColor);
+                                    if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
                                     showPopup(view, buttonInfo.getPopup());
                                 }
-                                if (mPopupWindow != null && event.getY() > 0) {
-                                    view.setBackgroundColor(mButtonActiveBackgroundColor);
+                                if (mPopupWindow != null && (event.getY() > slop || outsideHoriz)) {
+                                    view.setBackgroundColor(outsideHoriz ? mButtonBackgroundColor : mButtonActiveBackgroundColor);
+                                    if (outsideHoriz) mActivePress.cancelled = true;
                                     dismissPopup();
                                 }
+                            }
+                            if (mPopupWindow == null && !mActivePress.cancelled &&
+                                (outsideHoriz || belowBottom || (buttonInfo.getPopup() == null && event.getY() < -slop))) {
+                                mActivePress.cancelled = true;
+                                stopScheduledExecutors();
+                                view.setBackgroundColor(mButtonBackgroundColor);
                             }
                             return true;
 
                         case MotionEvent.ACTION_CANCEL:
+                            mActivePress.cancelled = true;
                             view.setBackgroundColor(mButtonBackgroundColor);
                             stopScheduledExecutors();
                             dismissPopup();
@@ -523,12 +559,14 @@ public final class ExtraKeysView extends GridLayout {
                                 if (mPopupWindow != null) {
                                     dismissPopup();
                                     if (buttonInfo.getPopup() != null) {
+                                        performExtraKeyButtonHapticFeedback(view, buttonInfo.getPopup(), button);
                                         onAnyExtraKeyButtonClick(view, buttonInfo.getPopup(), button);
                                     }
-                                } else {
+                                } else if (!mActivePress.cancelled) {
                                     view.performClick();
                                 }
                             }
+                            mActivePress.cancelled = false;
                             return true;
 
                         default:
@@ -553,6 +591,21 @@ public final class ExtraKeysView extends GridLayout {
         }
         for (Map.Entry<SpecialButton, SpecialButtonState> entry : mSpecialButtons.entrySet()) {
             if (!availableModifiers.contains(entry.getKey().getKey())) entry.getValue().markUncreated();
+        }
+    }
+
+    @Override
+    protected void dispatchDraw(Canvas canvas) {
+        super.dispatchDraw(canvas);
+        if (mPopupButtons.isEmpty()) return;
+        float density = getResources().getDisplayMetrics().density;
+        float radius = 2f * density;
+        float inset = 6f * density;
+        mPopupIndicatorPaint.setColor((mButtonTextColor & 0x00FFFFFF) | 0x73000000);
+        for (int i = 0; i < getChildCount(); i++) {
+            View child = getChildAt(i);
+            if (child.getVisibility() != VISIBLE || !mPopupButtons.contains(child)) continue;
+            canvas.drawCircle(child.getRight() - inset, child.getTop() + inset, radius, mPopupIndicatorPaint);
         }
     }
 
@@ -631,7 +684,7 @@ public final class ExtraKeysView extends GridLayout {
         }
         int cols = isCompactSingleRowActive() ? getChildCount() : maximumLength(configuredButtons);
         int clusterWidth = (int) Math.ceil(cellWidth) * cols;
-        setMinimumWidth(adaptiveRows ? Math.max(width, clusterWidth) : width);
+        setMinimumWidth(Math.max(width, clusterWidth));
         int left = adaptiveRows ? Math.max(0, width - clusterWidth) : 0;
         if (getPaddingLeft() != left) {
             stopScheduledExecutors();

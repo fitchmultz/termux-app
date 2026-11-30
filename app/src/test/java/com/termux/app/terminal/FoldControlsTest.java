@@ -5,6 +5,7 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.graphics.drawable.ColorDrawable;
 import android.widget.LinearLayout;
@@ -13,6 +14,8 @@ import android.widget.TextView;
 
 import androidx.core.content.ContextCompat;
 import androidx.core.graphics.ColorUtils;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.accessibility.AccessibilityNodeInfoCompat;
 
 import com.google.android.material.button.MaterialButton;
 import com.termux.R;
@@ -385,23 +388,23 @@ public class FoldControlsTest {
         View root = activity.findViewById(R.id.activity_termux_root_view);
         TerminalPaneLayoutTest.size(root, 900, 650);
         View left = keys.getChildAt(0);
-        touch(left, MotionEvent.ACTION_DOWN, 1);
-        touch(left, MotionEvent.ACTION_MOVE, -1);
+        touch(left, MotionEvent.ACTION_DOWN, 24);
+        touch(left, MotionEvent.ACTION_MOVE, -16);
         PopupWindow popup = ReflectionHelpers.getField(keys, "mPopupWindow");
         assertTrue(popup.isShowing());
-        touch(left, MotionEvent.ACTION_CANCEL, -1);
+        touch(left, MotionEvent.ACTION_CANCEL, -16);
         assertFalse(popup.isShowing());
         assertNull(ReflectionHelpers.getField(keys, "mPopupWindow"));
 
-        touch(left, MotionEvent.ACTION_DOWN, 1);
-        touch(left, MotionEvent.ACTION_MOVE, -1);
+        touch(left, MotionEvent.ACTION_DOWN, 24);
+        touch(left, MotionEvent.ACTION_MOVE, -16);
         popup = ReflectionHelpers.getField(keys, "mPopupWindow");
         popup.dismiss();
         assertNull("Framework dismissal releases the reference", ReflectionHelpers.getField(keys, "mPopupWindow"));
-        touch(left, MotionEvent.ACTION_CANCEL, -1);
+        touch(left, MotionEvent.ACTION_CANCEL, -16);
 
-        touch(left, MotionEvent.ACTION_DOWN, 1);
-        touch(left, MotionEvent.ACTION_MOVE, -1);
+        touch(left, MotionEvent.ACTION_DOWN, 24);
+        touch(left, MotionEvent.ACTION_MOVE, -16);
         popup = ReflectionHelpers.getField(keys, "mPopupWindow");
         keys.reload(layout, 96);
         assertFalse(popup.isShowing());
@@ -409,17 +412,74 @@ public class FoldControlsTest {
         assertTrue("Cancelled or dismissed popups never send a key", delivered.isEmpty());
         TerminalPaneLayoutTest.size(root, 900, 650);
         left = keys.getChildAt(0);
-        touch(left, MotionEvent.ACTION_DOWN, 1);
-        touch(left, MotionEvent.ACTION_MOVE, -1);
-        touch(left, MotionEvent.ACTION_UP, -1);
+        touch(left, MotionEvent.ACTION_DOWN, 24);
+        touch(left, MotionEvent.ACTION_MOVE, -16);
+        touch(left, MotionEvent.ACTION_UP, -16);
         assertEquals(java.util.Collections.singletonList("HOME"), delivered);
         assertNull(ReflectionHelpers.getField(keys, "mPopupWindow"));
-        touch(left, MotionEvent.ACTION_DOWN, 1);
-        touch(left, MotionEvent.ACTION_MOVE, -1);
+        touch(left, MotionEvent.ACTION_DOWN, 24);
+        touch(left, MotionEvent.ACTION_MOVE, -16);
         popup = ReflectionHelpers.getField(keys, "mPopupWindow");
         ((ViewGroup) keys.getParent()).removeView(keys);
         assertFalse(popup.isShowing());
         assertNull(ReflectionHelpers.getField(keys, "mPopupWindow"));
         assertEquals("Detach cannot deliver an alternate key", java.util.Collections.singletonList("HOME"), delivered);
+    }
+
+    @Test
+    public void extraKeysEnforceTouchSlopOffKeyCancelAccessibilityAndCustom48dpTargets() throws Exception {
+        TermuxActivity activity = activity();
+        ExtraKeysView keys = activity.getExtraKeysView();
+        List<String> clicks = new ArrayList<>();
+        keys.setExtraKeysViewClient(new ExtraKeysView.IExtraKeysView() {
+            @Override public void onExtraKeyButtonClick(View view, ExtraKeyButton buttonInfo, MaterialButton button) {
+                clicks.add(buttonInfo.getKey());
+            }
+            @Override public boolean performExtraKeyButtonHapticFeedback(View view, ExtraKeyButton buttonInfo, MaterialButton button) {
+                return true;
+            }
+        });
+        ExtraKeysInfo custom = new ExtraKeysInfo(
+            "[[ESC, TAB, {key: UP, popup: PGUP}, DOWN, LEFT, RIGHT, HOME, END, ENTER, BACKSPACE]]",
+            "default", ExtraKeysConstants.CONTROL_CHARS_ALIASES);
+        keys.setAdaptiveRows(false);
+        keys.reload(custom, 48);
+        keys.fitRows(360);
+        assertTrue("Custom layouts keep >= 48dp minimum target width per key", keys.getMinimumWidth() >= 480);
+
+        View up = keys.getChildAt(2);
+        up.layout(0, 0, 48, 48);
+        int slop = ViewConfiguration.get(activity).getScaledTouchSlop();
+        // 2px brush above top border from near the top edge must not trigger popup (below touch slop).
+        long now = 1000L;
+        up.dispatchTouchEvent(MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, 24f, 1f, 0));
+        up.dispatchTouchEvent(MotionEvent.obtain(now, now + 10, MotionEvent.ACTION_MOVE, 24f, -1f, 0));
+        up.dispatchTouchEvent(MotionEvent.obtain(now, now + 20, MotionEvent.ACTION_UP, 24f, -1f, 0));
+        assertEquals(java.util.Collections.singletonList("UP"), clicks);
+
+        // Dragging sideways past slop cancels the tap instead of firing on release.
+        clicks.clear();
+        up.dispatchTouchEvent(MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, 24f, 24f, 0));
+        up.dispatchTouchEvent(MotionEvent.obtain(now, now + 10, MotionEvent.ACTION_MOVE, 48f + slop + 4f, 24f, 0));
+        up.dispatchTouchEvent(MotionEvent.obtain(now, now + 20, MotionEvent.ACTION_UP, 48f + slop + 4f, 24f, 0));
+        assertTrue("Off-key release must cancel tap", clicks.isEmpty());
+
+        // Intentional upward swipe past slop triggers the popup alternate.
+        up.dispatchTouchEvent(MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, 24f, 36f, 0));
+        up.dispatchTouchEvent(MotionEvent.obtain(now, now + 10, MotionEvent.ACTION_MOVE, 24f, -slop - 4f, 0));
+        up.dispatchTouchEvent(MotionEvent.obtain(now, now + 20, MotionEvent.ACTION_UP, 24f, -slop - 4f, 0));
+        assertEquals(java.util.Collections.singletonList("PGUP"), clicks);
+
+        // Popup alternate is also exposed as a TalkBack accessibility action.
+        clicks.clear();
+        AccessibilityNodeInfoCompat node = AccessibilityNodeInfoCompat.obtain();
+        ViewCompat.onInitializeAccessibilityNodeInfo(up, node);
+        AccessibilityNodeInfoCompat.AccessibilityActionCompat popupAction = null;
+        for (AccessibilityNodeInfoCompat.AccessibilityActionCompat action : node.getActionList()) {
+            if ("PGUP".equals(String.valueOf(action.getLabel()))) { popupAction = action; break; }
+        }
+        assertNotNull("Swipe-up popup must expose an accessibility action", popupAction);
+        assertTrue(ViewCompat.performAccessibilityAction(up, popupAction.getId(), null));
+        assertEquals(java.util.Collections.singletonList("PGUP"), clicks);
     }
 }

@@ -119,6 +119,54 @@ public class EvidenceDockTest {
     }
 
     @Test
+    public void rejectedAtomicAdmissionPreservesDraftAndWritesNothing() {
+        TermuxActivity activity = Robolectric.buildActivity(TermuxActivity.class).get();
+        activity.setTheme(R.style.Theme_TermuxActivity_DayNight_NoActionBar);
+        activity.setContentView(R.layout.activity_termux);
+        TerminalPaneLayout panes = activity.findViewById(R.id.terminal_panes);
+        ReflectionHelpers.setField(activity, "mTerminalPanes", panes);
+        for (TerminalView terminal : panes.getTerminals()) {
+            terminal.setTerminalViewClient(new TermuxTerminalViewClientBase());
+            panes.setFontSize(terminal, 16);
+        }
+        EvidenceDock dock = new EvidenceDock(activity);
+        ReflectionHelpers.setField(activity, "mEvidenceDock", dock);
+        panes.setOnActiveChanged(view -> ReflectionHelpers.callInstanceMethod(activity, "onTerminalPaneChanged", ClassParameter.from(TerminalView.class, view)));
+        TerminalSession a = session("Agent");
+        panes.showSession(a);
+        byte[] enable = "\033[?2004h".getBytes(StandardCharsets.UTF_8);
+        a.getEmulator().append(enable, enable.length);
+
+        // Fill the 4 MiB input ring to 17 bytes remaining: paste alone (17B) would fit, but atomic paste+\r (18B) must fail cleanly.
+        int targetFill = (4 * 1024 * 1024) - 17;
+        byte[] chunk = new byte[65536];
+        java.util.Arrays.fill(chunk, (byte) 'x');
+        int written = 0;
+        while (written < targetFill) {
+            int step = Math.min(chunk.length, targetFill - written);
+            assertTrue(a.tryWrite(chunk, 0, step));
+            written += step;
+        }
+
+        EditText editor = activity.findViewById(R.id.terminal_toolbar_stacked_text_input);
+        editor.setText("hello");
+        activity.findViewById(R.id.evidence_send).performClick();
+        ShadowAlertDialog.getLatestAlertDialog().getButton(DialogInterface.BUTTON_POSITIVE).performClick();
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+
+        assertEquals("Rejected atomic Send must preserve draft", "hello", editor.getText().toString());
+        Object queue = ReflectionHelpers.getField(a, "mTerminalToProcessIOQueue");
+        byte[] drain = new byte[65536];
+        int total = 0, read;
+        while ((read = ReflectionHelpers.callInstanceMethod(queue, "read",
+            ClassParameter.from(byte[].class, drain), ClassParameter.from(boolean.class, false))) > 0) {
+            total += read;
+        }
+        assertEquals("Rejected atomic Send must write zero extra bytes", targetFill, total);
+        dock.dispose();
+    }
+
+    @Test
     public void pendingSharesSurviveRecreationButConsumedSharesAreNotReplayed() {
         TermuxActivity activity = Robolectric.buildActivity(TermuxActivity.class).get();
         activity.setTheme(R.style.Theme_TermuxActivity_DayNight_NoActionBar);

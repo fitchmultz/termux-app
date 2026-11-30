@@ -564,6 +564,79 @@ public class KeyboardNavigationTest {
         idle();
         assertSame(second, activity.getCurrentSession());
         assertFalse(Shadows.shadowOf(input).isSoftInputVisible());
+
+        // Tapping the other pane's header must not pop the hidden soft keyboard when show-soft-keyboard-on-navigation=false.
+        android.view.ViewGroup otherPane = (android.view.ViewGroup) activity.getTerminalPanes().getChildAt(2);
+        android.view.ViewGroup otherHeader = (android.view.ViewGroup) otherPane.getChildAt(0);
+        otherHeader.getChildAt(0).performClick();
+        idle();
+        assertSame(first, activity.getCurrentSession());
+        assertFalse("Pane header tap must not pop hidden soft keyboard", Shadows.shadowOf(input).isSoftInputVisible());
+
+        // Hiding the terminal toolbar must also hide the Evidence Dock so Back/state agree with visibility.
+        activity.toggleTerminalToolbarTextInput();
+        assertTrue(activity.isEvidenceDockVisible());
+        idle();
+        assertTrue("Opening Evidence Dock / Compose must still show the soft keyboard",
+            Shadows.shadowOf(input).isSoftInputVisible());
+        activity.toggleTerminalToolbar();
+        assertFalse("Hiding toolbar must collapse Evidence Dock", activity.isEvidenceDockVisible());
+        assertEquals(View.GONE, activity.findViewById(com.termux.R.id.terminal_toolbar_stacked_text_input_row).getVisibility());
         controller.pause().stop().destroy();
+    }
+
+    @Test public void legacyPagerPageOnePaneSwitchKeepsHiddenKeyboardHidden() {
+        Application app = RuntimeEnvironment.getApplication();
+        TermuxShellManager manager = TermuxShellManager.init(app);
+        manager.mTermuxSessions.clear();
+        TerminalSession first = session("one", manager), second = session("two", manager);
+        ActivityController<TermuxActivity> controller = start();
+        TermuxActivity activity = controller.get();
+        Object shared = ReflectionHelpers.getField(activity.getProperties(), "mSharedProperties");
+        Map<String, Object> values = ReflectionHelpers.getField(shared, "mMap");
+        String key = TermuxPropertyConstants.KEY_SHOW_TERMINAL_TOOLBAR_TEXT_INPUT;
+        Object previous = values.put(key, false);
+        try {
+            androidx.viewpager.widget.ViewPager pager = activity.getTerminalToolbarViewPager();
+            pager.clearOnPageChangeListeners();
+            ReflectionHelpers.callInstanceMethod(activity, "setTerminalToolbarView",
+                ClassParameter.from(android.os.Bundle.class, null));
+            View root = activity.findViewById(com.termux.R.id.activity_termux_root_view);
+            TerminalPaneLayoutTest.size(root, 900, 650);
+            activity.getTerminalPanes().openBeside(first);
+            TerminalPaneLayoutTest.size(root, 900, 650);
+            idle();
+            InputMethodManager input = (InputMethodManager) activity.getSystemService(Context.INPUT_METHOD_SERVICE);
+            assertEquals("Legacy toolbar pager must have 2 pages when show-terminal-toolbar-text-input=false",
+                2, pager.getAdapter().getCount());
+
+            // Hide IME, then select page 1 (text input): focusing legacy text bar still opens the IME.
+            input.hideSoftInputFromWindow(activity.getTerminalView().getWindowToken(), 0);
+            assertFalse(Shadows.shadowOf(input).isSoftInputVisible());
+            pager.setCurrentItem(1, false);
+            idle();
+            assertEquals(1, pager.getCurrentItem());
+            assertTrue(activity.isTerminalToolbarTextInputViewSelected());
+            assertTrue("Selecting legacy text-input page must still show the soft keyboard",
+                Shadows.shadowOf(input).isSoftInputVisible());
+
+            // Hide IME while staying on page 1, then tap the other pane's header: must keep IME hidden.
+            input.hideSoftInputFromWindow(activity.getTerminalView().getWindowToken(), 0);
+            assertFalse(Shadows.shadowOf(input).isSoftInputVisible());
+            assertSame(first, activity.getCurrentSession());
+            android.view.ViewGroup otherPane = (android.view.ViewGroup) activity.getTerminalPanes().getChildAt(0);
+            android.view.ViewGroup otherHeader = (android.view.ViewGroup) otherPane.getChildAt(0);
+            otherHeader.getChildAt(0).performClick();
+            idle();
+            assertSame(second, activity.getCurrentSession());
+            assertTrue(activity.getTerminalView().hasFocus());
+            assertEquals(1, pager.getCurrentItem());
+            assertFalse("Pane header tap must not pop hidden soft keyboard when legacy pager is on page 1",
+                Shadows.shadowOf(input).isSoftInputVisible());
+        } finally {
+            if (previous == null) values.remove(key); else values.put(key, previous);
+            controller.pause().stop().destroy();
+            manager.mTermuxSessions.clear();
+        }
     }
 }
