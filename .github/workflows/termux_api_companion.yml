@@ -1,12 +1,6 @@
 name: Termux API companion
 
 on:
-  pull_request:
-    branches: ['fold/main']
-    paths:
-      - '.github/workflows/termux_api_companion.yml'
-      - 'docs/TERMUX_API_COMPANION.md'
-      - 'AGENTS.md'
   workflow_dispatch:
     inputs:
       sign_companion:
@@ -22,7 +16,7 @@ defaults:
     shell: bash
 
 concurrency:
-  group: api-companion-${{ github.event.pull_request.number || github.ref }}
+  group: api-companion-${{ github.ref }}
   cancel-in-progress: false
 
 # These are reviewed workflow code, never downloaded scripts or artifact-provided policy.
