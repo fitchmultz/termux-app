@@ -1,6 +1,7 @@
 package com.termux.app.terminal.io;
 
 import android.content.Context;
+import android.os.Build;
 import android.util.AttributeSet;
 import android.view.LayoutInflater;
 import android.view.View;
@@ -86,8 +87,10 @@ public class TerminalToolbarViewPager extends ViewPager {
                 extraKeysView.reload(mActivity.getTermuxTerminalExtraKeys().getExtraKeysInfo(),
                     mActivity.getTerminalToolbarDefaultHeight());
 
-                // apply extra keys fix if enabled in prefs
-                if (mActivity.getProperties().isUsingFullScreen() && mActivity.getProperties().isUsingFullScreenWorkAround()) {
+                // On API 30+, WindowInsetsCompat.Type.ime() handles fullscreen IME resizing natively.
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R
+                    && mActivity.getProperties().isUsingFullScreen()
+                    && mActivity.getProperties().isUsingFullScreenWorkAround()) {
                     FullScreenWorkAround.apply(mActivity);
                 }
 

@@ -15,6 +15,9 @@ import android.widget.Toast;
 
 import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsCompat;
 
 import com.termux.R;
 import com.termux.app.terminal.io.ExtraKeysLayout;
@@ -60,8 +63,24 @@ public final class ExtraKeysActivity extends AppCompatActivity {
             return;
         }
         LinearLayout screen = column();
-        screen.setFitsSystemWindows(true);
         setContentView(screen);
+        final int baseLeft = screen.getPaddingLeft();
+        final int baseTop = screen.getPaddingTop();
+        final int baseRight = screen.getPaddingRight();
+        final int baseBottom = screen.getPaddingBottom();
+        ViewCompat.setOnApplyWindowInsetsListener(screen, (v, insets) -> {
+            Insets safe = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars()
+                    | WindowInsetsCompat.Type.displayCutout()
+                    | WindowInsetsCompat.Type.ime());
+            v.setPadding(
+                baseLeft + safe.left,
+                baseTop + safe.top,
+                baseRight + safe.right,
+                baseBottom + safe.bottom);
+            return WindowInsetsCompat.CONSUMED;
+        });
+        ViewCompat.requestApplyInsets(screen);
         ScrollView scroll = new ScrollView(this);
         LinearLayout body = column();
         body.setPadding(0, 0, 0, 0);

@@ -582,6 +582,16 @@ public class KeyboardNavigationTest {
         activity.toggleTerminalToolbar();
         assertFalse("Hiding toolbar must collapse Evidence Dock", activity.isEvidenceDockVisible());
         assertEquals(View.GONE, activity.findViewById(com.termux.R.id.terminal_toolbar_stacked_text_input_row).getVisibility());
+
+        // Hiding startup keyboard must preserve SOFT_INPUT_ADJUST_RESIZE.
+        com.termux.shared.view.KeyboardUtils.setSoftInputModeAdjustResize(activity);
+        com.termux.shared.view.KeyboardUtils.setSoftKeyboardAlwaysHiddenFlags(activity);
+        int softInputMode = activity.getWindow().getAttributes().softInputMode;
+        assertEquals(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN,
+            softInputMode & android.view.WindowManager.LayoutParams.SOFT_INPUT_MASK_STATE);
+        assertEquals(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE,
+            softInputMode & android.view.WindowManager.LayoutParams.SOFT_INPUT_MASK_ADJUST);
+
         controller.pause().stop().destroy();
     }
 

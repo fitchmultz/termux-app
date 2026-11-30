@@ -644,4 +644,57 @@ public class TerminalPaneLayoutTest {
         assertSame(b, restored.getActiveTerminal().getCurrentSession());
         replacement.finish();
     }
+
+    @Test
+    public void perPaneFontSizesScaleLogicallyAcrossDensityAndFontScaleChanges() {
+        Activity activity = Robolectric.buildActivity(Activity.class).setup().get();
+        android.util.DisplayMetrics metrics = activity.getResources().getDisplayMetrics();
+        metrics.density = 1.0f;
+        metrics.scaledDensity = 1.0f;
+        TerminalPaneLayout panes = layout(activity);
+        TerminalSession a = session("Agent"), b = session("Tests");
+        panes.showSession(a);
+        panes.openBeside(b);
+        panes.setFontSizeSp(panes.getTerminals()[0], 12f);
+        panes.setFontSizeSp(panes.getTerminals()[1], 18f);
+        assertEquals(12, panes.getFontSize(panes.getTerminals()[0]));
+        assertEquals(18, panes.getFontSize(panes.getTerminals()[1]));
+
+        // Simulate moving from 1x density to a 2.5x display with 1.2x user font scale (3.0x sp).
+        metrics.density = 2.5f;
+        metrics.scaledDensity = 3.0f;
+        panes.refreshForConfiguration();
+        assertEquals(12f, panes.getFontSizeSp(panes.getTerminals()[0]), 0.01f);
+        assertEquals(18f, panes.getFontSizeSp(panes.getTerminals()[1]), 0.01f);
+        assertEquals(36, panes.getFontSize(panes.getTerminals()[0]));
+        assertEquals(54, panes.getFontSize(panes.getTerminals()[1]));
+
+        // Saving and restoring preserves independent logical sp sizes across density differences.
+        Bundle saved = panes.saveState();
+        Activity secondActivity = Robolectric.buildActivity(Activity.class).setup().get();
+        secondActivity.getResources().getDisplayMetrics().density = 2.0f;
+        secondActivity.getResources().getDisplayMetrics().scaledDensity = 2.0f;
+        TerminalPaneLayout restored = unmeasuredLayout(secondActivity);
+        restored.restoreState(saved, handle -> a.mHandle.equals(handle) ? a : b.mHandle.equals(handle) ? b : null);
+        assertEquals(12f, restored.getFontSizeSp(restored.getTerminals()[0]), 0.01f);
+        assertEquals(18f, restored.getFontSizeSp(restored.getTerminals()[1]), 0.01f);
+        assertEquals(24, restored.getFontSize(restored.getTerminals()[0]));
+        assertEquals(36, restored.getFontSize(restored.getTerminals()[1]));
+
+        // Legacy raw-pixel KEY_FONTSIZE preference migrates cleanly to logical sp.
+        com.termux.shared.termux.settings.preferences.TermuxAppSharedPreferences prefs =
+            com.termux.shared.termux.settings.preferences.TermuxAppSharedPreferences.build(secondActivity);
+        assertNotNull(prefs);
+        prefs.getSharedPreferences().edit()
+            .remove(com.termux.shared.termux.settings.preferences.TermuxPreferenceConstants.TERMUX_APP.KEY_FONT_SIZE_SP)
+            .putString(com.termux.shared.termux.settings.preferences.TermuxPreferenceConstants.TERMUX_APP.KEY_FONTSIZE, "32")
+            .apply();
+        assertEquals(16f, prefs.getFontSizeSp(secondActivity), 0.1f);
+        prefs.changeFontSize(secondActivity, true);
+        assertEquals(17f, prefs.getFontSizeSp(secondActivity), 0.01f);
+        assertEquals(34, prefs.getFontSize(secondActivity));
+
+        activity.finish();
+        secondActivity.finish();
+    }
 }

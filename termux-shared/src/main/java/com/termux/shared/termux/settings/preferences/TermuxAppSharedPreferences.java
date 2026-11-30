@@ -1,6 +1,8 @@
 package com.termux.shared.termux.settings.preferences;
 
 import android.content.Context;
+import android.os.Build;
+import android.util.DisplayMetrics;
 import android.util.TypedValue;
 
 import androidx.annotation.NonNull;
@@ -16,6 +18,11 @@ import com.termux.shared.termux.TermuxUtils;
 import com.termux.shared.termux.settings.preferences.TermuxPreferenceConstants.TERMUX_APP;
 
 public class TermuxAppSharedPreferences extends AppSharedPreferences {
+
+    public static final float DEFAULT_FONT_SIZE_SP = 12f;
+    public static final float MIN_FONT_SIZE_SP = 4f;
+    public static final float MAX_FONT_SIZE_SP = 64f;
+    public static final float FONT_SIZE_STEP_SP = 1f;
 
     private int MIN_FONTSIZE;
     private int MAX_FONTSIZE;
@@ -159,22 +166,79 @@ public class TermuxAppSharedPreferences extends AppSharedPreferences {
         MAX_FONTSIZE = sizes[2];
     }
 
+    public static float clampFontSizeSp(float sp) {
+        if (Float.isNaN(sp) || Float.isInfinite(sp)) return DEFAULT_FONT_SIZE_SP;
+        return Math.max(MIN_FONT_SIZE_SP, Math.min(MAX_FONT_SIZE_SP, sp));
+    }
+
+    public static int spToPx(@Nullable DisplayMetrics metrics, float sp) {
+        float clamped = clampFontSizeSp(sp);
+        if (metrics == null) return Math.max(4, Math.round(clamped));
+        return Math.max(4, Math.round(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, clamped, metrics)));
+    }
+
+    public static float pxToSp(@Nullable DisplayMetrics metrics, int px) {
+        if (metrics == null || px <= 0) return DEFAULT_FONT_SIZE_SP;
+        float sp;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            sp = TypedValue.deriveDimension(TypedValue.COMPLEX_UNIT_SP, px, metrics);
+        } else {
+            @SuppressWarnings("deprecation")
+            float scale = metrics.scaledDensity > 0f ? metrics.scaledDensity : (metrics.density > 0f ? metrics.density : 1f);
+            sp = px / scale;
+        }
+        return clampFontSizeSp(sp);
+    }
+
+    public float getFontSizeSp(@Nullable Context context) {
+        Context effective = context != null ? context : mContext;
+        DisplayMetrics metrics = effective != null ? effective.getResources().getDisplayMetrics() : null;
+        String storedSp = SharedPreferenceUtils.getString(mSharedPreferences, TERMUX_APP.KEY_FONT_SIZE_SP, null, true);
+        if (storedSp != null) {
+            try {
+                return clampFontSizeSp(Float.parseFloat(storedSp));
+            } catch (NumberFormatException ignored) {
+                // Fall back to legacy raw-pixel key or default.
+            }
+        }
+        if (mSharedPreferences != null && mSharedPreferences.contains(TERMUX_APP.KEY_FONTSIZE)) {
+            int legacyPx = SharedPreferenceUtils.getIntStoredAsString(mSharedPreferences, TERMUX_APP.KEY_FONTSIZE, DEFAULT_FONTSIZE);
+            if (legacyPx > 0) return pxToSp(metrics, legacyPx);
+        }
+        return DEFAULT_FONT_SIZE_SP;
+    }
+
+    public void setFontSizeSp(@Nullable Context context, float sp) {
+        float clamped = clampFontSizeSp(sp);
+        SharedPreferenceUtils.setString(mSharedPreferences, TERMUX_APP.KEY_FONT_SIZE_SP, Float.toString(clamped), false);
+        Context effective = context != null ? context : mContext;
+        DisplayMetrics metrics = effective != null ? effective.getResources().getDisplayMetrics() : null;
+        SharedPreferenceUtils.setIntStoredAsString(mSharedPreferences, TERMUX_APP.KEY_FONTSIZE, spToPx(metrics, clamped), false);
+    }
+
+    public int getFontSize(@Nullable Context context) {
+        Context effective = context != null ? context : mContext;
+        DisplayMetrics metrics = effective != null ? effective.getResources().getDisplayMetrics() : null;
+        return spToPx(metrics, getFontSizeSp(effective));
+    }
+
     public int getFontSize() {
-        int fontSize = SharedPreferenceUtils.getIntStoredAsString(mSharedPreferences, TERMUX_APP.KEY_FONTSIZE, DEFAULT_FONTSIZE);
-        return DataUtils.clamp(fontSize, MIN_FONTSIZE, MAX_FONTSIZE);
+        return getFontSize(mContext);
     }
 
     public void setFontSize(int value) {
-        SharedPreferenceUtils.setIntStoredAsString(mSharedPreferences, TERMUX_APP.KEY_FONTSIZE, value, false);
+        DisplayMetrics metrics = mContext != null ? mContext.getResources().getDisplayMetrics() : null;
+        setFontSizeSp(mContext, pxToSp(metrics, value));
+    }
+
+    public void changeFontSize(@Nullable Context context, boolean increase) {
+        float current = getFontSizeSp(context);
+        float next = clampFontSizeSp(Math.round(current) + (increase ? FONT_SIZE_STEP_SP : -FONT_SIZE_STEP_SP));
+        setFontSizeSp(context, next);
     }
 
     public void changeFontSize(boolean increase) {
-        int fontSize = getFontSize();
-
-        fontSize += (increase ? 1 : -1) * 2;
-        fontSize = Math.max(MIN_FONTSIZE, Math.min(fontSize, MAX_FONTSIZE));
-
-        setFontSize(fontSize);
+        changeFontSize(mContext, increase);
     }
 
 

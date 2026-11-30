@@ -141,6 +141,10 @@ public final class TermuxPreferenceConstants {
          * Defines the key for font size of termux terminal view.
          */
         public static final String KEY_FONTSIZE = "fontsize";
+        /**
+         * Defines the density- and font-scale-independent key for terminal font size (in sp).
+         */
+        public static final String KEY_FONT_SIZE_SP = "fontsize_sp";
 
 
         /**

@@ -100,8 +100,12 @@ public class KeyboardUtils {
     }
 
     public static void setSoftKeyboardAlwaysHiddenFlags(final Activity activity) {
-        if (activity != null && activity.getWindow() != null)
-            activity.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
+        if (activity != null && activity.getWindow() != null) {
+            int adjust = activity.getWindow().getAttributes().softInputMode & WindowManager.LayoutParams.SOFT_INPUT_MASK_ADJUST;
+            if (adjust == WindowManager.LayoutParams.SOFT_INPUT_ADJUST_UNSPECIFIED)
+                adjust = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE;
+            activity.getWindow().setSoftInputMode(adjust | WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
+        }
     }
 
     public static void setSoftInputModeAdjustResize(final Activity activity) {
