@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="fold_chrome_surface">#161B22</color>
+    <color name="fold_chrome_surface_elevated">#222933</color>
+    <color name="fold_chrome_on_surface">#FFFFFF</color>
+    <color name="fold_chrome_on_surface_muted">#B0BEC5</color>
+    <color name="fold_chrome_accent">#00737D</color>
+    <color name="fold_chrome_on_accent">#FFFFFF</color>
+    <color name="fold_chrome_accent_text">#7ED7DF</color>
+    <color name="fold_chrome_divider">#303942</color>
+</resources>

@@ -4,20 +4,21 @@
 
 No tmux is required. Each pane owns its terminal view, PTY size, scroll position, selection, and text size.
 
-- The compact shared header shows the session title. The **Sessions** menu at the bottom right opens the drawer, with **Compose** and **Split** actions near its bottom. Two visible panes retain their separate focus/maximize headers.
+- The compact single-pane header shows the session title, a **Restore split** button when a paired split is collapsed or maximized, and a permanent **Sessions** button that stays reachable even when extra keys are hidden. When both panes are visible, the single-pane header hides so only the two pane headers remain.
+- The **Sessions** drawer spans the full window height (above and behind the toolbar and Evidence Dock), with DayNight contrast colors in both light and dark modes.
 - **Split → Split with a new session** creates the second terminal.
 - To use an existing session, long-press its drawer row and choose **Open beside current**.
 - Tap a terminal or its header to select the destination for hardware input and extra keys. Keyboard session-switch shortcuts also move focus; delayed gestures from the previous pane are cancelled. When both panes are visible, the active pane has a teal border and a filled-circle header marker. A single visible terminal has neither.
 - Drag the divider, or use **Split → Resize split** for an accessible slider. Each pane retains at least 25% of the split.
 - **Split** also provides left/right, top/bottom, swap, and keep-active-only actions.
 - The header's maximize button expands its pane; pressing it again restores the pair.
-- On a wide-to-narrow window transition (below 600 dp), only the active pane is shown. Widening the window restores the pair. An explicit Restore split or Open beside action also permits splitting a narrow window.
+- On a wide-to-narrow window transition (below 600 dp) or when vertical height becomes too tight for two usable panes (e.g., landscape with the soft keyboard open), only the active pane is shown while preserving the paired session. Widening or restoring height brings the pair back, and an auto-vertical narrow split switches back to side-by-side when unfolded.
 - Hiding, maximizing, swapping, or removing a pane from the layout does **not** exit its session. The existing confirmed **Exit session** action does.
 - Pairing, active pane, orientation, divider fraction, and pane font sizes survive activity recreation and leaving/reopening the activity while the service survives. This is not process resurrection after Android kills Termux.
 
 ## Adaptive extra keys
 
-The default keys keep the same two rows when folding or rotating. They form a compact right-aligned group rather than stretching across the inner display. Width follows the rendered labels and at least 48dp touch targets; row height is at least 48dp. Custom matrices retain their configured rows and full-width layout.
+The default keys keep the same two rows on normal portrait and unfolded screens, and automatically compact into a single horizontally scrollable 48dp row when usable window height (after system bar and IME insets) drops below 336dp (48dp header + 96dp two-row controls + 192dp terminal budget, such as cover-screen landscape with the soft keyboard open). They form a compact right-aligned group rather than stretching across the inner display. Width follows the rendered labels and at least 48dp touch targets; row height is at least 48dp. Custom matrices retain their configured rows and full-width layout.
 
 | Ctrl / previous session | Alt / next session | Up / PageUp | Esc | Tab | Sessions |
 | --- | --- | --- | --- | --- | --- |

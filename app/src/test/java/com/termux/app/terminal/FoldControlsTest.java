@@ -6,9 +6,13 @@ import android.os.SystemClock;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.graphics.drawable.ColorDrawable;
 import android.widget.LinearLayout;
 import android.widget.PopupWindow;
 import android.widget.TextView;
+
+import androidx.core.content.ContextCompat;
+import androidx.core.graphics.ColorUtils;
 
 import com.google.android.material.button.MaterialButton;
 import com.termux.R;
@@ -84,12 +88,26 @@ public class FoldControlsTest {
         TextView options = activity.findViewById(R.id.terminal_pane_options);
         assertEquals("Compose", dock.getText().toString());
         assertEquals("Split", options.getText().toString());
-        assertEquals(android.graphics.Color.WHITE, dock.getCurrentTextColor());
-        assertEquals(android.graphics.Color.WHITE, options.getCurrentTextColor());
+        int expectedChromeText = ContextCompat.getColor(activity, R.color.fold_chrome_on_surface);
+        int expectedChromeSurface = ContextCompat.getColor(activity, R.color.fold_chrome_surface_elevated);
+        assertEquals(expectedChromeText, dock.getCurrentTextColor());
+        assertEquals(expectedChromeText, options.getCurrentTextColor());
+        assertTrue("Drawer action bar meets WCAG AA contrast",
+            ColorUtils.calculateContrast(expectedChromeText, expectedChromeSurface) >= 4.5);
         assertTrue(dock.getHeight() >= 48);
         assertTrue(options.getWidth() >= 48);
+        View header = activity.findViewById(R.id.terminal_single_pane_header);
+        View headerSessions = activity.findViewById(R.id.terminal_header_sessions_button);
+        View headerRestore = activity.findViewById(R.id.terminal_restore_split_button);
+        assertEquals(View.VISIBLE, header.getVisibility());
+        assertEquals(View.VISIBLE, headerSessions.getVisibility());
+        assertTrue(headerSessions.getWidth() >= 48);
+        assertEquals(View.GONE, headerRestore.getVisibility());
         assertEquals("Single-pane terminal has no duplicate header or focus border", 0, panes.getActiveTerminal().getTop());
-        assertEquals(32, panes.getTop());
+        assertEquals(48, panes.getTop());
+        assertEquals("Drawer fills full window height independent of toolbar",
+            activity.findViewById(R.id.activity_termux_root_relative_layout).getHeight(),
+            activity.findViewById(R.id.terminal_sessions_drawer).getHeight());
         ExtraKeysView keys = activity.getExtraKeysView();
         assertNotNull(keys);
         assertEquals(2, keys.getRowCount());
@@ -120,22 +138,94 @@ public class FoldControlsTest {
         assertTrue(keys.readSpecialButton(SpecialButton.CTRL, false));
         assertSame(first, panes.getActiveTerminal().getCurrentSession());
         TerminalPaneLayoutTest.capture(root, "controls-narrow-" + (activity.getResources().getConfiguration().uiMode & 48));
+        // Short window (e.g. cover landscape with keyboard open) compacts adaptive keys to 1 scrollable row.
+        TerminalPaneLayoutTest.size(root, 658, 220);
+        assertEquals(1, keys.getRowCount());
+        assertEquals(48, activity.getTerminalToolbarViewPager().getHeight());
+        assertSame("Short-window compaction keeps button instances", ctrl, keys.getChildAt(0));
+        assertTrue("Short-window compaction preserves latched modifiers", keys.readSpecialButton(SpecialButton.CTRL, false));
+        // Real Android applies IME/status-bar insets as root padding rather than shrinking heightMeasureSpec.
+        root.setPadding(0, 24, 0, 280);
+        TerminalPaneLayoutTest.size(root, 658, 411);
+        assertEquals("IME bottom padding compacts adaptive keys to 1 row", 1, keys.getRowCount());
+        assertEquals(48, activity.getTerminalToolbarViewPager().getHeight());
+        root.setPadding(0, 0, 0, 0);
         TerminalPaneLayoutTest.size(root, 900, 650);
         assertEquals(2, keys.getRowCount());
-        activity.getDrawer().openDrawer(activity.getTerminalSessionDrawerGravity(), false);
+        assertEquals(96, activity.getTerminalToolbarViewPager().getHeight());
+        headerSessions.performClick();
         TerminalPaneLayoutTest.size(root, 900, 650);
+        for (int i = 0; i < 20; i++) {
+            Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(50));
+            activity.getDrawer().computeScroll();
+        }
+        assertTrue("Header Sessions button opens the drawer",
+            activity.getDrawer().isDrawerVisible(activity.getTerminalSessionDrawerGravity())
+                || activity.getDrawer().isDrawerOpen(activity.getTerminalSessionDrawerGravity()));
         TerminalPaneLayoutTest.capture(root, "controls-sessions-" + (activity.getResources().getConfiguration().uiMode & 48));
         activity.getDrawer().closeDrawers();
         panes.openBeside(second);
         panes.setSplitOrientation(LinearLayout.HORIZONTAL);
         TerminalPaneLayoutTest.size(root, 900, 650);
         assertTrue(panes.isShowingBoth());
+        // Folding a split created on a wide screen to cover width collapses cleanly, even across restore.
+        android.os.Bundle savedPanes = panes.saveState();
+        assertFalse("Wide split does not set compact-forced flag", savedPanes.getBoolean("allowCompact"));
+        TerminalPaneLayoutTest.size(root, 400, 650);
+        assertFalse("Wide split auto-collapses when folded to cover width", panes.isShowingBoth());
+        assertEquals(View.VISIBLE, header.getVisibility());
+        assertEquals(View.VISIBLE, headerRestore.getVisibility());
+        TerminalPaneLayoutTest.size(root, 900, 650);
+        assertTrue(panes.isShowingBoth());
+        assertEquals("Split mode hides the redundant single-pane header", View.GONE, header.getVisibility());
+        assertEquals(0, panes.getTop());
         assertEquals(50, panes.getActiveTerminal().getTop());
+        View[] paneHeaders = ReflectionHelpers.getField(panes, "headers");
+        TextView[] paneTitles = ReflectionHelpers.getField(panes, "titles");
+        for (int i = 0; i < 2; i++) {
+            int bg = ((ColorDrawable) paneHeaders[i].getBackground()).getColor();
+            int fg = paneTitles[i].getCurrentTextColor();
+            assertTrue("Pane " + i + " header has opaque background", android.graphics.Color.alpha(bg) == 255);
+            assertTrue("Pane " + i + " header meets WCAG AA contrast", ColorUtils.calculateContrast(fg, bg) >= 4.5);
+        }
+        int surfaceBg = ContextCompat.getColor(activity, R.color.fold_chrome_surface);
+        int accentText = ContextCompat.getColor(activity, R.color.fold_chrome_accent_text);
+        assertTrue("Accent text on chrome surface meets WCAG AA contrast", ColorUtils.calculateContrast(accentText, surfaceBg) >= 4.5);
+        android.util.TypedValue activeTextTv = new android.util.TypedValue();
+        android.util.TypedValue activeBgTv = new android.util.TypedValue();
+        activity.getTheme().resolveAttribute(com.termux.shared.R.attr.extraKeysButtonActiveTextColor, activeTextTv, true);
+        activity.getTheme().resolveAttribute(com.termux.shared.R.attr.extraKeysButtonActiveBackgroundColor, activeBgTv, true);
+        int activeKeyText = activeTextTv.resourceId != 0 ? ContextCompat.getColor(activity, activeTextTv.resourceId) : activeTextTv.data;
+        int activeKeyBg = activeBgTv.resourceId != 0 ? ContextCompat.getColor(activity, activeBgTv.resourceId) : activeBgTv.data;
+        assertTrue("Active extra-key text meets WCAG AA contrast on active button surface",
+            ColorUtils.calculateContrast(activeKeyText, activeKeyBg) >= 4.5);
+        android.widget.EditText legacyInput = (android.widget.EditText) android.view.LayoutInflater.from(activity)
+            .inflate(R.layout.view_terminal_toolbar_text_input, null);
+        assertTrue("Legacy toolbar text input meets WCAG AA contrast on chrome surface",
+            ColorUtils.calculateContrast(legacyInput.getCurrentTextColor(), surfaceBg) >= 4.5);
+        assertEquals(48, activity.findViewById(R.id.terminal_header_sessions_button).getLayoutParams().height);
+        assertEquals(48, activity.findViewById(R.id.terminal_restore_split_button).getLayoutParams().height);
         panes.toggleMaximize();
         TerminalPaneLayoutTest.size(root, 900, 650);
         assertEquals(0, panes.getActiveTerminal().getTop());
         assertSame(second, panes.getActiveTerminal().getCurrentSession());
-        panes.toggleMaximize();
+        assertEquals(View.VISIBLE, header.getVisibility());
+        assertEquals(View.VISIBLE, headerRestore.getVisibility());
+        headerRestore.performClick();
+        TerminalPaneLayoutTest.size(root, 900, 650);
+        assertTrue(panes.isShowingBoth());
+        // Vertical split auto-collapses when height is too tight without dropping the paired session.
+        panes.setSplitOrientation(LinearLayout.VERTICAL);
+        TerminalPaneLayoutTest.size(root, 400, 220);
+        assertFalse(panes.isShowingBoth());
+        assertTrue(panes.isPaired());
+        assertEquals(View.VISIBLE, headerRestore.getVisibility());
+        // Growing back just past the 288dp vertical split floor (plus 96dp two-row toolbar = 384dp
+        // root height -> 294dp pane budget, or 246dp while the 48dp single-pane header is showing)
+        // must restore split immediately without a 48dp dead band from the single-pane header.
+        TerminalPaneLayoutTest.size(root, 900, 390);
+        assertTrue("Vertical split restores cleanly without a 48dp single-pane header dead band", panes.isShowingBoth());
+        assertEquals(View.GONE, header.getVisibility());
         TerminalPaneLayoutTest.size(root, 900, 650);
         assertTrue(panes.isShowingBoth());
     }
