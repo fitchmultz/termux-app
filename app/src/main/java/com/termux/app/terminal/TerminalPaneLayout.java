@@ -267,9 +267,10 @@ public final class TerminalPaneLayout extends LinearLayout {
 
     public void setFontSizeSp(TerminalView terminal, float sp) {
         int index = terminal == terminals[0] ? 0 : 1;
-        float clamped = TermuxAppSharedPreferences.clampFontSizeSp(sp);
+        android.util.DisplayMetrics metrics = getResources().getDisplayMetrics();
+        float clamped = TermuxAppSharedPreferences.clampFontSizeSp(metrics, sp);
         fontSizesSp[index] = clamped;
-        terminal.setTextSize(TermuxAppSharedPreferences.spToPx(getResources().getDisplayMetrics(), clamped));
+        terminal.setTextSize(TermuxAppSharedPreferences.spToPx(metrics, clamped));
     }
 
     public float getFontSizeSp(TerminalView terminal) {
