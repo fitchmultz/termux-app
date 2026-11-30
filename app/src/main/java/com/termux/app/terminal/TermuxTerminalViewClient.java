@@ -736,13 +736,14 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
         for (TerminalView terminal : mActivity.getTerminalViews()) {
             terminal.setOnFocusChangeListener((view, hasFocus) -> {
                 if (hasFocus) mActivity.getTerminalPanes().activate((TerminalView) view);
-                boolean suppressShow = mKeyboard.suppressesAutomaticShow() ||
-                    !mActivity.getProperties().shouldShowSoftKeyboardOnNavigation();
+                boolean suppressShow = mKeyboard.suppressesAutomaticShow();
                 view.post(() -> {
-                    boolean inputFocused = mActivity.isTerminalToolbarTextInputViewSelected();
+                    boolean textInputFocused = mActivity.isTerminalToolbarTextInputViewSelected();
+                    boolean inputFocused = textInputFocused;
                     for (TerminalView pane : mActivity.getTerminalViews()) inputFocused |= pane.hasFocus();
                     if (inputFocused && mKeyboard.consumeIgnoreNextShow()) return;
                     if (inputFocused && (suppressShow || mKeyboard.hideOnReturn)) return;
+                    if (!textInputFocused && inputFocused && !mActivity.getProperties().shouldShowSoftKeyboardOnNavigation()) return;
                     KeyboardUtils.setSoftKeyboardVisibility(mKeyboard.showRunnable(), mActivity, mActivity.getTerminalView(), inputFocused);
                 });
             });

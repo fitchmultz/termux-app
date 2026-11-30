@@ -574,8 +574,11 @@ public class KeyboardNavigationTest {
         assertFalse("Pane header tap must not pop hidden soft keyboard", Shadows.shadowOf(input).isSoftInputVisible());
 
         // Hiding the terminal toolbar must also hide the Evidence Dock so Back/state agree with visibility.
-        activity.showEvidenceDock();
+        activity.toggleTerminalToolbarTextInput();
         assertTrue(activity.isEvidenceDockVisible());
+        idle();
+        assertTrue("Opening Evidence Dock / Compose must still show the soft keyboard",
+            Shadows.shadowOf(input).isSoftInputVisible());
         activity.toggleTerminalToolbar();
         assertFalse("Hiding toolbar must collapse Evidence Dock", activity.isEvidenceDockVisible());
         assertEquals(View.GONE, activity.findViewById(com.termux.R.id.terminal_toolbar_stacked_text_input_row).getVisibility());
