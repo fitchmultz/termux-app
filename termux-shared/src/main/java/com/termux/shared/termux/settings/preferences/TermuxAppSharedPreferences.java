@@ -1,12 +1,12 @@
 package com.termux.shared.termux.settings.preferences;
 
 import android.content.Context;
-import android.os.Build;
 import android.util.DisplayMetrics;
 import android.util.TypedValue;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.core.util.TypedValueCompat;
 
 import com.termux.shared.android.PackageUtils;
 import com.termux.shared.settings.preferences.AppSharedPreferences;
@@ -154,13 +154,10 @@ public class TermuxAppSharedPreferences extends AppSharedPreferences {
 
     public static float maxFontSizeSp(@Nullable DisplayMetrics metrics) {
         if (metrics == null) return MAX_FONT_SIZE_PX;
-        float maxSp;
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            maxSp = TypedValue.deriveDimension(TypedValue.COMPLEX_UNIT_SP, MAX_FONT_SIZE_PX, metrics);
-        } else {
-            @SuppressWarnings("deprecation")
-            float scale = metrics.scaledDensity > 0f ? metrics.scaledDensity : (metrics.density > 0f ? metrics.density : 1f);
-            maxSp = MAX_FONT_SIZE_PX / scale;
+        float maxSp = TypedValueCompat.pxToSp(MAX_FONT_SIZE_PX, metrics);
+        if (maxSp <= 0f) {
+            float density = metrics.density > 0f ? metrics.density : 1f;
+            maxSp = MAX_FONT_SIZE_PX / density;
         }
         return Math.max(MIN_FONT_SIZE_SP, maxSp);
     }
@@ -177,19 +174,16 @@ public class TermuxAppSharedPreferences extends AppSharedPreferences {
     public static int spToPx(@Nullable DisplayMetrics metrics, float sp) {
         float clamped = clampFontSizeSp(metrics, sp);
         if (metrics == null) return Math.max(4, Math.min(MAX_FONT_SIZE_PX, Math.round(clamped)));
-        int px = Math.round(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, clamped, metrics));
+        int px = Math.round(TypedValueCompat.spToPx(clamped, metrics));
         return Math.max(4, Math.min(MAX_FONT_SIZE_PX, px));
     }
 
     public static float pxToSp(@Nullable DisplayMetrics metrics, int px) {
         if (metrics == null || px <= 0) return DEFAULT_FONT_SIZE_SP;
-        float sp;
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            sp = TypedValue.deriveDimension(TypedValue.COMPLEX_UNIT_SP, px, metrics);
-        } else {
-            @SuppressWarnings("deprecation")
-            float scale = metrics.scaledDensity > 0f ? metrics.scaledDensity : (metrics.density > 0f ? metrics.density : 1f);
-            sp = px / scale;
+        float sp = TypedValueCompat.pxToSp(px, metrics);
+        if (sp <= 0f) {
+            float density = metrics.density > 0f ? metrics.density : 1f;
+            sp = px / density;
         }
         return clampFontSizeSp(metrics, sp);
     }

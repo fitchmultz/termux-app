@@ -30,6 +30,7 @@ import android.widget.PopupWindow;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.core.util.TypedValueCompat;
 import androidx.core.view.ViewCompat;
 
 import com.google.android.material.button.MaterialButton;
@@ -435,6 +436,7 @@ public final class ExtraKeysView extends GridLayout {
             state.buttons.clear();
 
         removeAllViews();
+        mButtonTextSizeSp = 0f;
 
         ExtraKeyButton[][] buttons = configuredButtons = extraKeysInfo.getMatrix();
         setRowCount(UNDEFINED);
@@ -464,8 +466,7 @@ public final class ExtraKeysView extends GridLayout {
                 button.setAllCaps(mButtonTextAllCaps);
                 button.setPadding(0, 0, 0, 0);
                 if (mButtonTextSizeSp <= 0f) {
-                    float scaledDensity = getResources().getDisplayMetrics().scaledDensity;
-                    if (scaledDensity > 0f) mButtonTextSizeSp = button.getTextSize() / scaledDensity;
+                    mButtonTextSizeSp = TypedValueCompat.pxToSp(button.getTextSize(), getResources().getDisplayMetrics());
                 }
                 if (adaptiveRows) {
                     int icon = 0;
