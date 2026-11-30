@@ -8,6 +8,7 @@ import subprocess
 import tarfile
 import tempfile
 import unittest
+from unittest import mock
 import zipfile
 
 import bootstrap as b
@@ -146,6 +147,21 @@ class BootstrapRunnerTests(unittest.TestCase):
                            cwd=work, check=True)
             with self.assertRaisesRegex(ValueError, "Unsafe control archive entry"):
                 b.check_debs([{"Package": "fixture", "Version": "1", "Architecture": "all"}], [work / "fixture.deb"])
+
+    def test_reuse_verified_skips_rebuild_only_when_existing_archive_passes_verify(self):
+        with tempfile.TemporaryDirectory(dir=self.work) as directory:
+            work = Path(directory)
+            output = work / "bootstrap.zip"
+            output.write_bytes(b"verified-placeholder")
+            args = argparse.Namespace(lock=b.HERE / "bootstrap.lock.json", cache=work / "empty-cache",
+                                      output=output, offline=True, reuse_verified=True)
+            with mock.patch.object(b, "verify") as verify_mock, \
+                 mock.patch.object(b, "source_files", side_effect=AssertionError("should not rebuild")):
+                b.build(args)
+            verify_mock.assert_called_once()
+            with mock.patch.object(b, "verify", side_effect=ValueError("corrupt")), \
+                 self.assertRaisesRegex(ValueError, "Missing offline input"):
+                b.build(args)
 
 
 if __name__ == "__main__":

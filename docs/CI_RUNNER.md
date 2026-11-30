@@ -105,11 +105,16 @@ the removal.
 `Fold checks`, `Bootstrap validation`, and `Termux API companion` run on explicit
 `workflow_dispatch` rather than automatically on every push or pull request.
 Routine PRs lean on fast local verification (`tools/ci/local-verify.sh`, plus
-Linux socket checks when touching native socket code) and automatic PR review.
+Linux socket/JNI checks when touching native code) and automatic PR review.
+On macOS, `tools/ci/local-verify.sh` skips `check-local-sockets.py` (requires
+Linux `SO_PEERCRED`) and `check-jni-cleanup.py` (requires a Linux host), and
+`FileReceiverActivityTest` skips its positive write to
+`/data/data/com.termux/files/home/downloads` when `/data/data` is unwritable
+(its empty-name and unwritable-directory stream-closure assertions still run).
 Concurrency is keyed by repository and ref with `cancel-in-progress: true` on
-the verification workflows, so a new manual run for the same ref replaces an
-older in-flight run. Repository dispatch and protected-environment controls keep
-unprivileged verification jobs separate from the signing key.
+`Fold checks` and `Bootstrap validation`, so a new manual run for the same ref
+replaces an older in-flight run. Repository dispatch and protected-environment
+controls keep unprivileged verification jobs separate from the signing key.
 
 The main release requires explicit dispatch and signs in its separate
 `termux-fold-signing` job; public publication is a separate **default-false**

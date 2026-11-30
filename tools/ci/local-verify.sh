@@ -31,7 +31,9 @@ while [ "$#" -gt 0 ]; do
   shift
 done
 
-if [ -z "${JAVA_HOME:-}" ]; then
+# Gradle's client JVM must start before evaluating build.gradle toolchains; keg-only
+# Homebrew openjdk@21 on macOS is not registered with /usr/libexec/java_home.
+if [ -z "${JAVA_HOME:-}" ] && ! java -version >/dev/null 2>&1; then
   if command -v brew >/dev/null 2>&1 && [ -d "$(brew --prefix openjdk@21 2>/dev/null)/libexec/openjdk.jdk/Contents/Home" ]; then
     export JAVA_HOME="$(brew --prefix openjdk@21)/libexec/openjdk.jdk/Contents/Home"
   elif command -v mise >/dev/null 2>&1 && mise where java@temurin-21 >/dev/null 2>&1; then
@@ -62,16 +64,13 @@ if [ "$(uname -s)" = "Linux" ]; then
   echo "==> Linux AF_UNIX socket boundary checks"
   python3 tools/ci/check-local-sockets.py
 else
-  echo "==> Skipping Linux-only C/JNI harnesses on $(uname -s) (run on Linux when touching JNI/socket C code)"
+  echo "==> Skipping Linux-only C/JNI harnesses on $(uname -s) (check-local-sockets.py needs Linux SO_PEERCRED; check-jni-cleanup.py requires a Linux host; run on Linux or dispatch run_tests.yml when touching JNI/socket C code)"
 fi
 
 EXTRA_GRADLE_FLAGS=(--build-cache)
 BOOTSTRAP_ZIP="app/build/bootstrap/bootstrap-aarch64.zip"
-if [ "$REBUILD_BOOTSTRAP" -eq 0 ] && [ -f "$BOOTSTRAP_ZIP" ]; then
-  if python3 tools/bootstrap/bootstrap.py verify --output "$BOOTSTRAP_ZIP" >/dev/null 2>&1; then
-    echo "==> Reusing verified bootstrap archive: $BOOTSTRAP_ZIP"
-    EXTRA_GRADLE_FLAGS+=(-x generateBootstrap)
-  fi
+if [ "$REBUILD_BOOTSTRAP" -eq 1 ]; then
+  rm -f "$BOOTSTRAP_ZIP"
 fi
 
 TASKS=(:app:foldReleaseMetadata testDebugUnitTest)
@@ -83,4 +82,4 @@ if [ "$BUILD_RELEASE_APK" -eq 1 ]; then
 fi
 
 echo "==> Running Gradle: ${TASKS[*]}"
-./gradlew "${EXTRA_GRADLE_FLAGS[@]}" "${TASKS[@]}" "${GRADLE_ARGS[@]}"
+./gradlew "${EXTRA_GRADLE_FLAGS[@]}" "${TASKS[@]}" ${GRADLE_ARGS[@]+"${GRADLE_ARGS[@]}"}
