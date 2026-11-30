@@ -9,6 +9,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
 import android.util.AttributeSet;
+import android.util.TypedValue;
 
 import java.util.List;
 import java.util.Set;
@@ -29,6 +30,7 @@ import android.widget.PopupWindow;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.core.util.TypedValueCompat;
 import androidx.core.view.ViewCompat;
 
 import com.google.android.material.button.MaterialButton;
@@ -230,6 +232,7 @@ public final class ExtraKeysView extends GridLayout {
     private ExtraKeyButton[][] configuredButtons;
     private boolean adaptiveRows;
     private boolean compactSingleRow;
+    private float mButtonTextSizeSp;
 
 
     public ExtraKeysView(Context context, AttributeSet attrs) {
@@ -433,6 +436,7 @@ public final class ExtraKeysView extends GridLayout {
             state.buttons.clear();
 
         removeAllViews();
+        mButtonTextSizeSp = 0f;
 
         ExtraKeyButton[][] buttons = configuredButtons = extraKeysInfo.getMatrix();
         setRowCount(UNDEFINED);
@@ -461,6 +465,9 @@ public final class ExtraKeysView extends GridLayout {
                 button.setTextColor(mButtonTextColor);
                 button.setAllCaps(mButtonTextAllCaps);
                 button.setPadding(0, 0, 0, 0);
+                if (mButtonTextSizeSp <= 0f) {
+                    mButtonTextSizeSp = TypedValueCompat.pxToSp(button.getTextSize(), getResources().getDisplayMetrics());
+                }
                 if (adaptiveRows) {
                     int icon = 0;
                     int description = 0;
@@ -621,6 +628,22 @@ public final class ExtraKeysView extends GridLayout {
         adaptiveRows = adaptive;
         applyRowLayout();
         requestLayout();
+    }
+
+    /** Refresh density-dependent icon sizing and relayout in place without recreating buttons or dismissing popups. */
+    public void refreshForConfiguration() {
+        int iconSize = Math.round(24 * getResources().getDisplayMetrics().density);
+        for (int i = 0; i < getChildCount(); i++) {
+            View child = getChildAt(i);
+            if (child instanceof MaterialButton) {
+                MaterialButton button = (MaterialButton) child;
+                if (button.getIcon() != null) button.setIconSize(iconSize);
+                if (mButtonTextSizeSp > 0f) button.setTextSize(TypedValue.COMPLEX_UNIT_SP, mButtonTextSizeSp);
+            }
+        }
+        applyRowLayout();
+        requestLayout();
+        invalidate();
     }
 
     /** Compact multi-row adaptive controls into one scrollable row when vertical space is tight. */

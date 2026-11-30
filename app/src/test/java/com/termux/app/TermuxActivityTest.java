@@ -204,4 +204,120 @@ public class TermuxActivityTest {
         return shape.getColor().getDefaultColor();
     }
 
+    @Test
+    public void configurationChangePreservesExtraKeyButtonInstancesAndUpdatesIconDensity() {
+        Application app = RuntimeEnvironment.getApplication();
+        TermuxAppSharedProperties.init(app);
+        TermuxShellManager manager = TermuxShellManager.init(app);
+        manager.mTermuxSessions.clear();
+        TermuxService service = Robolectric.buildService(TermuxService.class).create().get();
+        Shadows.shadowOf(app).setComponentNameAndServiceForBindService(
+            new ComponentName(app, TermuxService.class), service.onBind(new Intent(app, TermuxService.class)));
+        ActivityController<TermuxActivity> controller = Robolectric.buildActivity(TermuxActivity.class).setup();
+        try {
+            TermuxActivity activity = controller.get();
+            com.termux.shared.termux.extrakeys.ExtraKeysView extraKeys = activity.getExtraKeysView();
+            Assert.assertNotNull(extraKeys);
+            int iconIndex = -1;
+            int textIndex = -1;
+            com.google.android.material.button.MaterialButton beforeButton = null;
+            com.google.android.material.button.MaterialButton beforeTextButton = null;
+            for (int i = 0; i < extraKeys.getChildCount(); i++) {
+                View child = extraKeys.getChildAt(i);
+                if (child instanceof com.google.android.material.button.MaterialButton) {
+                    com.google.android.material.button.MaterialButton candidate =
+                        (com.google.android.material.button.MaterialButton) child;
+                    if (beforeButton == null && candidate.getIcon() != null) {
+                        iconIndex = i;
+                        beforeButton = candidate;
+                    } else if (beforeTextButton == null && candidate.getIcon() == null && candidate.getText().length() > 0) {
+                        textIndex = i;
+                        beforeTextButton = candidate;
+                    }
+                }
+            }
+            Assert.assertNotNull("Expected an icon extra-key button", beforeButton);
+            Assert.assertNotNull("Expected a text extra-key button", beforeTextButton);
+            float beforeTextSizePx = beforeTextButton.getTextSize();
+            float beforeScaledDensity = activity.getResources().getDisplayMetrics().scaledDensity;
+
+            activity.getResources().getDisplayMetrics().density = 2.0f;
+            activity.getResources().getDisplayMetrics().scaledDensity = beforeScaledDensity * 2.0f;
+            android.content.res.Configuration newConfig =
+                new android.content.res.Configuration(activity.getResources().getConfiguration());
+            activity.onConfigurationChanged(newConfig);
+
+            View afterChild = extraKeys.getChildAt(iconIndex);
+            View afterTextChild = extraKeys.getChildAt(textIndex);
+            Assert.assertSame("onConfigurationChanged must preserve extra-key button instances", beforeButton, afterChild);
+            Assert.assertSame("onConfigurationChanged must preserve text extra-key button instances", beforeTextButton, afterTextChild);
+            Assert.assertEquals(48, ((com.google.android.material.button.MaterialButton) afterChild).getIconSize());
+            Assert.assertEquals(beforeTextSizePx * 2.0f,
+                ((com.google.android.material.button.MaterialButton) afterTextChild).getTextSize(), 0.5f);
+        } finally {
+            controller.pause().stop().destroy();
+            service.onDestroy();
+        }
+    }
+
+    @Test
+    @Config(sdk = 37, qualifiers = "w411dp-h915dp-mdpi")
+    public void configurationChangePreservesExtraKeyLabelSizeUnderNonLinearFontScale() {
+        RuntimeEnvironment.setFontScale(2.0f);
+        Application app = RuntimeEnvironment.getApplication();
+        TermuxAppSharedProperties.init(app);
+        TermuxShellManager manager = TermuxShellManager.init(app);
+        manager.mTermuxSessions.clear();
+        TermuxService service = Robolectric.buildService(TermuxService.class).create().get();
+        Shadows.shadowOf(app).setComponentNameAndServiceForBindService(
+            new ComponentName(app, TermuxService.class), service.onBind(new Intent(app, TermuxService.class)));
+        ActivityController<TermuxActivity> controller = Robolectric.buildActivity(TermuxActivity.class).setup();
+        try {
+            TermuxActivity activity = controller.get();
+            com.termux.shared.termux.extrakeys.ExtraKeysView extraKeys = activity.getExtraKeysView();
+            Assert.assertNotNull("Expected extra-keys view", extraKeys);
+            android.util.DisplayMetrics metrics = activity.getResources().getDisplayMetrics();
+            float linear200Px = 14f * metrics.density * 2.0f;
+            float actual14SpPx = android.util.TypedValue.applyDimension(
+                android.util.TypedValue.COMPLEX_UNIT_SP, 14f, metrics);
+            Assert.assertTrue("Expected Android 14+ non-linear font scaling at 2.0x (" + actual14SpPx + " vs " + linear200Px + ")",
+                Math.abs(actual14SpPx - linear200Px) > 1.0f);
+
+            com.google.android.material.button.MaterialButton textButton = null;
+            int textIndex = -1;
+            for (int i = 0; i < extraKeys.getChildCount(); i++) {
+                View child = extraKeys.getChildAt(i);
+                if (child instanceof com.google.android.material.button.MaterialButton) {
+                    com.google.android.material.button.MaterialButton candidate =
+                        (com.google.android.material.button.MaterialButton) child;
+                    if (candidate.getIcon() == null && candidate.getText().length() > 0) {
+                        textIndex = i;
+                        textButton = candidate;
+                        break;
+                    }
+                }
+            }
+            Assert.assertNotNull("Expected a text extra-key button", textButton);
+            float beforeTextSizePx = textButton.getTextSize();
+
+            // Same-density configuration change must not drift label text size under non-linear scaling.
+            android.content.res.Configuration sameDensityConfig =
+                new android.content.res.Configuration(activity.getResources().getConfiguration());
+            activity.onConfigurationChanged(sameDensityConfig);
+            Assert.assertSame(textButton, extraKeys.getChildAt(textIndex));
+            Assert.assertEquals("Non-linear font scale must not drift label text size on refresh",
+                beforeTextSizePx, textButton.getTextSize(), 0.5f);
+
+            // Doubling display density at the same non-linear 2.0x font scale must double pixel text size.
+            activity.getResources().getDisplayMetrics().density *= 2.0f;
+            activity.onConfigurationChanged(sameDensityConfig);
+            Assert.assertSame(textButton, extraKeys.getChildAt(textIndex));
+            Assert.assertEquals("Density doubling under non-linear font scale must scale label pixels 2x",
+                beforeTextSizePx * 2.0f, textButton.getTextSize(), 0.5f);
+        } finally {
+            controller.pause().stop().destroy();
+            service.onDestroy();
+        }
+    }
+
 }

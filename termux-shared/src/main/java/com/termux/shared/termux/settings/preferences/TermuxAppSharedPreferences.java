@@ -1,25 +1,28 @@
 package com.termux.shared.termux.settings.preferences;
 
 import android.content.Context;
+import android.util.DisplayMetrics;
 import android.util.TypedValue;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.core.util.TypedValueCompat;
 
 import com.termux.shared.android.PackageUtils;
 import com.termux.shared.settings.preferences.AppSharedPreferences;
 import com.termux.shared.settings.preferences.SharedPreferenceUtils;
 import com.termux.shared.termux.TermuxConstants;
 import com.termux.shared.logger.Logger;
-import com.termux.shared.data.DataUtils;
 import com.termux.shared.termux.TermuxUtils;
 import com.termux.shared.termux.settings.preferences.TermuxPreferenceConstants.TERMUX_APP;
 
 public class TermuxAppSharedPreferences extends AppSharedPreferences {
 
-    private int MIN_FONTSIZE;
-    private int MAX_FONTSIZE;
-    private int DEFAULT_FONTSIZE;
+    /** Logical sp defaults derived from upstream {@link #getDefaultFontSizes(Context)} (Material 12sp default, 4sp floor, 256px ceiling). */
+    public static final float DEFAULT_FONT_SIZE_SP = 12f;
+    public static final float MIN_FONT_SIZE_SP = 4f;
+    public static final int MAX_FONT_SIZE_PX = 256;
+    public static final float FONT_SIZE_STEP_SP = 1f;
 
     private static final String LOG_TAG = "TermuxAppSharedPreferences";
 
@@ -29,8 +32,6 @@ public class TermuxAppSharedPreferences extends AppSharedPreferences {
                 TermuxConstants.TERMUX_DEFAULT_PREFERENCES_FILE_BASENAME_WITHOUT_EXTENSION),
             SharedPreferenceUtils.getPrivateAndMultiProcessSharedPreferences(context,
                 TermuxConstants.TERMUX_DEFAULT_PREFERENCES_FILE_BASENAME_WITHOUT_EXTENSION));
-
-        setFontVariables(context);
     }
 
     /**
@@ -137,44 +138,113 @@ public class TermuxAppSharedPreferences extends AppSharedPreferences {
 
         // This is a bit arbitrary and sub-optimal. We want to give a sensible default for minimum font size
         // to prevent invisible text due to zoom be mistake:
-        sizes[1] = (int) (4f * dipInPixels); // min
+        sizes[1] = (int) (MIN_FONT_SIZE_SP * dipInPixels); // min
 
         // http://www.google.com/design/spec/style/typography.html#typography-line-height
-        int defaultFontSize = Math.round(12 * dipInPixels);
+        int defaultFontSize = Math.round(DEFAULT_FONT_SIZE_SP * dipInPixels);
         // Make it divisible by 2 since that is the minimal adjustment step:
         if (defaultFontSize % 2 == 1) defaultFontSize--;
 
         sizes[0] = defaultFontSize; // default
 
-        sizes[2] = 256; // max
+        sizes[2] = MAX_FONT_SIZE_PX; // max
 
         return sizes;
     }
 
-    public void setFontVariables(Context context) {
-        int[] sizes = getDefaultFontSizes(context);
+    public static float maxFontSizeSp(@Nullable DisplayMetrics metrics) {
+        if (metrics == null) return MAX_FONT_SIZE_PX;
+        float maxSp = TypedValueCompat.pxToSp(MAX_FONT_SIZE_PX, metrics);
+        if (maxSp <= 0f) {
+            float density = metrics.density > 0f ? metrics.density : 1f;
+            maxSp = MAX_FONT_SIZE_PX / density;
+        }
+        return Math.max(MIN_FONT_SIZE_SP, maxSp);
+    }
 
-        DEFAULT_FONTSIZE = sizes[0];
-        MIN_FONTSIZE = sizes[1];
-        MAX_FONTSIZE = sizes[2];
+    public static float clampFontSizeSp(@Nullable DisplayMetrics metrics, float sp) {
+        if (Float.isNaN(sp) || Float.isInfinite(sp)) return DEFAULT_FONT_SIZE_SP;
+        return Math.max(MIN_FONT_SIZE_SP, Math.min(maxFontSizeSp(metrics), sp));
+    }
+
+    public static float clampFontSizeSp(float sp) {
+        return clampFontSizeSp(null, sp);
+    }
+
+    public static int spToPx(@Nullable DisplayMetrics metrics, float sp) {
+        float clamped = clampFontSizeSp(metrics, sp);
+        if (metrics == null) return Math.max(4, Math.min(MAX_FONT_SIZE_PX, Math.round(clamped)));
+        int px = Math.round(TypedValueCompat.spToPx(clamped, metrics));
+        return Math.max(4, Math.min(MAX_FONT_SIZE_PX, px));
+    }
+
+    public static float pxToSp(@Nullable DisplayMetrics metrics, int px) {
+        if (metrics == null || px <= 0) return DEFAULT_FONT_SIZE_SP;
+        float sp = TypedValueCompat.pxToSp(px, metrics);
+        if (sp <= 0f) {
+            float density = metrics.density > 0f ? metrics.density : 1f;
+            sp = px / density;
+        }
+        return clampFontSizeSp(metrics, sp);
+    }
+
+    public float getFontSizeSp(@Nullable Context context) {
+        Context effective = context != null ? context : mContext;
+        DisplayMetrics metrics = effective != null ? effective.getResources().getDisplayMetrics() : null;
+        String storedSp = SharedPreferenceUtils.getString(mSharedPreferences, TERMUX_APP.KEY_FONT_SIZE_SP, null, true);
+        if (storedSp != null) {
+            try {
+                return clampFontSizeSp(metrics, Float.parseFloat(storedSp));
+            } catch (NumberFormatException ignored) {
+                // Fall back to legacy raw-pixel key or default.
+            }
+        }
+        if (mSharedPreferences != null && mSharedPreferences.contains(TERMUX_APP.KEY_FONTSIZE)) {
+            int legacyPx = SharedPreferenceUtils.getIntStoredAsString(mSharedPreferences, TERMUX_APP.KEY_FONTSIZE, 0);
+            if (legacyPx > 0) {
+                float migratedSp = pxToSp(metrics, legacyPx);
+                if (metrics != null) {
+                    SharedPreferenceUtils.setString(mSharedPreferences, TERMUX_APP.KEY_FONT_SIZE_SP, Float.toString(migratedSp), false);
+                }
+                return migratedSp;
+            }
+        }
+        return DEFAULT_FONT_SIZE_SP;
+    }
+
+    public void setFontSizeSp(@Nullable Context context, float sp) {
+        Context effective = context != null ? context : mContext;
+        DisplayMetrics metrics = effective != null ? effective.getResources().getDisplayMetrics() : null;
+        float clamped = clampFontSizeSp(metrics, sp);
+        SharedPreferenceUtils.setString(mSharedPreferences, TERMUX_APP.KEY_FONT_SIZE_SP, Float.toString(clamped), false);
+        SharedPreferenceUtils.setIntStoredAsString(mSharedPreferences, TERMUX_APP.KEY_FONTSIZE, spToPx(metrics, clamped), false);
+    }
+
+    public int getFontSize(@Nullable Context context) {
+        Context effective = context != null ? context : mContext;
+        DisplayMetrics metrics = effective != null ? effective.getResources().getDisplayMetrics() : null;
+        return spToPx(metrics, getFontSizeSp(effective));
     }
 
     public int getFontSize() {
-        int fontSize = SharedPreferenceUtils.getIntStoredAsString(mSharedPreferences, TERMUX_APP.KEY_FONTSIZE, DEFAULT_FONTSIZE);
-        return DataUtils.clamp(fontSize, MIN_FONTSIZE, MAX_FONTSIZE);
+        return getFontSize(mContext);
     }
 
     public void setFontSize(int value) {
-        SharedPreferenceUtils.setIntStoredAsString(mSharedPreferences, TERMUX_APP.KEY_FONTSIZE, value, false);
+        DisplayMetrics metrics = mContext != null ? mContext.getResources().getDisplayMetrics() : null;
+        setFontSizeSp(mContext, pxToSp(metrics, value));
+    }
+
+    public void changeFontSize(@Nullable Context context, boolean increase) {
+        float current = getFontSizeSp(context);
+        Context effective = context != null ? context : mContext;
+        DisplayMetrics metrics = effective != null ? effective.getResources().getDisplayMetrics() : null;
+        float next = clampFontSizeSp(metrics, Math.round(current) + (increase ? FONT_SIZE_STEP_SP : -FONT_SIZE_STEP_SP));
+        setFontSizeSp(context, next);
     }
 
     public void changeFontSize(boolean increase) {
-        int fontSize = getFontSize();
-
-        fontSize += (increase ? 1 : -1) * 2;
-        fontSize = Math.max(MIN_FONTSIZE, Math.min(fontSize, MAX_FONTSIZE));
-
-        setFontSize(fontSize);
+        changeFontSize(mContext, increase);
     }
 
 

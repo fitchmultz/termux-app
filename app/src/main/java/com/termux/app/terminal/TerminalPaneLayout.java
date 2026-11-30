@@ -20,6 +20,7 @@ import android.widget.TextView;
 import androidx.core.content.ContextCompat;
 
 import com.termux.R;
+import com.termux.shared.termux.settings.preferences.TermuxAppSharedPreferences;
 import com.termux.terminal.TerminalSession;
 import com.termux.view.TerminalView;
 
@@ -42,7 +43,7 @@ public final class TerminalPaneLayout extends LinearLayout {
     private TextView singlePaneTitle;
     private View singlePaneRestore;
     private final ImageButton[] zoom = new ImageButton[2];
-    private final int[] fontSizes = new int[2];
+    private final float[] fontSizesSp = new float[2];
     private final View divider;
     private Consumer<TerminalView> onActiveChanged;
     private int active;
@@ -255,11 +256,35 @@ public final class TerminalPaneLayout extends LinearLayout {
 
     public void setFontSize(TerminalView terminal, int size) {
         int index = terminal == terminals[0] ? 0 : 1;
-        fontSizes[index] = size;
+        fontSizesSp[index] = TermuxAppSharedPreferences.pxToSp(getResources().getDisplayMetrics(), size);
         terminal.setTextSize(size);
     }
 
-    public int getFontSize(TerminalView terminal) { return fontSizes[terminal == terminals[0] ? 0 : 1]; }
+    public int getFontSize(TerminalView terminal) {
+        float sp = fontSizesSp[terminal == terminals[0] ? 0 : 1];
+        return sp > 0f ? TermuxAppSharedPreferences.spToPx(getResources().getDisplayMetrics(), sp) : 0;
+    }
+
+    public void setFontSizeSp(TerminalView terminal, float sp) {
+        int index = terminal == terminals[0] ? 0 : 1;
+        android.util.DisplayMetrics metrics = getResources().getDisplayMetrics();
+        float clamped = TermuxAppSharedPreferences.clampFontSizeSp(metrics, sp);
+        fontSizesSp[index] = clamped;
+        terminal.setTextSize(TermuxAppSharedPreferences.spToPx(metrics, clamped));
+    }
+
+    public float getFontSizeSp(TerminalView terminal) {
+        return fontSizesSp[terminal == terminals[0] ? 0 : 1];
+    }
+
+    public void refreshForConfiguration() {
+        for (int i = 0; i < 2; i++) {
+            if (fontSizesSp[i] > 0f) {
+                terminals[i].setTextSize(TermuxAppSharedPreferences.spToPx(getResources().getDisplayMetrics(), fontSizesSp[i]));
+            }
+        }
+        updateLayout();
+    }
 
     public void setSinglePaneTitle(TextView title) {
         singlePaneTitle = title;
@@ -371,7 +396,8 @@ public final class TerminalPaneLayout extends LinearLayout {
         for (int i = 0; i < 2; i++) {
             TerminalSession session = terminals[i].getCurrentSession();
             if (session != null) state.putString("session" + i, session.mHandle);
-            state.putInt("font" + i, fontSizes[i]);
+            state.putFloat("fontSp" + i, fontSizesSp[i]);
+            state.putInt("font" + i, getFontSize(terminals[i]));
         }
         state.putInt("active", active);
         state.putBoolean("paired", isPaired());
@@ -389,8 +415,13 @@ public final class TerminalPaneLayout extends LinearLayout {
         for (int i = 0; i < 2; i++) {
             TerminalSession session = lookup.apply(state.getString("session" + i));
             if (session != null && (i == 0 || session != terminals[0].getCurrentSession())) terminals[i].attachSession(session);
-            int size = state.getInt("font" + i, fontSizes[i]);
-            if (size > 0) setFontSize(terminals[i], size);
+            float sp = state.getFloat("fontSp" + i, 0f);
+            if (sp > 0f) {
+                setFontSizeSp(terminals[i], sp);
+            } else {
+                int size = state.getInt("font" + i, 0);
+                if (size > 0) setFontSize(terminals[i], size);
+            }
         }
         boolean paired = state.getBoolean("paired") &&
             terminals[0].getCurrentSession() != null && terminals[1].getCurrentSession() != null;

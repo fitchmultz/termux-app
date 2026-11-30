@@ -158,8 +158,9 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
     public void onCreate() {
         onReloadProperties();
 
+        float fontSizeSp = mActivity.getPreferences().getFontSizeSp(mActivity);
         for (TerminalView terminal : mActivity.getTerminalViews()) {
-            mActivity.getTerminalPanes().setFontSize(terminal, mActivity.getPreferences().getFontSize());
+            mActivity.getTerminalPanes().setFontSizeSp(terminal, fontSizeSp);
             terminal.setKeepScreenOn(mActivity.getPreferences().shouldKeepScreenOn());
         }
     }
@@ -635,9 +636,11 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
 
     public void changeFontSize(boolean increase) {
         TerminalView terminal = mActivity.getTerminalView();
-        mActivity.getPreferences().setFontSize(mActivity.getTerminalPanes().getFontSize(terminal));
-        mActivity.getPreferences().changeFontSize(increase);
-        mActivity.getTerminalPanes().setFontSize(terminal, mActivity.getPreferences().getFontSize());
+        float currentSp = mActivity.getTerminalPanes().getFontSizeSp(terminal);
+        if (currentSp <= 0f) currentSp = mActivity.getPreferences().getFontSizeSp(mActivity);
+        mActivity.getPreferences().setFontSizeSp(mActivity, currentSp);
+        mActivity.getPreferences().changeFontSize(mActivity, increase);
+        mActivity.getTerminalPanes().setFontSizeSp(terminal, mActivity.getPreferences().getFontSizeSp(mActivity));
     }
 
 

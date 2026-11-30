@@ -8,9 +8,12 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.ServiceConnection;
+import android.content.res.Configuration;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.IBinder;
+import android.util.TypedValue;
 import android.view.ContextMenu;
 import android.view.ContextMenu.ContextMenuInfo;
 import android.view.Gravity;
@@ -66,6 +69,7 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.view.GravityCompat;
+import androidx.core.view.ViewCompat;
 import androidx.drawerlayout.widget.DrawerLayout;
 import androidx.viewpager.widget.ViewPager;
 
@@ -188,7 +192,6 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
 
     private int mNavBarHeight;
 
-    private float mTerminalToolbarDefaultHeight;
     private boolean mUseStackedTerminalToolbarTextInput;
 
 
@@ -248,13 +251,8 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         mTermuxActivityRootView = findViewById(R.id.activity_termux_root_view);
         mTermuxActivityRootView.setActivity(this);
         mTermuxActivityBottomSpaceView = findViewById(R.id.activity_termux_bottom_space_view);
-        mTermuxActivityRootView.setOnApplyWindowInsetsListener(new TermuxActivityRootView.WindowInsetsListener());
-
-        View content = findViewById(android.R.id.content);
-        content.setOnApplyWindowInsetsListener((v, insets) -> {
-            mNavBarHeight = insets.getSystemWindowInsetBottom();
-            return insets;
-        });
+        ViewCompat.setOnApplyWindowInsetsListener(mTermuxActivityRootView, new TermuxActivityRootView.WindowInsetsListener());
+        ViewCompat.requestApplyInsets(mTermuxActivityRootView);
 
         if (mProperties.isUsingFullScreen()) {
             getWindow().addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
@@ -550,6 +548,7 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
 
 
     public void addTermuxActivityRootViewGlobalLayoutListener() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) return;
         getTermuxActivityRootView().getViewTreeObserver().addOnGlobalLayoutListener(getTermuxActivityRootView());
     }
 
@@ -619,9 +618,6 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         final ViewPager terminalToolbarViewPager = getTerminalToolbarViewPager();
         if (mPreferences.shouldShowTerminalToolbar()) terminalToolbarContainer.setVisibility(View.VISIBLE);
 
-        ViewGroup.LayoutParams layoutParams = terminalToolbarViewPager.getLayoutParams();
-        mTerminalToolbarDefaultHeight = layoutParams.height;
-
         String savedTextInput = null;
         if (savedInstanceState != null)
             savedTextInput = savedInstanceState.getString(ARG_TERMINAL_TOOLBAR_TEXT_INPUT);
@@ -651,17 +647,18 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
             mExtraKeysView.setExtraKeysViewClient(mTermuxTerminalExtraKeys);
             mExtraKeysView.setAdaptiveRows(mTermuxTerminalExtraKeys.isAdaptiveLayout());
             mExtraKeysView.setButtonTextAllCaps(mProperties.shouldExtraKeysTextBeAllCaps());
-            mExtraKeysView.reload(mTermuxTerminalExtraKeys.getExtraKeysInfo(), mTerminalToolbarDefaultHeight);
+            mExtraKeysView.reload(mTermuxTerminalExtraKeys.getExtraKeysInfo(), getTerminalToolbarDefaultHeight());
         }
         setTerminalToolbarHeight();
     }
 
     private void setTerminalToolbarHeight() {
         final ViewPager terminalToolbarViewPager = getTerminalToolbarViewPager();
-        if (terminalToolbarViewPager == null) return;
+        if (terminalToolbarViewPager == null || mTermuxTerminalExtraKeys == null) return;
 
-        int rowHeight = Math.max(Math.round(48 * getResources().getDisplayMetrics().density),
-            Math.round(mTerminalToolbarDefaultHeight * mProperties.getTerminalToolbarHeightScaleFactor()));
+        float defaultHeight = getTerminalToolbarDefaultHeight();
+        int rowHeight = Math.max(Math.round(defaultHeight),
+            Math.round(defaultHeight * mProperties.getTerminalToolbarHeightScaleFactor()));
         ((TerminalToolbarViewPager) terminalToolbarViewPager).setRowHeight(rowHeight);
         ViewGroup.LayoutParams pagerLayoutParams = terminalToolbarViewPager.getLayoutParams();
         pagerLayoutParams.height = rowHeight *
@@ -943,8 +940,26 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
 
 
 
+    @Override
+    public void onConfigurationChanged(@NonNull Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        if (isInvalid()) return;
+        if (mProperties != null) setMargins();
+        if (mExtraKeysView != null) {
+            mExtraKeysView.refreshForConfiguration();
+        }
+        setTerminalToolbarHeight();
+        if (mTerminalPanes != null) {
+            mTerminalPanes.refreshForConfiguration();
+        }
+    }
+
     public int getNavBarHeight() {
         return mNavBarHeight;
+    }
+
+    public void setNavBarHeight(int navBarHeight) {
+        mNavBarHeight = navBarHeight;
     }
 
     public TermuxActivityRootView getTermuxActivityRootView() {
@@ -993,7 +1008,7 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
     }
 
     public float getTerminalToolbarDefaultHeight() {
-        return mTerminalToolbarDefaultHeight;
+        return TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 48f, getResources().getDisplayMetrics());
     }
 
     public void toggleTerminalToolbarTextInput() {

@@ -3,16 +3,18 @@ package com.termux.app.terminal;
 import android.content.Context;
 import android.graphics.Rect;
 import android.inputmethodservice.InputMethodService;
+import android.os.Build;
 import android.util.AttributeSet;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewTreeObserver;
-import android.view.WindowInsets;
 import android.view.inputmethod.EditorInfo;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 
+import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.core.graphics.Insets;
 import androidx.core.view.WindowInsetsCompat;
 
 import com.termux.app.TermuxActivity;
@@ -93,7 +95,7 @@ public class TermuxActivityRootView extends LinearLayout implements ViewTreeObse
 
     private static final String LOG_TAG = "TermuxActivityRootView";
 
-    private static int mStatusBarHeight;
+    private int mStatusBarHeight;
 
     public TermuxActivityRootView(Context context) {
         super(context);
@@ -122,7 +124,7 @@ public class TermuxActivityRootView extends LinearLayout implements ViewTreeObse
 
     @Override
     protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
-        clearMultiWindowMargin();
+        clearLegacyMarginIfManagedByInsetsOrMultiWindow();
         if (MeasureSpec.getMode(heightMeasureSpec) != MeasureSpec.UNSPECIFIED) {
             float density = getResources().getDisplayMetrics().density;
             int contentHeight = Math.max(0, MeasureSpec.getSize(heightMeasureSpec) - getPaddingTop() - getPaddingBottom());
@@ -132,7 +134,7 @@ public class TermuxActivityRootView extends LinearLayout implements ViewTreeObse
         }
         super.onMeasure(widthMeasureSpec, heightMeasureSpec);
 
-        if (marginBottom != null) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R && marginBottom != null) {
             if (ROOT_VIEW_LOGGING_ENABLED)
                 Logger.logVerbose(LOG_TAG, "onMeasure: Setting bottom margin to " + marginBottom);
             ViewGroup.MarginLayoutParams params = (ViewGroup.MarginLayoutParams) getLayoutParams();
@@ -143,15 +145,20 @@ public class TermuxActivityRootView extends LinearLayout implements ViewTreeObse
         }
     }
 
-    private boolean clearMultiWindowMargin() {
-        if (mActivity == null || !mActivity.isInMultiWindowMode()) return false;
+    private boolean clearLegacyMarginIfManagedByInsetsOrMultiWindow() {
+        boolean managedByInsets = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R;
+        boolean multiWindow = mActivity != null && mActivity.isInMultiWindowMode();
+        if (!managedByInsets && !multiWindow) return false;
 
-        // Split-screen and pop-up keyboards are managed outside this window.
-        // Fullscreen overlap predictions must not resize an independently sized window.
-        ViewGroup.MarginLayoutParams params = (ViewGroup.MarginLayoutParams) getLayoutParams();
-        if (params.bottomMargin != 0) {
-            params.bottomMargin = 0;
-            setLayoutParams(params);
+        // API 30+ applies system bars, 4-side display cutouts, and IME directly through
+        // WindowInsetsCompat padding; multi-window sizes are managed outside this window.
+        ViewGroup.LayoutParams rawParams = getLayoutParams();
+        if (rawParams instanceof ViewGroup.MarginLayoutParams) {
+            ViewGroup.MarginLayoutParams params = (ViewGroup.MarginLayoutParams) rawParams;
+            if (params.bottomMargin != 0) {
+                params.bottomMargin = 0;
+                setLayoutParams(params);
+            }
         }
         marginBottom = null;
         lastMarginBottom = null;
@@ -161,7 +168,7 @@ public class TermuxActivityRootView extends LinearLayout implements ViewTreeObse
     @Override
     public void onGlobalLayout() {
         if (mActivity == null || !mActivity.isVisible()) return;
-        if (clearMultiWindowMargin()) return;
+        if (clearLegacyMarginIfManagedByInsetsOrMultiWindow()) return;
 
         View bottomSpaceView = mActivity.getTermuxActivityBottomSpaceView();
         if (bottomSpaceView == null) return;
@@ -315,17 +322,36 @@ public class TermuxActivityRootView extends LinearLayout implements ViewTreeObse
         }
     }
 
-    public static class WindowInsetsListener implements View.OnApplyWindowInsetsListener {
+    public static class WindowInsetsListener implements androidx.core.view.OnApplyWindowInsetsListener {
+        @NonNull
         @Override
-        public WindowInsets onApplyWindowInsets(View v, WindowInsets insets) {
-            mStatusBarHeight = WindowInsetsCompat.toWindowInsetsCompat(insets).getInsets(WindowInsetsCompat.Type.statusBars()).top;
-            TermuxActivity activity = ((TermuxActivityRootView) v).mActivity;
-            if (activity != null && activity.getTermuxTerminalViewClient() != null) {
-                WindowInsetsCompat compat = WindowInsetsCompat.toWindowInsetsCompat(insets, v);
-                activity.getTermuxTerminalViewClient().onSoftKeyboardVisibilityChanged(compat.isVisible(WindowInsetsCompat.Type.ime()));
+        public WindowInsetsCompat onApplyWindowInsets(@NonNull View v, @NonNull WindowInsetsCompat insets) {
+            TermuxActivityRootView root = (TermuxActivityRootView) v;
+            Insets statusBars = insets.getInsets(WindowInsetsCompat.Type.statusBars());
+            Insets navBars = insets.getInsets(WindowInsetsCompat.Type.navigationBars());
+            Insets barsAndCutout = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout());
+            Insets ime = insets.getInsets(WindowInsetsCompat.Type.ime());
+            root.mStatusBarHeight = statusBars.top;
+
+            int left = Math.max(barsAndCutout.left, ime.left);
+            int top = Math.max(barsAndCutout.top, ime.top);
+            int right = Math.max(barsAndCutout.right, ime.right);
+            int bottom = Math.max(barsAndCutout.bottom, ime.bottom);
+            if (v.getPaddingLeft() != left || v.getPaddingTop() != top
+                || v.getPaddingRight() != right || v.getPaddingBottom() != bottom) {
+                v.setPadding(left, top, right, bottom);
             }
-            // Let view window handle insets however it wants
-            return v.onApplyWindowInsets(insets);
+
+            TermuxActivity activity = root.mActivity;
+            if (activity != null) {
+                activity.setNavBarHeight(navBars.bottom);
+                if (activity.getTermuxTerminalViewClient() != null) {
+                    activity.getTermuxTerminalViewClient()
+                        .onSoftKeyboardVisibilityChanged(insets.isVisible(WindowInsetsCompat.Type.ime()));
+                }
+            }
+            return WindowInsetsCompat.CONSUMED;
         }
     }
 
