@@ -9,6 +9,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
 import android.util.AttributeSet;
+import android.util.TypedValue;
 
 import java.util.List;
 import java.util.Set;
@@ -230,6 +231,7 @@ public final class ExtraKeysView extends GridLayout {
     private ExtraKeyButton[][] configuredButtons;
     private boolean adaptiveRows;
     private boolean compactSingleRow;
+    private float mButtonTextSizeSp;
 
 
     public ExtraKeysView(Context context, AttributeSet attrs) {
@@ -461,6 +463,10 @@ public final class ExtraKeysView extends GridLayout {
                 button.setTextColor(mButtonTextColor);
                 button.setAllCaps(mButtonTextAllCaps);
                 button.setPadding(0, 0, 0, 0);
+                if (mButtonTextSizeSp <= 0f) {
+                    float scaledDensity = getResources().getDisplayMetrics().scaledDensity;
+                    if (scaledDensity > 0f) mButtonTextSizeSp = button.getTextSize() / scaledDensity;
+                }
                 if (adaptiveRows) {
                     int icon = 0;
                     int description = 0;
@@ -631,6 +637,7 @@ public final class ExtraKeysView extends GridLayout {
             if (child instanceof MaterialButton) {
                 MaterialButton button = (MaterialButton) child;
                 if (button.getIcon() != null) button.setIconSize(iconSize);
+                if (mButtonTextSizeSp > 0f) button.setTextSize(TypedValue.COMPLEX_UNIT_SP, mButtonTextSizeSp);
             }
         }
         applyRowLayout();

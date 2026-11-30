@@ -219,26 +219,41 @@ public class TermuxActivityTest {
             com.termux.shared.termux.extrakeys.ExtraKeysView extraKeys = activity.getExtraKeysView();
             Assert.assertNotNull(extraKeys);
             int iconIndex = -1;
+            int textIndex = -1;
             com.google.android.material.button.MaterialButton beforeButton = null;
+            com.google.android.material.button.MaterialButton beforeTextButton = null;
             for (int i = 0; i < extraKeys.getChildCount(); i++) {
                 View child = extraKeys.getChildAt(i);
-                if (child instanceof com.google.android.material.button.MaterialButton &&
-                    ((com.google.android.material.button.MaterialButton) child).getIcon() != null) {
-                    iconIndex = i;
-                    beforeButton = (com.google.android.material.button.MaterialButton) child;
-                    break;
+                if (child instanceof com.google.android.material.button.MaterialButton) {
+                    com.google.android.material.button.MaterialButton candidate =
+                        (com.google.android.material.button.MaterialButton) child;
+                    if (beforeButton == null && candidate.getIcon() != null) {
+                        iconIndex = i;
+                        beforeButton = candidate;
+                    } else if (beforeTextButton == null && candidate.getIcon() == null && candidate.getText().length() > 0) {
+                        textIndex = i;
+                        beforeTextButton = candidate;
+                    }
                 }
             }
             Assert.assertNotNull("Expected an icon extra-key button", beforeButton);
+            Assert.assertNotNull("Expected a text extra-key button", beforeTextButton);
+            float beforeTextSizePx = beforeTextButton.getTextSize();
+            float beforeScaledDensity = activity.getResources().getDisplayMetrics().scaledDensity;
 
             activity.getResources().getDisplayMetrics().density = 2.0f;
+            activity.getResources().getDisplayMetrics().scaledDensity = beforeScaledDensity * 2.0f;
             android.content.res.Configuration newConfig =
                 new android.content.res.Configuration(activity.getResources().getConfiguration());
             activity.onConfigurationChanged(newConfig);
 
             View afterChild = extraKeys.getChildAt(iconIndex);
+            View afterTextChild = extraKeys.getChildAt(textIndex);
             Assert.assertSame("onConfigurationChanged must preserve extra-key button instances", beforeButton, afterChild);
+            Assert.assertSame("onConfigurationChanged must preserve text extra-key button instances", beforeTextButton, afterTextChild);
             Assert.assertEquals(48, ((com.google.android.material.button.MaterialButton) afterChild).getIconSize());
+            Assert.assertEquals(beforeTextSizePx * 2.0f,
+                ((com.google.android.material.button.MaterialButton) afterTextChild).getTextSize(), 0.5f);
         } finally {
             controller.pause().stop().destroy();
             service.onDestroy();
