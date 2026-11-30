@@ -204,4 +204,45 @@ public class TermuxActivityTest {
         return shape.getColor().getDefaultColor();
     }
 
+    @Test
+    public void configurationChangePreservesExtraKeyButtonInstancesAndUpdatesIconDensity() {
+        Application app = RuntimeEnvironment.getApplication();
+        TermuxAppSharedProperties.init(app);
+        TermuxShellManager manager = TermuxShellManager.init(app);
+        manager.mTermuxSessions.clear();
+        TermuxService service = Robolectric.buildService(TermuxService.class).create().get();
+        Shadows.shadowOf(app).setComponentNameAndServiceForBindService(
+            new ComponentName(app, TermuxService.class), service.onBind(new Intent(app, TermuxService.class)));
+        ActivityController<TermuxActivity> controller = Robolectric.buildActivity(TermuxActivity.class).setup();
+        try {
+            TermuxActivity activity = controller.get();
+            com.termux.shared.termux.extrakeys.ExtraKeysView extraKeys = activity.getExtraKeysView();
+            Assert.assertNotNull(extraKeys);
+            int iconIndex = -1;
+            com.google.android.material.button.MaterialButton beforeButton = null;
+            for (int i = 0; i < extraKeys.getChildCount(); i++) {
+                View child = extraKeys.getChildAt(i);
+                if (child instanceof com.google.android.material.button.MaterialButton &&
+                    ((com.google.android.material.button.MaterialButton) child).getIcon() != null) {
+                    iconIndex = i;
+                    beforeButton = (com.google.android.material.button.MaterialButton) child;
+                    break;
+                }
+            }
+            Assert.assertNotNull("Expected an icon extra-key button", beforeButton);
+
+            activity.getResources().getDisplayMetrics().density = 2.0f;
+            android.content.res.Configuration newConfig =
+                new android.content.res.Configuration(activity.getResources().getConfiguration());
+            activity.onConfigurationChanged(newConfig);
+
+            View afterChild = extraKeys.getChildAt(iconIndex);
+            Assert.assertSame("onConfigurationChanged must preserve extra-key button instances", beforeButton, afterChild);
+            Assert.assertEquals(48, ((com.google.android.material.button.MaterialButton) afterChild).getIconSize());
+        } finally {
+            controller.pause().stop().destroy();
+            service.onDestroy();
+        }
+    }
+
 }

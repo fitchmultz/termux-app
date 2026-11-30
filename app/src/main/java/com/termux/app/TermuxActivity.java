@@ -945,8 +945,8 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         super.onConfigurationChanged(newConfig);
         if (isInvalid()) return;
         if (mProperties != null) setMargins();
-        if (mExtraKeysView != null && mTermuxTerminalExtraKeys != null) {
-            mExtraKeysView.reload(mTermuxTerminalExtraKeys.getExtraKeysInfo(), getTerminalToolbarDefaultHeight());
+        if (mExtraKeysView != null) {
+            mExtraKeysView.refreshForConfiguration();
         }
         setTerminalToolbarHeight();
         if (mTerminalPanes != null) {

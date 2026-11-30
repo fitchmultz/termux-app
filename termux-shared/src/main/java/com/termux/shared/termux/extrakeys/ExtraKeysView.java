@@ -623,6 +623,21 @@ public final class ExtraKeysView extends GridLayout {
         requestLayout();
     }
 
+    /** Refresh density-dependent icon sizing and relayout in place without recreating buttons or dismissing popups. */
+    public void refreshForConfiguration() {
+        int iconSize = Math.round(24 * getResources().getDisplayMetrics().density);
+        for (int i = 0; i < getChildCount(); i++) {
+            View child = getChildAt(i);
+            if (child instanceof MaterialButton) {
+                MaterialButton button = (MaterialButton) child;
+                if (button.getIcon() != null) button.setIconSize(iconSize);
+            }
+        }
+        applyRowLayout();
+        requestLayout();
+        invalidate();
+    }
+
     /** Compact multi-row adaptive controls into one scrollable row when vertical space is tight. */
     public void setCompactSingleRow(boolean compact) {
         if (compactSingleRow == compact) return;
