@@ -387,6 +387,13 @@ def verify(archive_path, lock):
 
 def build(args):
     lock = load_lock(args.lock)
+    if getattr(args, "reuse_verified", False) and args.output.is_file():
+        try:
+            verify(args.output, lock)
+            print(f"Reused verified bootstrap sha256={sha(args.output)}")
+            return
+        except (ValueError, OSError, zipfile.BadZipFile) as error:
+            print(f"Existing bootstrap failed verification ({error}); rebuilding", file=sys.stderr)
     packages = delivered_packages(lock)
     def recover():
         return snapshot.restore(args.lock, HERE / "profile.json", args.cache,
@@ -444,6 +451,8 @@ def main():
             child.add_argument("--output", type=Path, required=True)
         if command == "build":
             child.add_argument("--offline", action="store_true", help="Reject every missing cached input")
+            child.add_argument("--reuse-verified", action="store_true",
+                               help="Reuse an existing output archive if it passes full lock verification")
     args = parser.parse_args()
     if args.command == "verify":
         verify(args.output, load_lock(args.lock))

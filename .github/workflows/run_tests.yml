@@ -1,12 +1,7 @@
 name: Fold checks
 
 on:
-  push:
-    branches:
-      - 'fold/**'
-  pull_request:
-    branches:
-      - 'fold/main'
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -19,7 +14,7 @@ env:
   SHELL: /bin/bash
 
 concurrency:
-  group: fold-checks-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.head_ref || github.ref_name }}
+  group: fold-checks-${{ github.repository }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -103,7 +98,7 @@ jobs:
           fi
           sha256sum "$apk"
       - name: Save verified main APK for release
-        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/fold/main' }}
+        if: ${{ github.ref == 'refs/heads/fold/main' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: fold-main-unsigned-${{ github.run_id }}-${{ github.run_attempt }}

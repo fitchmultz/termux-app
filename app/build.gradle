@@ -145,7 +145,8 @@ tasks.register("foldReleaseMetadata") {
 def generateBootstrap = tasks.register("generateBootstrap", Exec) {
     workingDir rootProject.projectDir
     commandLine "python3", rootProject.file("tools/bootstrap/bootstrap.py").absolutePath,
-        "build", "--cache", bootstrapDirectory.get().dir("downloads").asFile.absolutePath,
+        "build", "--reuse-verified",
+        "--cache", bootstrapDirectory.get().dir("downloads").asFile.absolutePath,
         "--output", bootstrapDirectory.get().file("bootstrap-aarch64.zip").asFile.absolutePath
 }
 

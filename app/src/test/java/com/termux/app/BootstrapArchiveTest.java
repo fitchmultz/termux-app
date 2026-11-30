@@ -21,7 +21,7 @@ public class BootstrapArchiveTest {
     @Rule public TemporaryFolder temporary = new TemporaryFolder();
 
     @Test public void deliversExecutableScriptsAndGitHooksWithoutStartingServicesOrBroadeningFiles() throws Exception {
-        File root = temporary.newFolder("staging");
+        File root = temporary.newFolder("staging").getCanonicalFile();
         File marker = new File(root, "started");
         String shell = new File("/system/bin/sh").exists() ? "/system/bin/sh" : "/bin/sh";
         Map<String, String> files = fixture("var/service/sshd/run\nshare/git-core/templates/hooks/fold.sample\n");

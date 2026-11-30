@@ -1,16 +1,6 @@
 name: Bootstrap validation
 
 on:
-  push:
-    branches: ['fold/**']
-    paths:
-      - 'tools/bootstrap/**'
-      - '.github/workflows/bootstrap_validation.yml'
-  pull_request:
-    branches: ['fold/main']
-    paths:
-      - 'tools/bootstrap/**'
-      - '.github/workflows/bootstrap_validation.yml'
   workflow_dispatch:
 
 permissions:
@@ -24,7 +14,7 @@ env:
   SHELL: /bin/bash
 
 concurrency:
-  group: bootstrap-validation-${{ github.event.pull_request.number || github.ref }}
+  group: bootstrap-validation-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:

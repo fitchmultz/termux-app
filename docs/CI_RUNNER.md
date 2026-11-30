@@ -102,18 +102,19 @@ the removal.
 
 ## Workflow and release boundaries
 
-Fold checks retain both `fold/**` push and `fold/main` pull-request triggers.
-Their shared concurrency key uses the source repository and source branch for
-both events. With `cancel-in-progress: true`, a new push or PR run replaces older
-work for that source branch, including the duplicate run for the same commit.
-Different fork repositories and main remain separate. This uses GitHub's
-[native concurrency behavior](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency).
-
-PR workflows run `pull_request`, not `pull_request_target`, with read-only
-repository access and no signing environment. PR-controlled workflow/build/test
-code executes on a hosted VM that GitHub discards after the job. Repository
-workflow/dispatch and protected-environment controls remain what keeps that code
-away from the signing key.
+`Fold checks`, `Bootstrap validation`, and `Termux API companion` run on explicit
+`workflow_dispatch` rather than automatically on every push or pull request.
+Routine PRs lean on fast local verification (`tools/ci/local-verify.sh`, plus
+Linux socket/JNI checks when touching native code) and automatic PR review.
+On macOS, `tools/ci/local-verify.sh` skips `check-local-sockets.py` (requires
+Linux `SO_PEERCRED`) and `check-jni-cleanup.py` (requires a Linux host), and
+`FileReceiverActivityTest` skips its positive write to
+`/data/data/com.termux/files/home/downloads` when `/data/data` is unwritable
+(its empty-name and unwritable-directory stream-closure assertions still run).
+Concurrency is keyed by repository and ref with `cancel-in-progress: true` on
+`Fold checks` and `Bootstrap validation`, so a new manual run for the same ref
+replaces an older in-flight run. Repository dispatch and protected-environment
+controls keep unprivileged verification jobs separate from the signing key.
 
 The main release requires explicit dispatch and signs in its separate
 `termux-fold-signing` job; public publication is a separate **default-false**
@@ -131,16 +132,17 @@ build and after clean; older tags without a lock retain their original build
 path. The tagged source is not modified. Signed provenance records source and
 workflow commits and the run that supplied the first unsigned APK.
 
-PR and main checks run wrapper validation, full main tests, the native A-to-B
-incremental rebuild, and one unsigned release build with packaged identity/SDK/ABI
-and signature checks. The separate bootstrap workflow runs failure/negative/offline
-checks and compares two bootstrap builds for changes to `tools/bootstrap/**` or
-its workflow, and can also be dispatched manually. Ordinary app builds still
-generate and validate the bootstrap from its locked inputs. Tests and the unsigned
-release assembly and metadata share one Gradle invocation and its generated bootstrap. A
-successful `fold/main` push uploads that verified unsigned APK. The release
-workflow reuses it only if the successful main run has the exact annotated-tag
-commit. If none is available, the workflow tests and builds the tagged source.
+Manual `Fold checks` runs execute wrapper validation, full main tests, the native
+A-to-B incremental rebuild, and one unsigned release build with packaged
+identity/SDK/ABI and signature checks. The separate `Bootstrap validation`
+workflow runs failure/negative/offline checks and compares two bootstrap builds
+on explicit dispatch. Ordinary app builds still generate and validate the
+bootstrap from its locked inputs. Tests and the unsigned release assembly and
+metadata share one Gradle invocation and its generated bootstrap. A successful
+manual `fold/main` run uploads that verified unsigned APK. The release workflow
+reuses a matching verified `fold/main` artifact (from a manual dispatch or an
+earlier push) only if its head commit matches the exact annotated tag. If none is
+available, the workflow tests and builds the tagged source directly.
 If the main APK differs from the clean release-job build, the workflow rebuilds
 once more in the release job and requires those two builds to match byte for
 byte. A clean, byte-identical release rebuild is always required before signing.
@@ -190,11 +192,11 @@ and physical installation remain separate decisions; see the
 
 ## Qualification
 
-Pull requests and `fold/main` pushes run Fold checks on these runners; bootstrap
-validation and the companion build run when their inputs change or on dispatch.
-Both signing jobs run only on owner dispatch; a passing build job does not
-qualify a signer. Results in the dependency/companion audits are evidence for
-their stated revisions only.
+Verification workflows (`Fold checks`, `Bootstrap validation`, and `Termux API
+companion`) run on explicit owner/maintainer dispatch alongside fast local
+verification (`tools/ci/local-verify.sh`). Both signing jobs run only on owner
+dispatch; a passing build job does not qualify a signer. Results in the
+dependency/companion audits are evidence for their stated revisions only.
 Physical installation/backup/recovery and Fold acceptance remain separate
 owner-controlled steps; never execute SDK x86_64 tools on ARM64 Termux to replace
 that qualification.

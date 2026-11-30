@@ -95,9 +95,9 @@ jobs:
             const commit = process.env.SOURCE_COMMIT;
             const runs = await github.paginate(github.rest.actions.listWorkflowRuns, {
               owner, repo, workflow_id: 'run_tests.yml', branch: 'fold/main',
-              event: 'push', status: 'success', head_sha: commit, per_page: 100
+              status: 'success', head_sha: commit, per_page: 100
             });
-            for (const run of runs) {
+            for (const run of runs.filter(r => r.event === 'workflow_dispatch' || r.event === 'push')) {
               const artifacts = await github.paginate(github.rest.actions.listWorkflowRunArtifacts, {
                 owner, repo, run_id: run.id, per_page: 100
               });

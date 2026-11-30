@@ -80,10 +80,13 @@ public class FileReceiverActivityTest {
 
         String name = "ownership-" + java.util.UUID.randomUUID();
         ReceivedInput saved = new ReceivedInput();
+        File receiveDir = new File(FileReceiverActivity.TERMUX_RECEIVEDIR);
+        boolean writableReceiveDir = receiveDir.isDirectory() ? receiveDir.canWrite() : receiveDir.mkdirs();
         File output = activity.saveStreamWithName(saved, name);
+        Assert.assertEquals(1, saved.closes);
+        org.junit.Assume.assumeTrue("Host cannot create " + FileReceiverActivity.TERMUX_RECEIVEDIR, writableReceiveDir);
         Assert.assertNotNull(output);
         Assert.assertEquals(3, output.length());
-        Assert.assertEquals(1, saved.closes);
         Assert.assertTrue(output.delete());
 
         ReceivedInput failed = new ReceivedInput();
