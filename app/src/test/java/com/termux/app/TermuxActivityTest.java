@@ -12,6 +12,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.TextView;
 
+import com.termux.R;
 import com.termux.app.terminal.io.FullScreenWorkAround;
 import com.termux.shared.interact.MessageDialogUtils;
 import com.termux.shared.termux.data.TermuxUrlUtils;
@@ -202,6 +203,42 @@ public class TermuxActivityTest {
         InsetDrawable inset = (InsetDrawable) dialog.getWindow().getDecorView().getBackground();
         GradientDrawable shape = (GradientDrawable) inset.getDrawable();
         return shape.getColor().getDefaultColor();
+    }
+
+    @Test
+    public void closingComposeRestoresRememberedToolbarVisibility() {
+        TermuxAppSharedProperties.init(RuntimeEnvironment.getApplication());
+        try (ActivityController<TermuxActivity> controller = Robolectric.buildActivity(TermuxActivity.class).create()) {
+            TermuxActivity activity = controller.get();
+            View toolbar = activity.getTerminalToolbarContainer();
+            View compose = activity.findViewById(R.id.evidence_dock_toggle);
+            View keyboard = activity.findViewById(R.id.toggle_keyboard_button);
+
+            Assert.assertEquals(View.VISIBLE, toolbar.getVisibility());
+            keyboard.performLongClick();
+            Assert.assertFalse(activity.getPreferences().shouldShowTerminalToolbar());
+            Assert.assertEquals(View.GONE, toolbar.getVisibility());
+
+            compose.performClick();
+            Assert.assertTrue(activity.isEvidenceDockVisible());
+            activity.onBackPressed();
+            Assert.assertFalse(activity.isEvidenceDockVisible());
+            Assert.assertEquals("Back restores the hidden toolbar", View.GONE, toolbar.getVisibility());
+            Assert.assertFalse(activity.getPreferences().shouldShowTerminalToolbar());
+
+            activity.showEvidenceDock();
+            Assert.assertTrue(activity.isEvidenceDockVisible());
+            compose.performClick();
+            Assert.assertFalse(activity.isEvidenceDockVisible());
+            Assert.assertEquals("Closing Evidence Dock restores the hidden toolbar", View.GONE, toolbar.getVisibility());
+
+            keyboard.performLongClick();
+            Assert.assertTrue(activity.getPreferences().shouldShowTerminalToolbar());
+            compose.performClick();
+            activity.onBackPressed();
+            Assert.assertFalse(activity.isEvidenceDockVisible());
+            Assert.assertEquals("An enabled toolbar stays visible", View.VISIBLE, toolbar.getVisibility());
+        }
     }
 
     @Test
