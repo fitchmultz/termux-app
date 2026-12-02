@@ -646,6 +646,40 @@ public class TerminalPaneLayoutTest {
     }
 
     @Test
+    public void splitHeadersKeep48DpTouchTargetsAcrossDensityChanges() {
+        try (ActivityController<Activity> controller = Robolectric.buildActivity(Activity.class).setup()) {
+            Activity activity = controller.get();
+            android.util.DisplayMetrics metrics = activity.getResources().getDisplayMetrics();
+            metrics.density = 2.25f; // 360 dpi
+            TerminalPaneLayout panes = unmeasuredLayout(activity);
+            size(panes, 2400, 1800);
+            panes.showSession(session("Agent"));
+            panes.openBeside(session("Tests"));
+
+            for (float density : new float[]{2.25f, 3.375f, 2.25f}) {
+                metrics.density = density; // 360 -> 540 -> 360 dpi on the same views
+                panes.refreshForConfiguration();
+                size(panes, 2400, 1800);
+                assertTrue(panes.isShowingBoth());
+                int targetPx = density == 2.25f ? 108 : 162;
+                int titlePaddingPx = density == 2.25f ? 23 : 34;
+                for (TerminalView terminal : panes.getTerminals()) {
+                    LinearLayout pane = (LinearLayout) terminal.getParent();
+                    LinearLayout header = (LinearLayout) pane.getChildAt(0);
+                    View title = header.getChildAt(0);
+                    View maximize = header.getChildAt(1);
+                    assertEquals("Maximize button width", targetPx, maximize.getWidth());
+                    assertEquals("Maximize button height", targetPx, maximize.getHeight());
+                    assertEquals("Header height", targetPx, header.getHeight());
+                    assertEquals("Title height", targetPx, title.getHeight());
+                    assertEquals("Title left padding", titlePaddingPx, title.getPaddingLeft());
+                    assertEquals("Title right padding", titlePaddingPx, title.getPaddingRight());
+                }
+            }
+        }
+    }
+
+    @Test
     public void perPaneFontSizesScaleLogicallyAcrossDensityAndFontScaleChanges() {
         Activity activity = Robolectric.buildActivity(Activity.class).setup().get();
         android.util.DisplayMetrics metrics = activity.getResources().getDisplayMetrics();

@@ -1017,8 +1017,9 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
 
         boolean showNow = stackedTextInputRow.getVisibility() != View.VISIBLE;
         stackedTextInputRow.setVisibility(showNow ? View.VISIBLE : View.GONE);
+        getTerminalToolbarContainer().setVisibility(showNow || mPreferences.shouldShowTerminalToolbar()
+            ? View.VISIBLE : View.GONE);
         if (showNow) {
-            getTerminalToolbarContainer().setVisibility(View.VISIBLE);
             if (mEvidenceDock != null) mEvidenceDock.setSession(getCurrentSession());
             EditText textInputView = findViewById(R.id.terminal_toolbar_stacked_text_input);
             if (textInputView != null) textInputView.requestFocus();

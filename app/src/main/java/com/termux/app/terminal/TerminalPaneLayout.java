@@ -30,7 +30,7 @@ import java.util.function.Function;
 /** Two independent terminal views. Hiding a pane never ends or reattaches its session. */
 public final class TerminalPaneLayout extends LinearLayout {
     /** Each split pane needs its 48dp header plus at least 96dp (~4-5 rows) of terminal space. */
-    private static final float PANE_HEADER_DP = 48f;
+    private static final int PANE_HEADER_DP = 48;
     private static final float MIN_PANE_TERMINAL_DP = 96f;
     private static final float MIN_HORIZONTAL_SPLIT_HEIGHT_DP = PANE_HEADER_DP + MIN_PANE_TERMINAL_DP;
     private static final float MIN_VERTICAL_SPLIT_HEIGHT_DP = 2 * (PANE_HEADER_DP + MIN_PANE_TERMINAL_DP);
@@ -69,20 +69,19 @@ public final class TerminalPaneLayout extends LinearLayout {
             TextView title = titles[i] = new TextView(context);
             title.setTextSize(13);
             title.setGravity(Gravity.CENTER_VERTICAL);
-            title.setPadding(dp(10), 0, dp(10), 0);
             title.setSingleLine(true);
             title.setEllipsize(TextUtils.TruncateAt.END);
             title.setOnClickListener(v -> activate(index, true));
             title.setFocusable(true);
             LinearLayout header = new LinearLayout(context);
             headers[i] = header;
-            header.addView(title, new LayoutParams(0, dp(48), 1));
+            header.addView(title, new LayoutParams(0, LayoutParams.MATCH_PARENT, 1));
             ImageButton maximize = zoom[i] = new ImageButton(context);
             maximize.setImageResource(R.drawable.ic_fold_maximize);
             maximize.setBackgroundColor(Color.TRANSPARENT);
             maximize.setOnClickListener(v -> { activate(index, true); toggleMaximize(); });
-            header.addView(maximize, new LayoutParams(dp(48), dp(48)));
-            pane.addView(header, new LayoutParams(LayoutParams.MATCH_PARENT, dp(48)));
+            header.addView(maximize);
+            pane.addView(header);
             TerminalView terminal = terminals[i] = new TerminalView(context, null);
             terminal.setId(i == 0 ? R.id.terminal_view : R.id.terminal_view_secondary);
             terminal.setFocusableInTouchMode(true);
@@ -114,6 +113,7 @@ public final class TerminalPaneLayout extends LinearLayout {
         addView(panes[0]);
         addView(divider);
         addView(panes[1]);
+        updateHeaderDimensions();
         updateLayout();
     }
 
@@ -278,12 +278,23 @@ public final class TerminalPaneLayout extends LinearLayout {
     }
 
     public void refreshForConfiguration() {
+        updateHeaderDimensions();
         for (int i = 0; i < 2; i++) {
             if (fontSizesSp[i] > 0f) {
                 terminals[i].setTextSize(TermuxAppSharedPreferences.spToPx(getResources().getDisplayMetrics(), fontSizesSp[i]));
             }
         }
         updateLayout();
+    }
+
+    private void updateHeaderDimensions() {
+        int size = dp(PANE_HEADER_DP);
+        int titlePadding = dp(10);
+        for (int i = 0; i < headers.length; i++) {
+            headers[i].setLayoutParams(new LayoutParams(LayoutParams.MATCH_PARENT, size));
+            zoom[i].setLayoutParams(new LayoutParams(size, LayoutParams.MATCH_PARENT));
+            titles[i].setPadding(titlePadding, 0, titlePadding, 0);
+        }
     }
 
     public void setSinglePaneTitle(TextView title) {
@@ -360,7 +371,7 @@ public final class TerminalPaneLayout extends LinearLayout {
             int reclaimableHeaderPx = (measuredHeightPx > 0
                 && singlePaneHeader != null
                 && singlePaneHeader.getVisibility() == VISIBLE)
-                ? Math.max(singlePaneHeader.getMeasuredHeight(), dp((int) PANE_HEADER_DP))
+                ? Math.max(singlePaneHeader.getMeasuredHeight(), dp(PANE_HEADER_DP))
                 : 0;
             float heightDp = (measuredHeightPx + reclaimableHeaderPx) / density;
             float minHeightDp = getOrientation() == VERTICAL ? MIN_VERTICAL_SPLIT_HEIGHT_DP : MIN_HORIZONTAL_SPLIT_HEIGHT_DP;
