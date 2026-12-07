@@ -24,6 +24,7 @@ All workflows (`run_tests.yml`, `bootstrap_validation.yml`, `termux_api_companio
      ```
    - **Public GitHub Release mode (`publish_release=true`, which skips Actions artifact upload and attaches assets to the exact release tag):**
      ```sh
-     gh release download fold-v<versionName> -R fitchmultz/termux-app --dir DIR
+     RELEASE_TAG=fold-v0.119.0-fold.20 # set to the exact dispatched release_tag (including any -rcN suffix)
+     gh release download "$RELEASE_TAG" -R fitchmultz/termux-app --dir DIR
      (cd DIR && sha256sum -c SHA256SUMS)
      ```
