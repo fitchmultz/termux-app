@@ -16,8 +16,14 @@ All workflows (`run_tests.yml`, `bootstrap_validation.yml`, `termux_api_companio
 1. Bump `foldProfile` (`versionName` `0.119.0-fold.N` and strictly higher `versionCode`) in `build.gradle`, update `FOLD_PROFILE.md` and `FORK_CHANGES.md`, pass `tools/ci/local-verify.sh`, and merge to `fold/main`.
 2. Push a new **annotated** tag `fold-v<versionName>` (optional `-rcN`) on the approved `fold/main` commit—never move or reuse tags.
 3. Dispatch `signed_release.yml` on `fold/main` with `release_tag=fold-v<versionName>` and `publish_release=false` (or `true` only when publishing a public GitHub Release).
-4. Download and verify the signed artifact before following the [installation boundary](../FOLD_PROFILE.md#installation-boundary):
-   ```sh
-   gh run download RUN_ID -R fitchmultz/termux-app --name termux-fold-signed-RUN_ID-ATTEMPT --dir DIR
-   (cd DIR && sha256sum -c SHA256SUMS)
-   ```
+4. Download and verify the signed output (`SHA256SUMS`, `PROVENANCE`, package ID, version, and signing cert) before following the [installation boundary](../FOLD_PROFILE.md#installation-boundary):
+   - **Private artifact mode (`publish_release=false`):**
+     ```sh
+     gh run download RUN_ID -R fitchmultz/termux-app --name termux-fold-signed-RUN_ID-ATTEMPT --dir DIR
+     (cd DIR && sha256sum -c SHA256SUMS)
+     ```
+   - **Public GitHub Release mode (`publish_release=true`, which skips Actions artifact upload and attaches assets to the exact release tag):**
+     ```sh
+     gh release download fold-v<versionName> -R fitchmultz/termux-app --dir DIR
+     (cd DIR && sha256sum -c SHA256SUMS)
+     ```

@@ -20,7 +20,21 @@ Generates the reproducible `apt-android-7` `arm64-v8a` bootstrap ZIP embedded in
 # Fast unit suites:
 python3 -B -m unittest discover -s tools/bootstrap
 
-# Refresh lock intentionally (requires review + snapshot archive):
-python3 tools/bootstrap/bootstrap.py lock
-python3 tools/bootstrap/snapshot.py archive
+# Intentional reviewed lock refresh + input snapshot archive (never run from CI/Gradle):
+mkdir -p build/bootstrap-review
+curl --fail --location --proto '=https' --proto-redir '=https' \
+  https://packages-cf.termux.dev/apt/termux-main/dists/stable/InRelease \
+  -o build/bootstrap-review/InRelease
+curl --fail --location --proto '=https' --proto-redir '=https' \
+  https://packages-cf.termux.dev/apt/termux-main/dists/stable/main/binary-aarch64/Packages \
+  -o build/bootstrap-review/Packages
+python3 tools/bootstrap/bootstrap.py refresh --metadata build/bootstrap-review \
+  --cache build/bootstrap-review/downloads
+python3 tools/bootstrap/bootstrap.py build --cache build/bootstrap-review/downloads \
+  --output build/bootstrap-review/bootstrap-aarch64.zip
+python3 tools/bootstrap/snapshot.py create --metadata build/bootstrap-review \
+  --cache build/bootstrap-review/downloads --output build/bootstrap-review/inputs.tar
+sha256sum build/bootstrap-review/inputs.tar tools/bootstrap/bootstrap.lock.json
 ```
+
+Review the `bootstrap.lock.json`, `bootstrap.lock.InRelease`, and `FORK_CHANGES.md` diffs, upload `bootstrap-inputs-<archive-sha256>.tar` to the dedicated input prerelease without replacing existing assets, and record its SHA-256 under the lock SHA-256 in `tools/bootstrap/snapshots.json`.
