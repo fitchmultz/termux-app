@@ -1,5 +1,17 @@
 # Fold Fork Maintenance
 
+This fork adds native terminal splits, adaptive controls, per-session drafts and an offline tool bundle. Use `fold/main` for current behavior; a published APK corresponds to its release tag.
+
+## Documentation map
+
+1. Start with [FORK_CHANGES.md](FORK_CHANGES.md) for differences from upstream and [FOLD_PROFILE.md](FOLD_PROFILE.md) for device, build and signing constraints. Match `build.gradle` version fields to the literal check in `.github/workflows/run_tests.yml`.
+2. For user interactions, read [FOLD_WORKBENCH.md](FOLD_WORKBENCH.md). Trace splits and file staging in `app/src/main/java/com/termux/app/terminal/` (`TerminalPaneLayout.java`, `EvidenceDock.java`).
+3. For session and resource lifetimes, read [docs/OWNERSHIP.md](docs/OWNERSHIP.md). For Android process limits, boot scripts and cleanup, see [docs/ANDROID_BACKGROUND.md](docs/ANDROID_BACKGROUND.md).
+4. For offline packages, see [tools/bootstrap/README.md](tools/bootstrap/README.md). The separately signed Android companion is covered in [docs/TERMUX_API_COMPANION.md](docs/TERMUX_API_COMPANION.md).
+5. For verification workflows and signed updates, see [docs/CI_RUNNER.md](docs/CI_RUNNER.md).
+
+## Maintenance rules
+
 - Target the Samsung Z Fold 8 (`SM-F971U1`, Android 17) as daily driver and Z Fold 8 Ultra (`SM-F976U1`) as regression target without model-name gating ([FOLD_PROFILE.md](FOLD_PROFILE.md)). Adapt layouts to window geometry and font scale.
 - Update [FORK_CHANGES.md](FORK_CHANGES.md) concisely in the same commit as every downstream fix, feature, default, release constraint, or policy change (distinguishing shipped `fold/main` behavior from unmerged candidates).
 - Treat `upstream` (`termux/termux-app`) as a selective reference; never optimize for upstream PRs or run wholesale syncs/rebases unless explicitly instructed.
