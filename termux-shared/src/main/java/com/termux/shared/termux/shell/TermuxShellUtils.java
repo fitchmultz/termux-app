@@ -16,6 +16,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.function.BooleanSupplier;
 
 public class TermuxShellUtils {
 
@@ -97,13 +98,21 @@ public class TermuxShellUtils {
 
     /** The exit time, not the eventual worker start time, bounds the sweep even for zero days. */
     public static void clearTermuxTMPDIR(int days, Instant exit) {
-        clearTermuxTMPDIR(TermuxConstants.TERMUX_TMP_PREFIX_DIR.toPath(), days, exit);
+        clearTermuxTMPDIR(TermuxConstants.TERMUX_TMP_PREFIX_DIR.toPath(), days, exit, () -> false);
+    }
+
+    public static void clearTermuxTMPDIR(int days, Instant exit, BooleanSupplier cancelled) {
+        clearTermuxTMPDIR(TermuxConstants.TERMUX_TMP_PREFIX_DIR.toPath(), days, exit, cancelled);
     }
 
     static void clearTermuxTMPDIR(Path root, int days, Instant exit) {
-        if (days < 0) return;
+        clearTermuxTMPDIR(root, days, exit, () -> false);
+    }
+
+    static void clearTermuxTMPDIR(Path root, int days, Instant exit, BooleanSupplier cancelled) {
+        if (days < 0 || cancelled.getAsBoolean()) return;
         try {
-            FileUtils.deleteDirectoryContentsBefore(root, exit.minus(Duration.ofDays(days)));
+            FileUtils.deleteDirectoryContentsBefore(root, exit.minus(Duration.ofDays(days)), cancelled);
         } catch (IOException e) {
             Logger.logStackTraceWithMessage(LOG_TAG, "Failed to clean termux $TMPDIR", e);
         }

@@ -55,6 +55,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * A service holding a list of {@link TermuxSession} in {@link TermuxShellManager#mTermuxSessions} and background {@link AppShell}
@@ -138,6 +139,7 @@ public final class TermuxService extends Service implements AppShell.AppShellCli
     @Override
     public void onCreate() {
         Logger.logVerbose(LOG_TAG, "onCreate");
+        TMPDIR_CLEANUP_GENERATION.incrementAndGet();
 
         // Get Termux app SharedProperties without loading from disk since TermuxApplication handles
         // load and TermuxActivity handles reloads
@@ -194,6 +196,7 @@ public final class TermuxService extends Service implements AppShell.AppShellCli
     }
 
     private static final Executor TMPDIR_CLEANUP = Executors.newSingleThreadExecutor();
+    private static final AtomicLong TMPDIR_CLEANUP_GENERATION = new AtomicLong();
 
     @Override
     public void onDestroy() {
@@ -207,7 +210,9 @@ public final class TermuxService extends Service implements AppShell.AppShellCli
 
         int days = mProperties.getDeleteTMPDIRFilesOlderThanXDaysOnExit();
         Instant exit = Instant.now();
-        TMPDIR_CLEANUP.execute(() -> TermuxShellUtils.clearTermuxTMPDIR(days, exit));
+        long generation = TMPDIR_CLEANUP_GENERATION.incrementAndGet();
+        TMPDIR_CLEANUP.execute(() -> TermuxShellUtils.clearTermuxTMPDIR(
+            days, exit, () -> TMPDIR_CLEANUP_GENERATION.get() != generation));
 
         SystemEventReceiver.unregisterPackageUpdateEvents(this);
 

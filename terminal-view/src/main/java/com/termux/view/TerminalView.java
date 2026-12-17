@@ -1868,10 +1868,10 @@ public final class TerminalView extends View {
     public synchronized void cancelRequestAutoFill() {
         if (mAutoFill.type == AUTOFILL_TYPE_NONE) return;
 
+        resetAutoFill();
         try {
             AutofillManager autofillManager = getAutoFillManagerService();
             if (autofillManager != null && autofillManager.isEnabled()) {
-                resetAutoFill();
                 autofillManager.cancel();
             }
         } catch (Exception e) {

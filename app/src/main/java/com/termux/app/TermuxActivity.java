@@ -20,6 +20,8 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewTreeObserver;
 import android.view.WindowManager;
+import android.window.OnBackInvokedCallback;
+import android.window.OnBackInvokedDispatcher;
 import android.widget.EditText;
 import android.widget.ImageButton;
 import android.widget.ListView;
@@ -389,6 +391,7 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         super.onDestroy();
 
         Logger.logDebug(LOG_TAG, "onDestroy");
+        setEscapeBackOverlayRegistered(false);
 
         if (isInvalid()) return;
         TermuxInstaller.detachBootstrapObserver(this);
@@ -725,9 +728,33 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         return BackAction.SYSTEM;
     }
 
+    private boolean mEscapeBackOverlayRegistered;
+    private final OnBackInvokedCallback mEscapeBackOverlayCallback = () -> {
+        if (backAction() == BackAction.ESCAPE) {
+            mTerminalView.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ESCAPE));
+            mTerminalView.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ESCAPE));
+        }
+        updateBackCallback();
+    };
+
+    private void setEscapeBackOverlayRegistered(boolean register) {
+        if (mEscapeBackOverlayRegistered == register) return;
+        OnBackInvokedDispatcher dispatcher = getOnBackInvokedDispatcher();
+        if (register) {
+            dispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_OVERLAY, mEscapeBackOverlayCallback);
+        } else {
+            dispatcher.unregisterOnBackInvokedCallback(mEscapeBackOverlayCallback);
+        }
+        mEscapeBackOverlayRegistered = register;
+    }
+
     public void updateBackCallback() {
-        if (mProperties != null && mTerminalView != null)
-            mBackCallback.setEnabled(backAction() != BackAction.SYSTEM);
+        if (mProperties != null && mTerminalView != null) {
+            BackAction action = backAction();
+            mBackCallback.setEnabled(action != BackAction.SYSTEM);
+            // PRIORITY_OVERLAY beats the IME's default-priority back callback when back-key=escape.
+            setEscapeBackOverlayRegistered(action == BackAction.ESCAPE);
+        }
     }
 
     private void onAutofillRequested(TerminalView terminal) {

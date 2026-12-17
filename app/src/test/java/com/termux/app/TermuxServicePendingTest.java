@@ -31,6 +31,7 @@ import java.nio.file.Path;
 import java.time.Instant;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 
 import static org.junit.Assert.*;
 
@@ -71,18 +72,27 @@ public class TermuxServicePendingTest {
 
     @Implements(value = FileUtils.class, isInAndroidSdk = false)
     public static class CleanupThread {
-        static final CompletableFuture<Thread> worker = new CompletableFuture<>();
+        static CompletableFuture<Thread> worker = new CompletableFuture<>();
+        static CompletableFuture<BooleanSupplier> cancelled = new CompletableFuture<>();
 
-        @Implementation protected static void deleteDirectoryContentsBefore(Path root, Instant cutoff) {
+        @Implementation protected static void deleteDirectoryContentsBefore(Path root, Instant cutoff, BooleanSupplier cancel) {
             worker.complete(Thread.currentThread());
+            cancelled.complete(cancel);
         }
     }
 
     @Test @Config(shadows = CleanupThread.class)
     public void destroyWalksTemporaryFilesOffTheServiceThread() throws Exception {
+        CleanupThread.worker = new CompletableFuture<>();
+        CleanupThread.cancelled = new CompletableFuture<>();
         SystemEventReceiver.registerPackageUpdateEvents(service);
         service.onDestroy();
         assertNotSame(Thread.currentThread(), CleanupThread.worker.get(3, TimeUnit.SECONDS));
+        BooleanSupplier cancel = CleanupThread.cancelled.get(3, TimeUnit.SECONDS);
+        assertFalse(cancel.getAsBoolean());
+        TermuxShellManager.init(service);
+        Robolectric.buildService(TermuxService.class).create();
+        assertTrue(cancel.getAsBoolean());
     }
 
     @Test public void rejectedCreateModesRetireBothRunnersBeforeShutdown() {

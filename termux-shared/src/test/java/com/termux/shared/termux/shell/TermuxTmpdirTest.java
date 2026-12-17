@@ -11,6 +11,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
@@ -95,5 +96,25 @@ public class TermuxTmpdirTest {
         clean(root, "0");
         assertTrue(Files.isSymbolicLink(root));
         assertTrue(Files.exists(target));
+    }
+
+    @Test public void unreadableDirectoryDoesNotAbortSiblingCleanupAndCancellationStopsWalk() throws IOException {
+        Path tmp = folder.newFolder("tmp").toPath();
+        Path blocked = Files.createDirectory(tmp.resolve("blocked"));
+        Path stale = Files.createFile(tmp.resolve("stale"));
+        modified(stale, Instant.EPOCH);
+        Files.setPosixFilePermissions(blocked, PosixFilePermissions.fromString("---------"));
+        try {
+            TermuxShellUtils.clearTermuxTMPDIR(tmp, 0, exit, () -> false);
+            assertFalse(Files.exists(stale));
+            assertTrue(Files.isDirectory(blocked));
+        } finally {
+            Files.setPosixFilePermissions(blocked, PosixFilePermissions.fromString("rwx------"));
+        }
+
+        Path kept = Files.createFile(tmp.resolve("kept"));
+        modified(kept, Instant.EPOCH);
+        TermuxShellUtils.clearTermuxTMPDIR(tmp, 0, exit, () -> true);
+        assertTrue(Files.exists(kept));
     }
 }

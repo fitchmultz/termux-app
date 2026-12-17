@@ -255,7 +255,8 @@ JNIEXPORT jint JNICALL Java_com_termux_terminal_JNI_waitFor(JNIEnv* TERMUX_UNUSE
         ret = waitpid(pid, &status, 0);
     } while (ret == -1 && errno == EINTR);
     if (ret < 0) {
-        return -errno;
+        // Negative values encode POSIX signals (-WTERMSIG); return generic non-zero exit code instead.
+        return 1;
     }
     if (WIFEXITED(status)) {
         return WEXITSTATUS(status);

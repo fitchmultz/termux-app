@@ -28,6 +28,7 @@ import java.io.ObjectOutputStream;
 import java.io.OutputStreamWriter;
 import java.io.Serializable;
 import java.nio.charset.Charset;
+import java.nio.file.AccessDeniedException;
 import java.nio.file.DirectoryNotEmptyException;
 import java.nio.file.FileVisitOption;
 import java.nio.file.FileVisitResult;
@@ -45,6 +46,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.function.BooleanSupplier;
 import java.util.regex.Pattern;
 
 public class FileUtils {
@@ -1385,6 +1387,11 @@ public class FileUtils {
 
     /** Delete stale entries, including links themselves, but never the root or a link target. */
     public static void deleteDirectoryContentsBefore(Path root, Instant cutoff) throws IOException {
+        deleteDirectoryContentsBefore(root, cutoff, () -> false);
+    }
+
+    /** Delete stale entries until {@code cancelled} returns true; skip unreadable or vanished entries. */
+    public static void deleteDirectoryContentsBefore(Path root, Instant cutoff, BooleanSupplier cancelled) throws IOException {
         Files.walkFileTree(root, EnumSet.noneOf(FileVisitOption.class), Integer.MAX_VALUE,
             new SimpleFileVisitor<Path>() {
                 // Only prune stale directories or ones emptied by this walk. A restarted
@@ -1392,30 +1399,41 @@ public class FileUtils {
                 private final Set<Path> prune = new HashSet<>();
 
                 @Override public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) {
+                    if (cancelled.getAsBoolean()) return FileVisitResult.TERMINATE;
                     if (attrs.lastModifiedTime().toInstant().isBefore(cutoff)) prune.add(dir);
                     return FileVisitResult.CONTINUE;
                 }
 
                 @Override public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
-                    if (!file.equals(root) && attrs.lastModifiedTime().toInstant().isBefore(cutoff)
-                        && Files.deleteIfExists(file)) prune.add(file.getParent());
+                    if (cancelled.getAsBoolean()) return FileVisitResult.TERMINATE;
+                    if (!file.equals(root) && attrs.lastModifiedTime().toInstant().isBefore(cutoff)) {
+                        try {
+                            if (Files.deleteIfExists(file)) prune.add(file.getParent());
+                        } catch (AccessDeniedException ignored) {
+                            // Leave unreadable/unwritable entry rather than aborting unrelated siblings.
+                        }
+                    }
                     return FileVisitResult.CONTINUE;
                 }
 
                 @Override public FileVisitResult postVisitDirectory(Path dir, IOException error) throws IOException {
-                    if (error != null) throw error;
+                    if (cancelled.getAsBoolean()) return FileVisitResult.TERMINATE;
+                    if (error != null && !(error instanceof NoSuchFileException) && !(error instanceof AccessDeniedException))
+                        throw error;
                     if (!dir.equals(root) && prune.remove(dir)) {
                         try {
                             if (Files.deleteIfExists(dir)) prune.add(dir.getParent());
-                        } catch (DirectoryNotEmptyException ignored) {
-                            // A fresh entry remains.
+                        } catch (DirectoryNotEmptyException | AccessDeniedException ignored) {
+                            // A fresh or restricted entry remains.
                         }
                     }
                     return FileVisitResult.CONTINUE;
                 }
 
                 @Override public FileVisitResult visitFileFailed(Path file, IOException error) throws IOException {
-                    if (error instanceof NoSuchFileException) return FileVisitResult.CONTINUE;
+                    if (cancelled.getAsBoolean()) return FileVisitResult.TERMINATE;
+                    if (error instanceof NoSuchFileException || error instanceof AccessDeniedException)
+                        return FileVisitResult.CONTINUE;
                     throw error;
                 }
             });

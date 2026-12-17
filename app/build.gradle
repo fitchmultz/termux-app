@@ -15,20 +15,6 @@ def profile = rootProject.ext.foldProfile
 ext.packageVariant = profile.packageVariant
 def bootstrapCacheDirectory = layout.buildDirectory.dir("bootstrap/downloads")
 def bootstrapAssetsDirectory = layout.buildDirectory.dir("generated/bootstrap-assets")
-def requestedTaskNames = gradle.startParameter.taskNames
-boolean includeDebugBootstrapAssets = requestedTaskNames.any { String raw ->
-    String name = raw.contains(":") ? raw.substring(raw.lastIndexOf(":") + 1) : raw
-    name == "build" ||
-        name == "assemble" ||
-        name.startsWith("assembleDebug") ||
-        (name.startsWith("packageDebug") && !name.contains("UnitTest") && !name.contains("Resources")) ||
-        name.startsWith("installDebug") ||
-        name.startsWith("bundleDebug") ||
-        name.startsWith("connectedDebug") ||
-        name == "compressDebugAssets" ||
-        name == "mergeDebugAssets" ||
-        name == "createDebugApkListingFileRedirect"
-}
 
 android {
     namespace = "com.termux"
@@ -187,15 +173,26 @@ def generateBootstrap = tasks.register("generateBootstrap", GenerateBootstrapTas
     outputs.upToDateWhen { false }
 }
 
-// Keep clean and unit-test graphs independent of bootstrap generation while guaranteeing
-// APK asset merges run generateBootstrap first.
+// Wire generated bootstrap assets unconditionally to every variant so any Gradle invocation
+// (including task abbreviations like :app:assDebug or aggregate :app:bundle) packages it, while
+// skipping generation on unit-test-only graphs that only merge assets for Robolectric resources.
 androidComponents {
-    onVariants(selector().withBuildType("release")) { variant ->
+    onVariants(selector().all()) { variant ->
         variant.sources.assets.addGeneratedSourceDirectory(generateBootstrap) { it.outputDirectory }
     }
-    if (includeDebugBootstrapAssets) {
-        onVariants(selector().withBuildType("debug")) { variant ->
-            variant.sources.assets.addGeneratedSourceDirectory(generateBootstrap) { it.outputDirectory }
-        }
+}
+
+gradle.taskGraph.whenReady { graph ->
+    boolean hasAppPackagingTask = graph.allTasks.any { Task task ->
+        if (task.project.path != project.path) return false
+        String name = task.name
+        (name.startsWith("compress") && name.endsWith("Assets")) ||
+            name == "packageDebug" ||
+            name == "packageRelease" ||
+            (name.startsWith("package") && name.endsWith("Bundle")) ||
+            (name.startsWith("build") && name.endsWith("PreBundle"))
     }
+    boolean directGenerateOnly = graph.allTasks.any { it.project.path == project.path && it.name == "generateBootstrap" } &&
+        !graph.allTasks.any { it.project.path == project.path && it.name.startsWith("merge") && it.name.endsWith("Assets") }
+    generateBootstrap.get().enabled = hasAppPackagingTask || directGenerateOnly
 }
