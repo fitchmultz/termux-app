@@ -1,6 +1,6 @@
 # Downstream Changes
 
-Canonical concise inventory of intentional differences from the audited `termux/termux-app` base (`3df69d1`). Update in the same commit whenever downstream behavior, defaults, build/release constraints, or policy change.
+Canonical concise inventory of intentional differences from `termux/termux-app` (selectively audited from `3df69d1` through `e2b18af`). Update in the same commit whenever downstream behavior, defaults, build/release constraints, or policy change.
 
 ## Release Profile & Scope
 
@@ -19,6 +19,7 @@ Canonical concise inventory of intentional differences from the audited `termux/
 
 ## Terminal Protocols, Input & Graphics
 
+- **Selective ports since `0.119.0-fold.20`:** `TerminalRow.clear()` resets line wrapping so copied rows keep their line breaks after scrolling or resizing. Inline images draw in contiguous row runs with translucent selection and cursor overlays, including on completed synchronized frames.
 - **Synchronized output (DEC mode 2026):** Immutable completed-frame snapshots owning visible rows, palette, deferred cursor state, and OSC 8 URI tables with a session watchdog.
 - **Inline graphics:** Sixel DCS, iTerm OSC 1337 single/multipart (including narrow classic uncompressed RGBA8 TIFF fallback for `chafa --format iterm`), and direct Kitty graphics (`t=d`, `a=t/T/p/q/d`, `f=100/24/32`, unsigned IDs, crops, `C=1`) sharing checked `TerminalBitmap` geometry/byte bounds.
 - **Negotiated Kitty keyboard & mouse:** Per-screen 32-entry Kitty keyboard mode stacks (flags `1|2|4`) with atomic `ByteQueue` release-capacity reservations on physical `DOWN` events and literal IME C0 separation; `DECSET 1003` any-event mouse tracking, axis-locked horizontal touch-wheel reporting (`66`/`67`), and no synthetic post-release kinetic wheel events under mouse tracking.

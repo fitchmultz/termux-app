@@ -53,6 +53,28 @@ public class TerminalRowTest extends TestCase {
 		}
 	}
 
+	public void testScrollClearsRecycledLineWrap() {
+		TerminalBuffer buffer = new TerminalBuffer(4, 2, 2);
+		buffer.setLineWrap(0);
+		buffer.scrollDownOneLine(0, 2, TextStyle.NORMAL);
+		boolean recycledWrap = buffer.getLineWrap(1);
+		buffer.setChar(0, 1, 'A', TextStyle.NORMAL);
+		buffer.scrollDownOneLine(0, 2, TextStyle.NORMAL);
+		buffer.setChar(0, 1, 'B', TextStyle.NORMAL);
+		assertEquals("A\nB", buffer.getSelectedText(0, 0, 3, 1));
+		assertFalse(recycledWrap);
+	}
+
+	public void testGrowingScreenClearsRecycledLineWrap() {
+		TerminalBuffer buffer = new TerminalBuffer(4, 3, 3);
+		buffer.setLineWrap(2);
+		int[] cursor = {0, 0};
+		// Shrinking drops the blank bottom row without moving it into scrollback.
+		buffer.resize(4, 2, 3, cursor, TextStyle.NORMAL, false);
+		buffer.resize(4, 3, 3, cursor, TextStyle.NORMAL, false);
+		assertFalse(buffer.getLineWrap(2));
+	}
+
 	public void testSpaceUsedCrossesSignedShortLimit() {
 		// Replacing one blank with a G clef and 15 combining tremolos adds 31 UTF-16 units.
 		int columns = 32_737;

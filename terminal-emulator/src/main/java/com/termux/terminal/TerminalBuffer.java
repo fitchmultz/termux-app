@@ -717,16 +717,20 @@ public final class TerminalBuffer {
 
     public synchronized Rect getSixelRect(long style) {
         TerminalBitmap terminalBitmap = getTerminalBitmap(style);
-        if (terminalBitmap == null) {
-            return null;
-        }
+        if (terminalBitmap == null) return null;
+        Rect rect = new Rect();
+        setSixelRect(style, terminalBitmap, 1, rect);
+        return rect;
+    }
 
+    /** Source pixels for a contiguous run starting at {@code style} in the borrowed placement. */
+    public static void setSixelRect(long style, TerminalBitmap terminalBitmap, int columns, Rect rect) {
         int x = TextStyle.getTerminalBitmapX(style);
         int y = TextStyle.getTerminalBitmapY(style);
-        return new Rect(
+        rect.set(
             x * terminalBitmap.mCellWidth,
             y * terminalBitmap.mCellHeight,
-            (x + 1) * terminalBitmap.mCellWidth,
+            (x + columns) * terminalBitmap.mCellWidth,
             (y + 1) * terminalBitmap.mCellHeight);
     }
 

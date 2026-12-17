@@ -177,6 +177,7 @@ public final class TerminalRow {
         Arrays.fill(mText, ' ');
         Arrays.fill(mStyle, style);
         mSpaceUsed = mColumns;
+        mLineWrap = false;
         mHasNonOneWidthOrSurrogateChars = false;
         mLinks = null;
         mHasTerminalBitmap = false;
