@@ -4,10 +4,16 @@ set -euo pipefail
 # Canonical unsigned release APK verifier for Termux Fold (Fold 8 / Android 17).
 #
 # Usage:
-#   tools/ci/verify-release-apk.sh <apk> <version_name> <version_code>
+#   tools/ci/verify-release-apk.sh [--embedded-bootstrap] <apk> <version_name> <version_code>
+
+EMBEDDED=0
+if [ "${1:-}" = "--embedded-bootstrap" ]; then
+  EMBEDDED=1
+  shift
+fi
 
 if [ "$#" -ne 3 ]; then
-  echo "Usage: $0 <apk> <version_name> <version_code>" >&2
+  echo "Usage: $0 [--embedded-bootstrap] <apk> <version_name> <version_code>" >&2
   exit 2
 fi
 
@@ -87,14 +93,32 @@ if [ "$packaged_abis" != 'arm64-v8a' ]; then
   exit 1
 fi
 
-if ! grep -Fxq 'assets/bootstrap-aarch64.zip' <<<"$apk_entries"; then
-  echo "APK is missing assets/bootstrap-aarch64.zip" >&2
-  exit 1
-fi
-bootstrap_info="$(unzip -Zv "$APK" assets/bootstrap-aarch64.zip)"
-if ! grep -Eiq 'compression method:[[:space:]]+none \(stored\)' <<<"$bootstrap_info"; then
-  echo "APK assets/bootstrap-aarch64.zip must be stored uncompressed" >&2
-  exit 1
+if [ "$EMBEDDED" -eq 1 ]; then
+  python3 -I - "$APK" "$(dirname "$0")/../bootstrap/bootstrap.lock.json" <<'PY'
+import hashlib
+import json
+import sys
+import zipfile
+
+with open(sys.argv[2]) as lock:
+    expected = json.load(lock)["archive_sha256"]
+with zipfile.ZipFile(sys.argv[1]) as apk:
+    name = "assets/bootstrap-aarch64.zip"
+    if apk.namelist().count(name) != 1 or apk.getinfo(name).compress_type != zipfile.ZIP_STORED:
+        sys.exit(f"Expected one uncompressed {name}")
+    with apk.open(name) as archive:
+        if hashlib.file_digest(archive, "sha256").hexdigest() != expected:
+            sys.exit(f"{name} differs from the locked recovery archive")
+PY
+else
+  if grep -Fxq 'assets/bootstrap-aarch64.zip' <<<"$apk_entries"; then
+    echo "Thin APK unexpectedly contains assets/bootstrap-aarch64.zip" >&2
+    exit 1
+  fi
+  if [ "$(wc -c < "$APK")" -ge 6000000 ]; then
+    echo "Thin APK must be under 6,000,000 bytes" >&2
+    exit 1
+  fi
 fi
 if grep -Fxq 'lib/arm64-v8a/libtermux-bootstrap.so' <<<"$apk_entries"; then
   echo "APK unexpectedly contains legacy lib/arm64-v8a/libtermux-bootstrap.so" >&2

@@ -27,10 +27,21 @@ def sha(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def input_lock(lock_path):
+    # Input snapshots predate the output ZIP pin. Reproduce the exact package-only
+    # lock emitted by refresh so a new output digest never invalidates its inputs.
+    data = lock_path.read_bytes()
+    lock = json.loads(data)
+    if "archive_sha256" not in lock:
+        return data
+    del lock["archive_sha256"]
+    return (json.dumps(lock, indent=2) + "\n").encode()
+
+
 def expected_members(lock_path, profile_path):
     lock = json.loads(lock_path.read_text())
     profile = json.loads(profile_path.read_text())
-    lock_hash = sha(lock_path)
+    lock_hash = hashlib.sha256(input_lock(lock_path)).hexdigest()
     release = lock_path.with_suffix(".InRelease")
     require(sha(profile_path) == lock["profile_sha256"], "Snapshot profile differs from lock")
     require(sha(release) == lock["provenance"]["inrelease_sha256"], "Snapshot InRelease differs from lock")
@@ -97,11 +108,10 @@ def download_archive(archive, temporary):
 
 
 def restore(lock_path, profile_path, cache, archives):
-    lock_hash = sha(lock_path)
+    _, lock_hash, expected = expected_members(lock_path, profile_path)
     recorded = json.loads((HERE / "snapshots.json").read_text()).get(lock_hash)
     if recorded is None:
         return False
-    _, _, expected = expected_members(lock_path, profile_path)
     require(re.fullmatch(r"[0-9a-f]{64}", recorded), "Invalid snapshot SHA-256")
     archives.mkdir(parents=True, exist_ok=True)
     archive = archives / f"bootstrap-inputs-{recorded}.tar"
@@ -134,7 +144,7 @@ def restore(lock_path, profile_path, cache, archives):
 
 def create(lock_path, profile_path, metadata, cache, output):
     lock, _, expected = expected_members(lock_path, profile_path)
-    files = {"metadata/bootstrap.lock.json": lock_path, "metadata/profile.json": profile_path,
+    files = {"metadata/profile.json": profile_path,
              "metadata/InRelease": metadata / "InRelease", "metadata/Packages": metadata / "Packages"}
     files.update({name: cache / digest for name, digest in expected.items() if name.startswith("inputs/")})
     for name, path in files.items():
@@ -147,10 +157,15 @@ def create(lock_path, profile_path, metadata, cache, output):
         regenerated = Path(directory) / "bootstrap.lock.json"
         subprocess.run([sys.executable, str(profile_path.parent / "bootstrap.py"), "refresh",
                         "--metadata", str(metadata), "--cache", str(cache), "--lock", str(regenerated)], check=True)
-        require(regenerated.read_bytes() == lock_path.read_bytes() and
+        require(regenerated.read_bytes() == input_lock(lock_path) and
                 regenerated.with_suffix(".InRelease").read_bytes() == lock_path.with_suffix(".InRelease").read_bytes(),
                 "Signed metadata does not reproduce the lock")
 
+        files["metadata/bootstrap.lock.json"] = regenerated
+        write_archive(output, files, expected)
+
+
+def write_archive(output, files, expected):
     stream = output.open("xb")
     try:
         with stream, tarfile.open(fileobj=stream, mode="w", format=tarfile.USTAR_FORMAT) as archive:

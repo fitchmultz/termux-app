@@ -23,7 +23,9 @@
     <string name="bootstrap_error_title">Unable to install bootstrap</string>
     <string name="bootstrap_error_body">&TERMUX_APP_NAME; was unable to install the bootstrap packages.</string>
     <string name="bootstrap_error_abort">Abort</string>
-    <string name="bootstrap_error_try_again">Try again</string>
+    <string name="bootstrap_error_try_again">Retry</string>
+    <string name="bootstrap_select">Select Bootstrap ZIP</string>
+    <string name="bootstrap_recovery">This thin Fold update APK needs the offline tools for a fresh install. Select %1$s from the matching release, or put it in Downloads and tap Retry.\n\nFor ADB, push it to /sdcard/Android/data/com.termux/files/bootstrap-aarch64.zip and tap Retry.</string>
     <string name="bootstrap_error_not_primary_user_message">&TERMUX_APP_NAME; can only be run as the primary user.
         \nBootstrap binaries compiled for &TERMUX_APP_NAME; have hardcoded $PREFIX path and cannot be installed
         under any path other than:\n%1$s.</string>

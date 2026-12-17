@@ -1111,5 +1111,6 @@
       "Depends": "liblzma, zlib",
       "Breaks": "zstd-dev"
     }
-  ]
+  ],
+  "archive_sha256": "f4c2b224eaea40a40674bc38cdb94ae9658194b9b54504d3ecf8049e53389dbe"
 }

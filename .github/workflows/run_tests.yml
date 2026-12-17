@@ -92,23 +92,6 @@ jobs:
       - name: Validate wrapper and restore Gradle state
         uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
 
-      - name: Restore cached verified bootstrap archive
-        id: bootstrap-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: app/build/generated/bootstrap-assets/bootstrap-aarch64.zip
-          key: fold-bootstrap-v1-${{ hashFiles('tools/bootstrap/bootstrap.lock.json', 'tools/bootstrap/profile.json', 'tools/bootstrap/lsof/backport.json', 'tools/bootstrap/bootstrap.py') }}
-
-      - name: Pre-restore verified bootstrap input snapshot on cache miss
-        if: ${{ steps.bootstrap-cache.outputs.cache-hit != 'true' }}
-        run: |
-          set -euo pipefail
-          python3 tools/bootstrap/snapshot.py restore \
-            --lock tools/bootstrap/bootstrap.lock.json \
-            --profile tools/bootstrap/profile.json \
-            --cache app/build/bootstrap/downloads \
-            --archives "$FOLD_CI_WORK/bootstrap-snapshots"
-
       - name: Prepare optional verified Robolectric test seed
         run: bash tools/ci/restore-robolectric-seed.sh
 

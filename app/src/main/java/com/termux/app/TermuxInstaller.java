@@ -4,10 +4,12 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.ProgressDialog;
 import android.content.Context;
+import android.net.Uri;
 import android.os.Environment;
 import android.system.Os;
 
 import androidx.annotation.MainThread;
+import com.termux.BuildConfig;
 import com.termux.R;
 import com.termux.shared.file.FileUtils;
 import com.termux.shared.termux.crash.TermuxCrashUtils;
@@ -22,8 +24,11 @@ import com.termux.shared.termux.TermuxUtils;
 import com.termux.shared.termux.shell.command.environment.TermuxShellEnvironment;
 
 import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileNotFoundException;
+import java.io.IOException;
 import java.io.InputStream;
-import java.util.Map;
+import java.security.NoSuchAlgorithmException;
 
 import static com.termux.shared.termux.TermuxConstants.TERMUX_PREFIX_DIR;
 import static com.termux.shared.termux.TermuxConstants.TERMUX_PREFIX_DIR_PATH;
@@ -31,23 +36,8 @@ import static com.termux.shared.termux.TermuxConstants.TERMUX_STAGING_PREFIX_DIR
 import static com.termux.shared.termux.TermuxConstants.TERMUX_STAGING_PREFIX_DIR_PATH;
 
 /**
- * Install the Termux bootstrap packages if necessary by following the below steps:
- * <p/>
- * (1) If $PREFIX already exist, assume that it is correct and be done. Note that this relies on that we do not create a
- * broken $PREFIX directory below.
- * <p/>
- * (2) A progress dialog is shown with "Installing..." message and a spinner.
- * <p/>
- * (3) A staging directory, $STAGING_PREFIX, is cleared if left over from broken installation below.
- * <p/>
- * (4) The zip file is streamed directly from the uncompressed APK asset.
- * <p/>
- * (5) The embedded zip, containing entries relative to the $PREFIX, is extracted to staging:
- * <p/>
- * (5.1) If the zip entry encountered is SYMLINKS.txt, go through it and remember all symlinks to setup.
- * <p/>
- * (5.2) Extract regular files and restore only the owner-execute bits listed by EXECUTABLES.txt.
- * (5.3) Create symlinks after extraction and permission restoration.
+ * Existing prefixes skip bootstrap entirely. Fresh installs stream the APK asset or
+ * verify a private copy of a local or user-selected recovery ZIP before touching staging.
  *
  * One application-owned job writes the prefix. Its activity observer owns only the dialog and
  * completion callback, and detaches on stop/destruction without interrupting extraction.
@@ -55,6 +45,8 @@ import static com.termux.shared.termux.TermuxConstants.TERMUX_STAGING_PREFIX_DIR
 final class TermuxInstaller {
 
     private static final String LOG_TAG = "TermuxInstaller";
+    private static final String BOOTSTRAP = "bootstrap-aarch64.zip";
+    private static final String RECOVERY = "termux-fold-bootstrap-aarch64.zip";
     private final Context mContext;
     private BootstrapJob mJob;
 
@@ -65,7 +57,16 @@ final class TermuxInstaller {
     /** Performs bootstrap setup if necessary. */
     @MainThread
     static void setupBootstrapIfNeeded(final Activity activity, final Runnable whenDone) {
+        setupBootstrapIfNeeded(activity, whenDone, null);
+    }
+
+    @MainThread
+    static void setupBootstrapIfNeeded(Activity activity, Runnable whenDone, Uri selected) {
         TermuxInstaller installer = ((TermuxApplication) activity.getApplication()).getBootstrapInstaller();
+        if (selected != null && installer.mJob != null && installer.mJob.failure != null) {
+            installer.mJob.dismissObserver();
+            installer.mJob = null;
+        }
         if (installer.mJob != null) {
             installer.mJob.attach(activity, whenDone);
             return;
@@ -124,9 +125,10 @@ final class TermuxInstaller {
                 break;
         }
 
-        installer.mJob = installer.new BootstrapJob();
-        installer.mJob.attach(activity, whenDone);
-        new Thread(installer.mJob, "TermuxBootstrap").start();
+        BootstrapJob job = installer.new BootstrapJob();
+        installer.mJob = job;
+        job.attach(activity, whenDone);
+        new Thread(() -> job.run(selected), "TermuxBootstrap").start();
     }
 
     /** Detaches only this activity; filesystem work belongs to the application. */
@@ -154,13 +156,36 @@ final class TermuxInstaller {
         }
     }
 
-    private final class BootstrapJob implements Runnable {
+    private InputStream openBootstrap(Uri selected) throws IOException, NoSuchAlgorithmException {
+        InputStream source;
+        if (selected != null) {
+            source = mContext.getContentResolver().openInputStream(selected);
+        } else {
+            try {
+                return mContext.getAssets().open(BOOTSTRAP);
+            } catch (FileNotFoundException missing) {
+                // Thin APK: prefer app-specific storage, which needs no storage permission.
+            }
+            File external = mContext.getExternalFilesDir(null);
+            File file = external == null ? null : new File(external, BOOTSTRAP);
+            if (file == null || !file.isFile() || !file.canRead())
+                file = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), RECOVERY);
+            if (!file.isFile() || !file.canRead()) return null;
+            source = new FileInputStream(file);
+        }
+        if (source == null) throw new IOException("Unable to open the selected ZIP.");
+        try (source) {
+            return BootstrapArchive.verifiedRecovery(source, mContext.getCacheDir(), BuildConfig.FOLD_BOOTSTRAP_SHA256);
+        }
+    }
+
+    final class BootstrapJob {
         private final android.os.Handler handler = new android.os.Handler(android.os.Looper.getMainLooper());
         private Observer observer;
         private String failure;
 
         void attach(Activity activity, Runnable whenDone) {
-            if (observer != null) detach(observer.activity);
+            dismissObserver();
             observer = new Observer(activity, whenDone);
             if (failure == null)
                 observer.dialog = ProgressDialog.show(activity, null, activity.getString(R.string.bootstrap_installer_body), true, false);
@@ -168,7 +193,11 @@ final class TermuxInstaller {
         }
 
         void detach(Activity activity) {
-            if (observer == null || observer.activity != activity) return;
+            if (observer != null && observer.activity == activity) dismissObserver();
+        }
+
+        private void dismissObserver() {
+            if (observer == null) return;
             Observer previous = observer;
             observer = null;
             previous.dismiss();
@@ -177,6 +206,10 @@ final class TermuxInstaller {
         private void fail(String message) {
             Logger.logErrorExtended(LOG_TAG, "Bootstrap Error:\n" + message);
             sendBootstrapCrashReportNotification(mContext, message);
+            prompt(mContext.getString(R.string.bootstrap_error_body));
+        }
+
+        private void prompt(String message) {
             handler.post(() -> {
                 failure = message;
                 if (observer != null) {
@@ -188,46 +221,54 @@ final class TermuxInstaller {
 
         private void showFailure(Observer current) {
             current.dialog = new AlertDialog.Builder(current.activity)
-                .setTitle(R.string.bootstrap_error_title).setMessage(R.string.bootstrap_error_body)
+                .setTitle(R.string.bootstrap_error_title).setMessage(failure)
+                .setCancelable(false)
+                .setPositiveButton(R.string.bootstrap_select, (dialog, which) -> {
+                    if (observer == current && current.activity instanceof TermuxActivity termux)
+                        termux.selectBootstrap();
+                })
                 .setNegativeButton(R.string.bootstrap_error_abort, (dialog, which) -> {
                     if (observer != current) return;
                     detach(current.activity);
                     mJob = null;
                     current.activity.finish();
                 })
-                .setPositiveButton(R.string.bootstrap_error_try_again, (dialog, which) -> {
+                .setNeutralButton(R.string.bootstrap_error_try_again, (dialog, which) -> {
                     if (observer != current) return;
                     detach(current.activity);
                     mJob = null;
-                    FileUtils.deleteFile("termux prefix directory", TERMUX_PREFIX_DIR_PATH, true);
                     setupBootstrapIfNeeded(current.activity, current.whenDone);
                 }).show();
         }
 
-        @Override
-        public void run() {
+        void run(Uri selected) {
+            InputStream archive;
             try {
-                Logger.logInfo(LOG_TAG, "Installing " + TermuxConstants.TERMUX_APP_NAME + " bootstrap packages.");
+                archive = openBootstrap(selected);
+            } catch (IOException | SecurityException | IllegalArgumentException e) {
+                prompt(e.getMessage() + "\n\n" + mContext.getString(R.string.bootstrap_recovery, RECOVERY));
+                return;
+            } catch (Exception e) {
+                fail(e.toString());
+                return;
+            }
+            if (archive == null) {
+                prompt(mContext.getString(R.string.bootstrap_recovery, RECOVERY));
+                return;
+            }
+
+            try (archive) {
+                if (isBootstrapInstalled()) {
+                    handler.post(this::complete);
+                    return;
+                }
                 Error error = FileUtils.deleteFile("termux prefix staging directory", TERMUX_STAGING_PREFIX_DIR_PATH, true);
-                if (error != null) { fail(Error.getErrorMarkdownString(error)); return; }
-                error = FileUtils.deleteFile("termux prefix directory", TERMUX_PREFIX_DIR_PATH, true);
                 if (error != null) { fail(Error.getErrorMarkdownString(error)); return; }
                 error = TermuxFileUtils.isTermuxPrefixStagingDirectoryAccessible(true, true);
                 if (error != null) { fail(Error.getErrorMarkdownString(error)); return; }
-                error = TermuxFileUtils.isTermuxPrefixDirectoryAccessible(true, true);
+                error = FileUtils.deleteFile("termux prefix directory", TERMUX_PREFIX_DIR_PATH, true);
                 if (error != null) { fail(Error.getErrorMarkdownString(error)); return; }
-
-                Logger.logInfo(LOG_TAG, "Extracting bootstrap zip to prefix staging directory \"" + TERMUX_STAGING_PREFIX_DIR_PATH + "\".");
-                Map<File, String> symlinks;
-                try (InputStream bootstrapStream = mContext.getAssets().open("bootstrap-aarch64.zip")) {
-                    symlinks = BootstrapArchive.extract(bootstrapStream, TERMUX_STAGING_PREFIX_DIR);
-                }
-                for (Map.Entry<File, String> symlink : symlinks.entrySet())
-                    Os.symlink(symlink.getValue(), symlink.getKey().getAbsolutePath());
-
-                Logger.logInfo(LOG_TAG, "Moving termux prefix staging to prefix directory.");
-                if (!TERMUX_STAGING_PREFIX_DIR.renameTo(TERMUX_PREFIX_DIR))
-                    throw new RuntimeException("Moving termux prefix staging to prefix directory failed");
+                BootstrapArchive.install(archive, TERMUX_STAGING_PREFIX_DIR, TERMUX_PREFIX_DIR);
 
                 Logger.logInfo(LOG_TAG, "Bootstrap packages installed successfully.");
                 TermuxShellEnvironment.writeEnvironmentToFile(mContext);

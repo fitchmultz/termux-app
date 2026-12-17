@@ -1,15 +1,40 @@
 package com.termux.app;
 
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.Context;
+import android.content.ContextWrapper;
+import android.content.Intent;
+import android.content.res.AssetManager;
+import android.content.res.Resources;
+import android.net.Uri;
+import android.os.Looper;
+
+import com.termux.app.terminal.TestActivities;
+import com.termux.shared.file.FileUtils;
+import com.termux.shared.termux.settings.properties.TermuxAppSharedProperties;
+
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
+import org.junit.runner.RunWith;
+import org.robolectric.RobolectricTestRunner;
+import org.robolectric.RuntimeEnvironment;
+import org.robolectric.Shadows;
+import org.robolectric.annotation.Config;
+import org.robolectric.annotation.Implementation;
+import org.robolectric.annotation.Implements;
+import org.robolectric.shadows.ShadowDialog;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.security.MessageDigest;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.zip.ZipEntry;
@@ -17,8 +42,101 @@ import java.util.zip.ZipOutputStream;
 
 import static org.junit.Assert.*;
 
+@RunWith(RobolectricTestRunner.class)
+@Config(application = TestApplication.class)
 public class BootstrapArchiveTest {
+    @Rule public final TestActivities activities = new TestActivities();
     @Rule public TemporaryFolder temporary = new TemporaryFolder();
+
+    @Test @Config(shadows = {TermuxActivityTest.Prefix.class, TermuxActivityTest.StartupFiles.class})
+    public void populatedPrefixCompletesSynchronouslyWithoutAnArchive() {
+        TermuxActivityTest.Prefix.exists = true;
+        TermuxActivityTest.StartupFiles.empty = false;
+        Activity activity = activities.build(Activity.class).setup().get();
+        boolean[] complete = {false};
+        TermuxInstaller.setupBootstrapIfNeeded(activity, () -> complete[0] = true);
+        assertTrue(complete[0]);
+        assertNull(ShadowDialog.getLatestDialog());
+    }
+
+    @Test public void verifiedRecoveryPublishesCompletePrefixAtomically() throws Exception {
+        File staging = temporary.newFolder("staging");
+        File prefix = new File(temporary.getRoot(), "usr");
+        byte[] bytes = zip(fixture("var/service/sshd/run\n"));
+        String digest = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
+        try (InputStream verified = BootstrapArchive.verifiedRecovery(
+                new ByteArrayInputStream(bytes), temporary.getRoot(), digest)) {
+            assertFalse(prefix.exists());
+            BootstrapArchive.install(verified, staging, prefix);
+        }
+        assertFalse(staging.exists());
+        File link = new File(prefix, "bin/service-link");
+        assertEquals("../var/service/sshd/run", Files.readSymbolicLink(link.toPath()).toString());
+        assertTrue(link.canExecute());
+        assertEquals("not executed by extraction", Files.readString(link.toPath()));
+        assertFalse(new File(prefix, "bin/non-executable").canExecute());
+        assertEquals("documentation", Files.readString(new File(prefix, "share/doc/readme").toPath()));
+    }
+
+    @Implements(value = FileUtils.class, isInAndroidSdk = false)
+    public static class NoPrefixWrites {
+        @Implementation protected static com.termux.shared.errors.Error deleteFile(String label, String path, boolean ignore) {
+            throw new AssertionError("Unverified bootstrap touched " + path);
+        }
+    }
+
+    private AlertDialog recoveryPrompt(Activity activity, Uri selected) {
+        Context thin = new ContextWrapper(RuntimeEnvironment.getApplication()) {
+            @Override public Context getApplicationContext() { return this; }
+            @Override public AssetManager getAssets() { return Resources.getSystem().getAssets(); }
+            @Override public File getExternalFilesDir(String type) { return temporary.getRoot(); }
+        };
+        TermuxInstaller.BootstrapJob job = new TermuxInstaller(thin).new BootstrapJob();
+        job.attach(activity, () -> fail("Recovery unexpectedly completed"));
+        job.run(selected);
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+        AlertDialog dialog = (AlertDialog) ShadowDialog.getLatestDialog();
+        assertTrue(dialog.isShowing());
+        assertEquals("Select Bootstrap ZIP", dialog.getButton(AlertDialog.BUTTON_POSITIVE).getText().toString());
+        assertEquals("Retry", dialog.getButton(AlertDialog.BUTTON_NEUTRAL).getText().toString());
+        return dialog;
+    }
+
+    @Test @Config(shadows = NoPrefixWrites.class)
+    public void missingRecoveryPromptsInsteadOfStartingExtraction() {
+        Activity activity = activities.build(Activity.class).setup().get();
+        AlertDialog dialog = recoveryPrompt(activity, null);
+        String message = Shadows.shadowOf(dialog).getMessage().toString();
+        assertTrue(message.contains("thin Fold update APK"));
+        assertTrue(message.contains("termux-fold-bootstrap-aarch64.zip"));
+        dialog.dismiss();
+    }
+
+    @Test public void pickerRequestsAnOpenableZipDocument() {
+        TermuxAppSharedProperties.init(RuntimeEnvironment.getApplication());
+        TermuxActivity activity = activities.build(TermuxActivity.class).create().start().get();
+        activity.selectBootstrap();
+        Intent picker = Shadows.shadowOf(activity).getNextStartedActivityForResult().intent;
+        assertEquals(Intent.ACTION_OPEN_DOCUMENT, picker.getAction());
+        assertTrue(picker.hasCategory(Intent.CATEGORY_OPENABLE));
+        assertEquals("application/zip", picker.getType());
+    }
+
+    @Test @Config(shadows = NoPrefixWrites.class)
+    public void tamperedLocalAndSelectedArchivesAreRejectedBeforeTouchingStagingOrPrefix() throws Exception {
+        File archive = temporary.newFile("bootstrap-aarch64.zip");
+        byte[] bytes = zip(fixture("var/service/sshd/run\n"));
+        Files.write(archive.toPath(), bytes);
+        String actual = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
+        Activity activity = activities.build(Activity.class).setup().get();
+        for (Uri selected : new Uri[] {null, Uri.fromFile(archive)}) {
+            AlertDialog dialog = recoveryPrompt(activity, selected);
+            String message = Shadows.shadowOf(dialog).getMessage().toString();
+            assertTrue(message, message.contains("Expected: " + com.termux.BuildConfig.FOLD_BOOTSTRAP_SHA256.substring(0, 16)));
+            assertTrue(message, message.contains("Actual: " + actual.substring(0, 16)));
+            dialog.dismiss();
+        }
+    }
 
     @Test public void deliversExecutableScriptsAndGitHooksWithoutStartingServicesOrBroadeningFiles() throws Exception {
         File root = temporary.newFolder("staging").getCanonicalFile();

@@ -51,7 +51,7 @@ def main():
                     output.writestr(metadata, data)
             try:
                 with redirect_stdout(io.StringIO()):
-                    b.verify(destination, lock)
+                    b.verify_payload(destination, lock)
             except ValueError as error:
                 b.require(expected in str(error), f"Negative control failed for wrong reason: {error}")
             else:

@@ -52,6 +52,7 @@ for dir in \
 done
 
 env_output="$(python3 -I - "$REPO_ROOT" <<'PY'
+import json
 import pathlib
 import re
 import sys
@@ -109,6 +110,10 @@ require(
     supported_abis == ["arm64-v8a"],
     f"Unexpected foldSupportedAbis: {supported_abis!r}",
 )
+
+require(get_prop("foldEmbedBootstrap") == "false", "Default APK must be thin")
+lock = json.loads((repo / "tools/bootstrap/bootstrap.lock.json").read_text())
+require(re.fullmatch(r"[0-9a-f]{64}", lock.get("archive_sha256", "")), "Invalid bootstrap archive_sha256")
 
 fold_profile_path = repo / "FOLD_PROFILE.md"
 require(fold_profile_path.is_file(), f"Missing {fold_profile_path}")
