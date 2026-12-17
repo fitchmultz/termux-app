@@ -51,6 +51,7 @@ import com.termux.terminal.TerminalSessionClient;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.Executor;
@@ -72,9 +73,22 @@ import java.util.concurrent.atomic.AtomicLong;
  */
 public final class TermuxService extends Service implements AppShell.AppShellClient, TermuxSession.TermuxSessionClient {
 
-    /** View arrangement retained while terminal processes outlive their activity. */
     /** Workbench layout saved by a stopped activity and consumed by the next bind. */
-    public android.os.Bundle mWorkbenchState;
+    android.os.Bundle mWorkbenchState;
+    private String mRequestedSession;
+    private final LinkedHashSet<TerminalSession> mUnseenFailures = new LinkedHashSet<>();
+
+    void saveWorkbench(TermuxTerminalSessionActivityClient client, android.os.Bundle state) {
+        if (client != mTermuxTerminalSessionActivityClient) return;
+        mWorkbenchState = state;
+        mRequestedSession = null;
+    }
+
+    TerminalSession takeRequestedSession() {
+        TerminalSession requested = getTerminalSessionForHandle(mRequestedSession);
+        mRequestedSession = null;
+        return requested;
+    }
 
     /** This service is only bound from inside the same process and never uses IPC. */
     class LocalBinder extends Binder {
@@ -263,7 +277,7 @@ public final class TermuxService extends Service implements AppShell.AppShellCli
     private void actionStopService() {
         mStopRequest = StopRequest.USER;
         killAllTermuxExecutionCommands();
-        requestStopService();
+        updateNotification();
     }
 
     /** Kill all TermuxSessions and TermuxTasks by sending SIGKILL to their processes.
@@ -312,7 +326,13 @@ public final class TermuxService extends Service implements AppShell.AppShellCli
 
         List<TermuxSession> termuxSessions = new ArrayList<>(mShellManager.mTermuxSessions);
         List<AppShell> termuxTasks = new ArrayList<>(mShellManager.mTermuxTasks);
-        List<ExecutionCommand> pendingPluginExecutionCommands = mShellManager.takePendingCommands();
+        // Queue these before killing sessions: an unstarted shell can finish synchronously.
+        for (ExecutionCommand command : mShellManager.takePendingCommands()) {
+            if (command.claimResultDelivery() && command.isPluginExecutionCommandWithPendingResult() &&
+                command.setStateFailed(Errno.ERRNO_CANCELLED.getCode(), getString(com.termux.shared.R.string.error_execution_cancelled))) {
+                deliverResult(command);
+            }
+        }
 
         for (int i = 0; i < termuxSessions.size(); i++) {
             ExecutionCommand executionCommand = termuxSessions.get(i).getExecutionCommand();
@@ -330,15 +350,6 @@ public final class TermuxService extends Service implements AppShell.AppShellCli
                 termuxTasks.get(i).killIfExecuting(this, true);
             else
                 mShellManager.untrackTask(termuxTasks.get(i));
-        }
-
-        for (int i = 0; i < pendingPluginExecutionCommands.size(); i++) {
-            ExecutionCommand executionCommand = pendingPluginExecutionCommands.get(i);
-            if (executionCommand.claimResultDelivery() && executionCommand.isPluginExecutionCommandWithPendingResult()) {
-                if (executionCommand.setStateFailed(Errno.ERRNO_CANCELLED.getCode(), this.getString(com.termux.shared.R.string.error_execution_cancelled))) {
-                    TermuxPluginUtils.processPluginExecutionCommandResult(this, LOG_TAG, executionCommand);
-                }
-            }
         }
     }
 
@@ -410,13 +421,6 @@ public final class TermuxService extends Service implements AppShell.AppShellCli
 
         executionCommand.runner = IntentUtils.getStringExtraIfSet(intent, TERMUX_SERVICE.EXTRA_RUNNER,
             Runner.TERMINAL_SESSION.getName());
-        if (Runner.runnerOf(executionCommand.runner) == null) {
-            String errmsg = this.getString(R.string.error_termux_service_invalid_execution_command_runner, executionCommand.runner);
-            executionCommand.setStateFailed(Errno.ERRNO_FAILED.getCode(), errmsg);
-            deliverPluginError(executionCommand);
-            return;
-        }
-
         if (executionCommand.executableUri != null) {
             Logger.logVerbose(LOG_TAG, "uri: \"" + executionCommand.executableUri + "\", path: \"" + executionCommand.executableUri.getPath() + "\", fragment: \"" + executionCommand.executableUri.getFragment() + "\"");
 
@@ -447,6 +451,12 @@ public final class TermuxService extends Service implements AppShell.AppShellCli
             executionCommand.resultConfig.resultFilesSuffix = IntentUtils.getStringExtraIfSet(intent, TERMUX_SERVICE.EXTRA_RESULT_FILES_SUFFIX, null);
         }
 
+        if (Runner.runnerOf(executionCommand.runner) == null) {
+            String errmsg = getString(R.string.error_termux_service_invalid_execution_command_runner, executionCommand.runner);
+            executionCommand.setStateFailed(Errno.ERRNO_FAILED.getCode(), errmsg);
+            deliverPluginError(executionCommand);
+            return;
+        }
         if (executionCommand.shellCreateMode == null)
             executionCommand.shellCreateMode = ShellCreateMode.ALWAYS.getMode();
 
@@ -535,7 +545,8 @@ public final class TermuxService extends Service implements AppShell.AppShellCli
                 deliverPluginError(executionCommand);
             else {
                 Logger.logError(LOG_TAG, "Set log level to debug or higher to see error in logs");
-                Logger.logErrorPrivateExtended(LOG_TAG, executionCommand.toString());
+                if (Logger.getLogLevel() >= Logger.LOG_LEVEL_DEBUG)
+                    Logger.logErrorPrivateExtended(LOG_TAG, executionCommand.toString());
             }
             return null;
         }
@@ -558,39 +569,26 @@ public final class TermuxService extends Service implements AppShell.AppShellCli
     private int mPendingFileResults;
 
     // Called on main after the runner claims delivery and finishes producing output.
-    private void deliverResult(ExecutionCommand command, Runnable completed) {
-        if (!command.isPluginExecutionCommand || command.resultConfig.resultDirectoryPath == null) {
-            if (command.isPluginExecutionCommand)
-                TermuxPluginUtils.processPluginExecutionCommandResult(this, LOG_TAG, command);
-            completed.run();
-            return;
-        }
-
-        // Preserve ordering for commands writing to the same result directory. Keep the
-        // service alive through delivery, including errors, without blocking the UI.
-        mPendingFileResults++;
-        RESULT_WRITER.execute(() -> {
-            try {
-                TermuxPluginUtils.processPluginExecutionCommandResult(this, LOG_TAG, command);
-            } finally {
-                mHandler.post(() -> {
-                    mPendingFileResults--;
-                    completed.run();
-                });
-            }
-        });
+    private void deliverResult(ExecutionCommand command) {
+        if (command.isPluginExecutionCommand)
+            deliver(command, () -> TermuxPluginUtils.processPluginExecutionCommandResult(this, LOG_TAG, command));
     }
 
     private void deliverPluginError(ExecutionCommand command) {
-        if (!command.isPluginExecutionCommand) return;
+        if (command.isPluginExecutionCommand)
+            deliver(command, () -> TermuxPluginUtils.processPluginExecutionCommandError(this, LOG_TAG, command, false));
+    }
+
+    // All file deliveries, including rejection and cancellation, share one ordering and lifetime.
+    private void deliver(ExecutionCommand command, Runnable delivery) {
         if (command.resultConfig.resultDirectoryPath == null) {
-            TermuxPluginUtils.processPluginExecutionCommandError(this, LOG_TAG, command, false);
+            delivery.run();
             return;
         }
         mPendingFileResults++;
         RESULT_WRITER.execute(() -> {
             try {
-                TermuxPluginUtils.processPluginExecutionCommandError(this, LOG_TAG, command, false);
+                delivery.run();
             } finally {
                 mHandler.post(() -> {
                     mPendingFileResults--;
@@ -605,7 +603,8 @@ public final class TermuxService extends Service implements AppShell.AppShellCli
     public void onAppShellExited(final AppShell termuxTask) {
         mHandler.post(() -> {
             mShellManager.untrackTask(termuxTask);
-            deliverResult(termuxTask.getExecutionCommand(), this::updateNotification);
+            deliverResult(termuxTask.getExecutionCommand());
+            updateNotification();
         });
     }
 
@@ -688,7 +687,8 @@ public final class TermuxService extends Service implements AppShell.AppShellCli
                 deliverPluginError(executionCommand);
             else {
                 Logger.logError(LOG_TAG, "Set log level to debug or higher to see error in logs");
-                Logger.logErrorPrivateExtended(LOG_TAG, executionCommand.toString());
+                if (Logger.getLogLevel() >= Logger.LOG_LEVEL_DEBUG)
+                    Logger.logErrorPrivateExtended(LOG_TAG, executionCommand.toString());
             }
             return null;
         }
@@ -728,8 +728,13 @@ public final class TermuxService extends Service implements AppShell.AppShellCli
         if (termuxSession.getExecutionCommand().isStateFailed() || shouldRemoveFinishedSession(requested,
             getPackageManager().hasSystemFeature(android.content.pm.PackageManager.FEATURE_LEANBACK),
             getTermuxSessionsSize(), session.getExitStatus(),
-            termuxSession.getExecutionCommand().isPluginExecutionCommandWithPendingResult()))
+            termuxSession.getExecutionCommand().isPluginExecutionCommandWithPendingResult())) {
             removeTermuxSession(session);
+        } else if (session.getExitStatus() != 0 && (mTermuxTerminalSessionActivityClient == null ||
+            !mTermuxTerminalSessionActivityClient.isSessionVisible(session))) {
+            mUnseenFailures.add(session);
+            updateNotification();
+        }
     }
 
     static boolean shouldRemoveFinishedSession(boolean requested, boolean leanback,
@@ -755,6 +760,7 @@ public final class TermuxService extends Service implements AppShell.AppShellCli
         if (termuxSession != null && mShellManager.mTermuxSessions.contains(termuxSession)) {
             int index = getIndexOfSession(termuxSession.getTerminalSession());
             mRemoveOnExit.remove(termuxSession.getTerminalSession());
+            mUnseenFailures.remove(termuxSession.getTerminalSession());
             mShellManager.untrackSession(termuxSession);
             ExecutionCommand executionCommand = termuxSession.getExecutionCommand();
 
@@ -768,10 +774,9 @@ public final class TermuxService extends Service implements AppShell.AppShellCli
             if (mTermuxTerminalSessionActivityClient != null)
                 mTermuxTerminalSessionActivityClient.termuxSessionListNotifyUpdated();
 
-            deliverResult(executionCommand, this::updateNotification);
-        } else {
-            updateNotification();
+            deliverResult(executionCommand);
         }
+        updateNotification();
     }
 
 
@@ -781,21 +786,14 @@ public final class TermuxService extends Service implements AppShell.AppShellCli
     private ShellCreateMode processShellCreateMode(@NonNull ExecutionCommand executionCommand) {
         if (ShellCreateMode.ALWAYS.equalsMode(executionCommand.shellCreateMode))
             return ShellCreateMode.ALWAYS; // Default
-        else if (ShellCreateMode.NO_SHELL_WITH_NAME.equalsMode(executionCommand.shellCreateMode))
-            if (DataUtils.isNullOrEmpty(executionCommand.shellName)) {
-                mShellManager.retirePending(executionCommand);
-                TermuxPluginUtils.setAndProcessPluginExecutionCommandError(this, LOG_TAG, executionCommand, false,
-                    getString(R.string.error_termux_service_execution_command_shell_name_unset, executionCommand.shellCreateMode));
-                return null;
-            } else {
-               return ShellCreateMode.NO_SHELL_WITH_NAME;
-            }
-        else {
-            mShellManager.retirePending(executionCommand);
-            TermuxPluginUtils.setAndProcessPluginExecutionCommandError(this, LOG_TAG, executionCommand, false,
-                getString(R.string.error_termux_service_unsupported_execution_command_shell_create_mode, executionCommand.shellCreateMode));
-            return null;
-        }
+        boolean named = ShellCreateMode.NO_SHELL_WITH_NAME.equalsMode(executionCommand.shellCreateMode);
+        if (named && !DataUtils.isNullOrEmpty(executionCommand.shellName)) return ShellCreateMode.NO_SHELL_WITH_NAME;
+        mShellManager.retirePending(executionCommand);
+        int message = named ? R.string.error_termux_service_execution_command_shell_name_unset
+            : R.string.error_termux_service_unsupported_execution_command_shell_create_mode;
+        executionCommand.setStateFailed(Errno.ERRNO_FAILED.getCode(), getString(message, executionCommand.shellCreateMode));
+        deliverPluginError(executionCommand);
+        return null;
     }
 
     /** Process session action for new session. */
@@ -804,20 +802,18 @@ public final class TermuxService extends Service implements AppShell.AppShellCli
 
         switch (sessionAction) {
             case TERMUX_SERVICE.VALUE_EXTRA_SESSION_ACTION_SWITCH_TO_NEW_SESSION_AND_OPEN_ACTIVITY:
+            case TERMUX_SERVICE.VALUE_EXTRA_SESSION_ACTION_SWITCH_TO_NEW_SESSION_AND_DONT_OPEN_ACTIVITY:
+                mRequestedSession = newTerminalSession.mHandle;
                 setCurrentStoredTerminalSession(newTerminalSession);
                 if (mTermuxTerminalSessionActivityClient != null)
                     mTermuxTerminalSessionActivityClient.setCurrentSession(newTerminalSession);
-                startTermuxActivity();
+                if (sessionAction == TERMUX_SERVICE.VALUE_EXTRA_SESSION_ACTION_SWITCH_TO_NEW_SESSION_AND_OPEN_ACTIVITY)
+                    startTermuxActivity();
                 break;
             case TERMUX_SERVICE.VALUE_EXTRA_SESSION_ACTION_KEEP_CURRENT_SESSION_AND_OPEN_ACTIVITY:
                 if (getTermuxSessionsSize() == 1)
                     setCurrentStoredTerminalSession(newTerminalSession);
                 startTermuxActivity();
-                break;
-            case TERMUX_SERVICE.VALUE_EXTRA_SESSION_ACTION_SWITCH_TO_NEW_SESSION_AND_DONT_OPEN_ACTIVITY:
-                setCurrentStoredTerminalSession(newTerminalSession);
-                if (mTermuxTerminalSessionActivityClient != null)
-                    mTermuxTerminalSessionActivityClient.setCurrentSession(newTerminalSession);
                 break;
             case TERMUX_SERVICE.VALUE_EXTRA_SESSION_ACTION_KEEP_CURRENT_SESSION_AND_DONT_OPEN_ACTIVITY:
                 if (getTermuxSessionsSize() == 1)
@@ -906,11 +902,16 @@ public final class TermuxService extends Service implements AppShell.AppShellCli
 
 
 
-    private record NotificationState(int sessions, int tasks, boolean wakeLockHeld) {}
+    void sessionInspected(TerminalSession session) {
+        if (mUnseenFailures.remove(session)) updateNotification();
+    }
+
+    private record NotificationState(int sessions, int tasks, boolean wakeLockHeld, TerminalSession failure) {}
     private NotificationState mForegroundState;
 
     private NotificationState notificationState() {
-        return new NotificationState(getTermuxSessionsSize(), mShellManager.mTermuxTasks.size(), mWakeLocks != null);
+        return new NotificationState(getTermuxSessionsSize(), mShellManager.mTermuxTasks.size(), mWakeLocks != null,
+            mUnseenFailures.isEmpty() ? null : mUnseenFailures.getLast());
     }
 
     private Notification buildNotification(NotificationState state) {
@@ -918,6 +919,9 @@ public final class TermuxService extends Service implements AppShell.AppShellCli
 
         // Set pending intent to be launched when notification is clicked
         Intent notificationIntent = TermuxActivity.newInstance(this);
+        TerminalSession failure = state.failure();
+        if (failure != null) notificationIntent.setIdentifier(failure.mHandle)
+            .putExtra(TermuxActivity.EXTRA_INSPECT_SESSION, failure.mHandle);
         PendingIntent contentIntent = PendingIntent.getActivity(this, 0, notificationIntent, PendingIntent.FLAG_IMMUTABLE);
 
 
@@ -931,6 +935,8 @@ public final class TermuxService extends Service implements AppShell.AppShellCli
 
         final boolean wakeLockHeld = state.wakeLockHeld();
         if (wakeLockHeld) notificationText += " (wake lock held)";
+        if (failure != null) notificationText = res.getString(R.string.notification_session_failed,
+            getIndexOfSession(failure) + 1, failure.getExitStatus()) + " · " + notificationText;
 
         // Build the notification
         Notification.Builder builder = NotificationUtils.getNotificationBuilder(this,
@@ -940,7 +946,7 @@ public final class TermuxService extends Service implements AppShell.AppShellCli
         if (builder == null)  return null;
 
         // No need to show a timestamp:
-        builder.setShowWhen(false);
+        builder.setShowWhen(false).setOnlyAlertOnce(true);
 
         // Set notification icon
         builder.setSmallIcon(R.drawable.ic_service_notification);
@@ -975,11 +981,11 @@ public final class TermuxService extends Service implements AppShell.AppShellCli
 
     /** Update the shown foreground service notification after making any changes that affect it. */
     private synchronized void updateNotification() {
-        if (mWakeLocks == null && mShellManager.mTermuxSessions.isEmpty() && mShellManager.mTermuxTasks.isEmpty()) {
+        boolean exiting = mStopRequest == StopRequest.USER;
+        if ((exiting || mWakeLocks == null) && mShellManager.mTermuxSessions.isEmpty() && mShellManager.mTermuxTasks.isEmpty()) {
             if (mPendingFileResults != 0) return;
-            // Exit if we are updating after the user disabled all locks with no sessions or tasks running.
-            mStopRequest = StopRequest.NOTHING_LEFT;
-            requestStopService();
+            if (!exiting) mStopRequest = StopRequest.NOTHING_LEFT;
+            if (mForegroundState != null) requestStopService();
         } else {
             NotificationState state = notificationState();
             if (state.equals(mForegroundState) || mForegroundState == null) return;

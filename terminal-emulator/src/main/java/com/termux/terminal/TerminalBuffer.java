@@ -121,9 +121,9 @@ public final class TerminalBuffer {
                            boolean initializeVisibleRows) {
         mClient = client;
         mColumns = columns;
-        mTotalRows = totalRows;
+        mTotalRows = Math.max(totalRows, screenRows);
         mScreenRows = screenRows;
-        mLines = new TerminalRow[totalRows];
+        mLines = new TerminalRow[mTotalRows];
         mTerminalBitmaps = new HashMap<>();
         mTerminalBitmapsLastGC = SystemClock.uptimeMillis();
         if (initializeVisibleRows)
@@ -183,6 +183,8 @@ public final class TerminalBuffer {
         final StringBuilder builder = new StringBuilder();
         final int columns = mColumns;
 
+        selX1 = Math.max(0, Math.min(columns, selX1));
+        selX2 = Math.max(0, Math.min(columns - 1, selX2));
         if (selY1 < -getActiveTranscriptRows()) selY1 = -getActiveTranscriptRows();
         if (selY2 >= mScreenRows) selY2 = mScreenRows - 1;
 
@@ -232,45 +234,32 @@ public final class TerminalBuffer {
     }
 
     public String getWordAtLocation(int x, int y) {
-        // Set y1 and y2 to the lines where the wrapped line starts and ends.
-        // I.e. if a line that is wrapped to 3 lines starts at line 4, and this
-        // is called with y=5, then y1 would be set to 4 and y2 would be set to 6.
-        int y1 = y;
-        int y2 = y;
-        // y1 may expand into transcript rows (negative external rows) so that
-        // tapping the visible tail of a wrapped line still finds its head. Only the next
-        // adjacent boundary is new: re-serializing the growing whole span is quadratic.
-        while (y1 > -getActiveTranscriptRows() && !getSelectedText(0, y1 - 1, mColumns, y1, true, true).contains("\n")) {
-            y1--;
-        }
-        while (y2 < mScreenRows - 1 && !getSelectedText(0, y2, mColumns, y2 + 1, true, true).contains("\n")) {
-            y2++;
-        }
+        if (x < 0 || x >= mColumns || y < -mActiveTranscriptRows || y >= mScreenRows) return "";
+        TerminalRow line = mLines[externalToInternalRow(y)];
+        if (line == null || line.isSpace(x)) return "";
 
-        // Get the text for the whole wrapped line
-        String text = getSelectedText(0, y1, mColumns, y2, true, true);
-        // The index of x in text
-        int textOffset = (y - y1) * mColumns + x;
-
-        if (textOffset >= text.length()) {
-          // The click was to the right of the last word on the line, so
-          // there's no word to return
-          return "";
+        // Walk cells to the start, then append contiguous UTF-16 spans in reading order.
+        // Wide trails share the base offset; a combining suffix stays with its base cell.
+        // As with joinFullLines, a word reaching the right edge can continue even without DECAWM.
+        while (true) {
+            while (x > 0 && !line.isSpace(x - 1)) x--;
+            if (x != 0 || y == -mActiveTranscriptRows) break;
+            TerminalRow previous = mLines[externalToInternalRow(y - 1)];
+            if (previous == null || previous.isSpace(mColumns - 1)) break;
+            line = previous;
+            x = mColumns - 1;
+            y--;
         }
-
-        // Set x1 and x2 to the indices of the last space before x and the
-        // first space after x in text respectively
-        int x1 = text.lastIndexOf(' ', textOffset);
-        int x2 = text.indexOf(' ', textOffset);
-        if (x2 == -1) {
-            x2 = text.length();
+        StringBuilder word = new StringBuilder();
+        while (line != null) {
+            int start = line.findStartOfColumn(x);
+            while (x < mColumns && !line.isSpace(x)) x++;
+            word.append(line.mText, start, line.findStartOfColumn(x) - start);
+            if (x != mColumns || y == mScreenRows - 1) break;
+            line = mLines[externalToInternalRow(++y)];
+            x = 0;
         }
-
-        if (x1 == x2) {
-          // The click was on a space, so there's no word to return
-          return "";
-        }
-        return text.substring(x1 + 1, x2);
+        return word.toString();
     }
 
     public int getActiveTranscriptRows() {
@@ -330,9 +319,9 @@ public final class TerminalBuffer {
      * @param cursor     An int[2] containing the (column, row) cursor location.
      */
     public void resize(int newColumns, int newRows, int newTotalRows, int[] cursor, long currentStyle, boolean altScreen) {
+        newTotalRows = Math.max(newTotalRows, newRows);
         if (newColumns != mColumns) discardTerminalBitmapPlacements();
-        // newRows > mTotalRows should not normally happen since mTotalRows is TRANSCRIPT_ROWS (10000):
-        if (newColumns == mColumns && newRows <= mTotalRows) {
+        if (newColumns == mColumns) {
             // Fast resize where just the rows changed.
             int shiftDownOfTopRow = mScreenRows - newRows;
             if (shiftDownOfTopRow > 0 && shiftDownOfTopRow < mScreenRows) {
@@ -340,26 +329,31 @@ public final class TerminalBuffer {
                 for (int i = mScreenRows - 1; i > 0; i--) {
                     if (cursor[1] >= i) break;
                     int r = externalToInternalRow(i);
-                    if (mLines[r] == null || mLines[r].isBlank()) {
-                        if (--shiftDownOfTopRow == 0) break;
-                    }
+                    if (mLines[r] != null && !mLines[r].isBlank()) break;
+                    if (--shiftDownOfTopRow == 0) break;
                 }
             } else if (shiftDownOfTopRow < 0) {
                 // Negative shift down = expanding. Only move screen up if there is transcript to show:
-                int actualShift = Math.max(shiftDownOfTopRow, -mActiveTranscriptRows);
-                if (shiftDownOfTopRow != actualShift) {
-                    // The new lines revealed by the resizing are not all from the transcript. Blank the below ones.
-                    for (int i = 0; i < actualShift - shiftDownOfTopRow; i++)
-                        ensureRowWritable((mScreenFirstRow + mScreenRows + i) % mTotalRows).clear(currentStyle);
-                    shiftDownOfTopRow = actualShift;
-                }
+                shiftDownOfTopRow = Math.max(shiftDownOfTopRow, -mActiveTranscriptRows);
             }
-            mScreenFirstRow += shiftDownOfTopRow;
-            mScreenFirstRow = (mScreenFirstRow < 0) ? (mScreenFirstRow + mTotalRows) : (mScreenFirstRow % mTotalRows);
-            mTotalRows = newTotalRows;
-            mActiveTranscriptRows = altScreen ? 0 : Math.max(0, mActiveTranscriptRows + shiftDownOfTopRow);
+            int history = altScreen ? 0 : Math.min(newTotalRows - newRows, mActiveTranscriptRows + shiftDownOfTopRow);
+            int keptRows = Math.min(newRows, mScreenRows - shiftDownOfTopRow);
+            if (newTotalRows != mTotalRows) {
+                // Resolve every retained row against the OLD ring, including wrapped image cells.
+                TerminalRow[] lines = new TerminalRow[newTotalRows];
+                for (int row = -history; row < keptRows; row++)
+                    lines[history + row] = mLines[externalToInternalRow(row + shiftDownOfTopRow)];
+                mLines = lines;
+                mScreenFirstRow = history;
+                mTotalRows = newTotalRows;
+            } else {
+                mScreenFirstRow = externalToInternalRow(shiftDownOfTopRow);
+            }
+            mActiveTranscriptRows = history;
             cursor[1] -= shiftDownOfTopRow;
             mScreenRows = newRows;
+            for (int row = keptRows; row < newRows; row++)
+                ensureRowWritable(externalToInternalRow(row)).clear(currentStyle);
         } else {
             // Copy away old state and update new:
             TerminalRow[] oldLines = mLines;
@@ -397,14 +391,17 @@ public final class TerminalBuffer {
 
                 TerminalRow oldLine = oldLines[internalOldRow];
                 boolean cursorAtThisRow = externalOldRow == oldCursorRow;
-                // The cursor may only be on a non-null line, which we should not skip:
-                if (oldLine == null || (!cursorAtThisRow && oldLine.isBlank())) {
+                int limit = oldLine == null ? 0 : oldLine.mLineWrap ? oldColumns : oldLine.getContentEnd();
+                // The cursor may sit in otherwise unused padding, or anywhere inside a span.
+                if (cursorAtThisRow && oldCursorColumn < oldColumns) limit = Math.max(limit, oldCursorColumn + 1);
+                if (oldLine == null || limit == 0) {
                     skippedBlankLines++;
                     continue;
                 } else if (skippedBlankLines > 0) {
                     // After skipping some blank lines we encounter a non-blank line. Insert the skipped blank lines.
                     for (int i = 0; i < skippedBlankLines; i++) {
                         if (currentOutputExternalRow == mScreenRows - 1) {
+                            if (newCursorPlaced) newCursorRow--;
                             scrollDownOneLine(0, mScreenRows, currentStyle);
                         } else {
                             currentOutputExternalRow++;
@@ -412,18 +409,6 @@ public final class TerminalBuffer {
                         currentOutputExternalColumn = 0;
                     }
                     skippedBlankLines = 0;
-                }
-
-                int limit = oldColumns;
-                if (cursorAtThisRow && oldCursorColumn >= 0 && oldCursorColumn < oldColumns
-                    && !oldLine.isWideTrail(oldCursorColumn)) {
-                    // The cursor cell is the last one copied from its row.
-                    limit = oldCursorColumn + (oldLine.isWideTrail(oldCursorColumn + 1) ? 2 : 1);
-                } else if (!cursorAtThisRow && !oldLine.mLineWrap) {
-                    // Linked spaces and spaces with combining marks occupy cells too.
-                    while (limit > 0 && oldLine.getHyperlink(limit - 1) == 0
-                        && oldLine.findStartOfColumn(limit) - oldLine.findStartOfColumn(limit - 1) == 1
-                        && oldLine.mText[oldLine.findStartOfColumn(limit - 1)] == ' ') limit--;
                 }
 
                 for (int start = 0; start < limit; ) {
@@ -443,10 +428,8 @@ public final class TerminalBuffer {
                         continue;
                     }
                     TerminalRow output = ensureRowWritable(externalToInternalRow(currentOutputExternalRow));
-                    output.copyForReflow(oldLine, start, end, currentOutputExternalColumn,
-                        cursorAtThisRow ? oldCursorColumn : -1);
-                    if (cursorAtThisRow && start <= oldCursorColumn && oldCursorColumn < end
-                        && !oldLine.isWideTrail(oldCursorColumn)) {
+                    output.copyForReflow(oldLine, start, end, currentOutputExternalColumn);
+                    if (cursorAtThisRow && start <= oldCursorColumn && oldCursorColumn < end) {
                         newCursorColumn = currentOutputExternalColumn + oldCursorColumn - start;
                         newCursorRow = currentOutputExternalRow;
                         newCursorPlaced = true;
@@ -457,6 +440,12 @@ public final class TerminalBuffer {
                 // Old row has been copied. Check if we need to insert newline if old line was not wrapping:
                 if (externalOldRow != (oldScreenRows - 1) && !oldLine.mLineWrap) {
                     if (currentOutputExternalRow == mScreenRows - 1) {
+                        // Don't evict the cursor just to expose trailing blank rows. Defer this
+                        // newline until there is another non-blank row to put below it.
+                        if (newCursorRow == 0) {
+                            skippedBlankLines++;
+                            continue;
+                        }
                         if (newCursorPlaced) newCursorRow--;
                         scrollDownOneLine(0, mScreenRows, currentStyle);
                     } else {

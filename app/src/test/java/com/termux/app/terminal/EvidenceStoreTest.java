@@ -13,6 +13,10 @@ import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
 
 import java.util.ArrayList;
+import java.io.ByteArrayInputStream;
+import java.io.File;
+import java.nio.file.Files;
+import java.util.List;
 
 import static org.junit.Assert.*;
 
@@ -113,12 +117,59 @@ public class EvidenceStoreTest {
     private void publishImport(EvidenceStore store) {
         var saved = RuntimeEnvironment.getApplication().getSharedPreferences("evidence-drafts", 0);
         assertTrue(store.isImporting());
-        assertTrue(saved.getBoolean("import_pending", false));
+        assertTrue(saved.contains("import_pending"));
         assertEquals("original", store.get("a").text);
         assertTrue(store.get("a").files.isEmpty());
         org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
         assertFalse(store.isImporting());
         assertFalse(saved.contains("import_pending"));
+    }
+
+    @Test public void publishMergesTheLatestSelectionAndRechecksLimits() {
+        Context context = RuntimeEnvironment.getApplication();
+        File directory = new File(context.getCacheDir(), "merge");
+        EvidenceStore store = new EvidenceStore(context, directory, Runnable::run, Runnable::run);
+        Uri uri = Uri.parse("content://files/first");
+        org.robolectric.Shadows.shadowOf(context.getContentResolver()).registerInputStream(uri, new ByteArrayInputStream(new byte[]{1}));
+        store.get("a").text = "before";
+        store.importEvidence("a", "Agent", "note", new ArrayList<>(List.of(uri)));
+        store.get("a").text = "before\n\nnew selection";
+        store.save("a");
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+        EvidenceDraft saved = new EvidenceStore(context, directory).get("a");
+        assertEquals("before\n\nnew selection\n\nnote", saved.text);
+        assertEquals(1, saved.files.size());
+        assertTrue(new File(saved.files.get(0)).exists());
+        org.robolectric.Shadows.shadowOf(context.getContentResolver()).registerInputStream(uri, new ByteArrayInputStream(new byte[]{2}));
+        store.importEvidence("a", "Agent", "more", new ArrayList<>(List.of(uri)));
+        store.get("a").text = "x".repeat(EvidenceDraft.MAX_TEXT);
+        store.save("a");
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+        assertEquals(EvidenceDraft.MAX_TEXT, store.get("a").text.length());
+        assertEquals(saved.files, store.get("a").files);
+        assertEquals(1, directory.list().length);
+    }
+
+    @Test public void interruptedBatchOwnsOnlyItsStagingAndPublishedDirectories() throws Exception {
+        Context context = RuntimeEnvironment.getApplication();
+        File directory = new File(context.getCacheDir(), "recovery");
+        EvidenceStore store = new EvidenceStore(context, directory, Runnable::run, Runnable::run);
+        Uri first = Uri.parse("content://files/first"), second = Uri.parse("content://files/second");
+        var resolver = org.robolectric.Shadows.shadowOf(context.getContentResolver());
+        resolver.registerInputStream(first, new ByteArrayInputStream(new byte[]{1}));
+        store.importEvidence("a", "Agent", "published", new ArrayList<>(List.of(first)));
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+        File published = new File(store.get("a").files.get(0));
+        resolver.registerInputStream(first, new ByteArrayInputStream(new byte[]{2}));
+        resolver.registerInputStream(second, new ByteArrayInputStream(new byte[]{3}));
+        store.importEvidence("a", "Agent", "unpublished", new ArrayList<>(List.of(first, second)));
+        assertEquals(2, directory.list().length);
+        // Simulate process death after the directory rename but before the UI publishes the draft.
+        EvidenceStore recovered = new EvidenceStore(context, directory, Runnable::run, Runnable::run);
+        assertNotNull(recovered.takeNotice());
+        assertEquals("published", recovered.get("a").text);
+        assertArrayEquals(new byte[]{1}, Files.readAllBytes(published.toPath()));
+        assertEquals(1, directory.list().length);
     }
 
     @Test

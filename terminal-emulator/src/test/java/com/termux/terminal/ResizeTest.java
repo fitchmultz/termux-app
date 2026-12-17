@@ -2,6 +2,55 @@ package com.termux.terminal;
 
 public class ResizeTest extends TerminalTestCase {
 
+	public void testVisibleRowsAlwaysFitTranscriptRing() {
+		mTerminal = new TerminalEmulator(mOutput, 4, 120, INITIAL_CELL_WIDTH_PIXELS, INITIAL_CELL_HEIGHT_PIXELS, 100, null);
+		enterString("top\033[101;1Hmid\033[120;1Hlast");
+		assertLineIs(0, "top ");
+		assertLineIs(100, "mid ");
+		resize(4, 140);
+		assertLineIs(119, "last");
+		enterString("\033[140;1Hend");
+		resize(5, 150);
+		assertLineIs(0, "top  ");
+		assertLineIs(139, "end  ");
+		assertEquals(0, mTerminal.getScreen().getActiveTranscriptRows());
+	}
+
+	public void testAltShrinkAndGrowKeepSurvivingRowsAndImageCells() {
+		withTerminalSized(3, 6).enterString("\033[?1049hA\r\nB\r\nC\r\nD\r\nE\r\nF");
+		long image = TextStyle.encodeTerminalBitmap(1, 0, 0);
+		mTerminal.getScreen().setChar(2, 5, ' ', image);
+		resize(3, 4).assertLinesAre("C  ", "D  ", "E  ", "F  ").assertCursorAt(3, 1);
+		assertEquals(image, getStyleAt(3, 2));
+		resize(3, 6).assertLinesAre("C  ", "D  ", "E  ", "F  ", "   ", "   ");
+		assertEquals(image, getStyleAt(3, 2));
+	}
+
+	public void testReflowPreservesTextAndPromptBeyondCarriageReturn() {
+		withTerminalSized(8, 2).enterString("abcdef\r");
+		resize(3, 2).assertLinesAre("abc", "def").assertCursorAt(0, 0);
+
+		withTerminalSized(12, 4).enterString("abcdef\033[11G$!\r");
+		resize(6, 4).assertLinesAre("abcdef", "    $!", "      ", "      ").assertCursorAt(0, 0);
+		resize(12, 4).assertCursorAt(0, 0);
+		assertLineIs(0, "abcdef    $!");
+	}
+
+	public void testReflowPreservesStyledAndLinkedSpacesAfterCursor() {
+		withTerminalSized(8, 4).enterString("a\u0301b\u0302\033[6G\033]8;;https://example.org\007 \033]8;;\007\033[44m \033[0m\r");
+		resize(4, 4).assertCursorAt(0, 0);
+		assertLineIs(0, "a\u0301b\u0302  ");
+		assertEquals("https://example.org", mTerminal.getHyperlinkAt(1, 1));
+		assertEquals(4, TextStyle.decodeBackColor(getStyleAt(1, 2)));
+	}
+
+	public void testReflowKeepsInsertionPointAfterPendingWideGlyph() {
+		withTerminalSized(4, 3).enterString("ab界\u0301");
+		resize(2, 3).assertCursorAt(1, 1);
+		resize(6, 3).assertCursorAt(0, 4);
+		enterString("!").assertLineIs(0, "ab界\u0301! ");
+	}
+
 	public void testResizeWhenHasHistory() {
 		final int cols = 3;
 		withTerminalSized(cols, 3).enterString("111222333444555666777888999").assertCursorAt(2, 2).assertLinesAre("777", "888", "999");

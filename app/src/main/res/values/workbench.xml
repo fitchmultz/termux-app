@@ -17,6 +17,8 @@
     <string name="split_session">Terminal session</string>
     <string name="split_active_pane">Active pane: %1$s</string>
     <string name="split_focus_pane">Focus pane: %1$s</string>
+    <string name="split_focus_paired">Focus paired pane</string>
+    <string name="split_paired_key">Pair</string>
     <string name="evidence_dock">Evidence Dock</string>
     <string name="evidence_dock_short">Compose</string>
     <string name="evidence_target">Draft for %1$s</string>

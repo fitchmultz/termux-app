@@ -43,7 +43,8 @@ public class ShareUtils {
         try {
             context.startActivity(chooserIntent);
         } catch (Exception e) {
-            Logger.logStackTraceWithMessage(LOG_TAG, "Failed to open system chooser for:\n" + IntentUtils.getIntentString(chooserIntent), e);
+            if (Logger.getLogLevel() >= Logger.LOG_LEVEL_NORMAL)
+                Logger.logStackTraceWithMessage(LOG_TAG, "Failed to open system chooser for:\n" + IntentUtils.getIntentString(chooserIntent), e);
         }
     }
 

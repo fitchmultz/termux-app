@@ -21,23 +21,24 @@ public abstract class LocalSocketManagerClientBase implements ILocalSocketManage
                         @Nullable LocalClientSocket clientSocket, @NonNull Error error) {
         // Only log if log level is debug or higher since PeerCred.cmdline may contain private info
         Logger.logErrorPrivate(getLogTag(), "onError");
-        Logger.logErrorPrivateExtended(getLogTag(), LocalSocketManager.getErrorLogString(error,
-            localSocketManager.getLocalSocketRunConfig(), clientSocket));
+        if (Logger.getLogLevel() >= Logger.LOG_LEVEL_DEBUG)
+            Logger.logErrorPrivateExtended(getLogTag(), LocalSocketManager.getErrorLogString(error,
+                localSocketManager.getLocalSocketRunConfig(), clientSocket));
     }
 
     @Override
     public void onDisallowedClientConnected(@NonNull LocalSocketManager localSocketManager,
                                             @NonNull LocalClientSocket clientSocket, @NonNull Error error) {
         Logger.logWarn(getLogTag(), "onDisallowedClientConnected");
-        Logger.logWarnExtended(getLogTag(), LocalSocketManager.getErrorLogString(error,
-            localSocketManager.getLocalSocketRunConfig(), clientSocket));
+        if (Logger.getLogLevel() >= Logger.LOG_LEVEL_NORMAL)
+            Logger.logWarnExtended(getLogTag(), LocalSocketManager.getErrorLogString(error,
+                localSocketManager.getLocalSocketRunConfig(), clientSocket));
     }
 
     @Override
     public void onClientAccepted(@NonNull LocalSocketManager localSocketManager,
                                  @NonNull LocalClientSocket clientSocket) {
-        // Just close socket and let child class handle any required communication
-        clientSocket.closeClientSocket(true);
+        // The manager closes the socket after this callback.
     }
 
 

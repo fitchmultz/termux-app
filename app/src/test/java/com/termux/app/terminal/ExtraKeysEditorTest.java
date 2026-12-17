@@ -97,6 +97,8 @@ public class ExtraKeysEditorTest {
         choose("Remove key");
         text(root(activity), "Add key").get(1).performClick();
         choose("HOME");
+        tap(activity, "Add key");
+        choose("Focus paired pane");
         assertNull("Drafts are not saved implicitly", ExtraKeysLayout.saved(activity));
         controller.recreate();
         activity = controller.get();
@@ -109,6 +111,7 @@ public class ExtraKeysEditorTest {
         assertEquals("ALT", keys[0][0].getKey());
         assertEquals("CTRL", keys[0][1].getKey());
         assertEquals("CTRL ALT UP", keys[0][1].getPopup().getKey());
+        assertEquals("FOCUS_PAIRED", keys[0][keys[0].length - 1].getKey());
         assertEquals("HOME", keys[1][keys[1].length - 1].getKey());
         for (ExtraKeyButton key : keys[1]) assertNotEquals(ExtraKeysConstants.ACTION_NEW_SESSION, key.getKey());
         controller.pause().stop().destroy();

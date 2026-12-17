@@ -22,6 +22,7 @@ import androidx.core.view.WindowInsetsCompat;
 
 import com.termux.R;
 import com.termux.app.terminal.io.ExtraKeysLayout;
+import com.termux.app.terminal.io.TermuxTerminalExtraKeys;
 import com.termux.shared.termux.extrakeys.ExtraKeyButton;
 import com.termux.shared.termux.extrakeys.ExtraKeysConstants;
 import com.termux.shared.termux.extrakeys.ExtraKeysInfo;
@@ -221,6 +222,8 @@ public final class ExtraKeysActivity extends AppCompatActivity {
         Map<String, Object> choices = new LinkedHashMap<>();
         try {
             ExtraKeysLayout defaults = ExtraKeysLayout.defaults();
+            choices.put(getString(R.string.split_focus_paired), new JSONObject()
+                .put("key", TermuxTerminalExtraKeys.ACTION_FOCUS_PAIRED).put("display", getString(R.string.split_paired_key)));
             for (int r = 0; r < defaults.rowCount(); r++) for (int c = 0; c < defaults.keyCount(r); c++) {
                 Object key = defaults.key(r, c);
                 choices.put(label(key), key);

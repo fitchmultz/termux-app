@@ -61,7 +61,7 @@ public class LocalClientSocket implements Closeable {
         mInputStream = new SocketInputStream();
         mPeerCred = peerCred;
 
-        setFD(fd);
+        mFD = Math.max(fd, -1);
         mPeerCred.fillPeerCred(localSocketManager.getContext());
     }
 
@@ -72,7 +72,7 @@ public class LocalClientSocket implements Closeable {
             close();
         } catch (IOException e) {
             Error error = LocalSocketErrno.ERRNO_CLOSE_CLIENT_SOCKET_FAILED_WITH_EXCEPTION.getError(e, mLocalSocketRunConfig.getTitle(), e.getMessage());
-            if (logErrorMessage)
+            if (logErrorMessage && Logger.getLogLevel() >= Logger.LOG_LEVEL_NORMAL)
                 Logger.logErrorExtended(LOG_TAG, error.getErrorLogString());
             return error;
         }
@@ -80,23 +80,26 @@ public class LocalClientSocket implements Closeable {
         return null;
     }
 
-    /** Close client socket that exists at fd. */
+    /** Release a raw descriptor if setup failed before a client socket could take ownership. */
     public static void closeClientSocket(@NonNull LocalSocketManager localSocketManager, int fd) {
-        new LocalClientSocket(localSocketManager, fd, new PeerCred()).closeClientSocket(true);
+        if (fd < 0) return;
+        JniResult result = LocalSocketManager.closeSocket(
+            localSocketManager.getLocalSocketRunConfig().getLogTitle() + " (client)", fd);
+        if (result == null || result.retval != 0)
+            Logger.logError(LOG_TAG, JniResult.getErrorString(result));
     }
 
-    /** Implementation for {@link Closeable#close()} to close client socket. */
     @Override
-    public void close() throws IOException {
-        if (mFD >= 0) {
+    public synchronized void close() throws IOException {
+        if (mFD < 0) return;
+        // Linux releases the descriptor even if close reports an I/O error. Never retry its number.
+        int fd = mFD;
+        mFD = -1;
+        JniResult result = LocalSocketManager.closeSocket(mLocalSocketRunConfig.getLogTitle() + " (client)", fd);
+        if (result == null || result.retval != 0)
+            throw new IOException(JniResult.getErrorString(result));
+        if (Logger.getLogLevel() >= Logger.LOG_LEVEL_VERBOSE)
             Logger.logVerbose(LOG_TAG, "Client socket close for \"" + mLocalSocketRunConfig.getTitle() + "\" server: " + getPeerCred().getMinimalString());
-            JniResult result = LocalSocketManager.closeSocket(mLocalSocketRunConfig.getLogTitle() + " (client)", mFD);
-            if (result == null || result.retval != 0) {
-                throw new IOException(JniResult.getErrorString(result));
-            }
-            // Update fd to signify that client socket has been closed
-            setFD(-1);
-        }
     }
 
 
@@ -331,13 +334,6 @@ public class LocalClientSocket implements Closeable {
         return mFD;
     }
 
-    /** Set {@link #mFD}. Value must be greater than 0 or -1. */
-    private void setFD(int fd) {
-        if (fd >= 0)
-            mFD = fd;
-        else
-            mFD = -1;
-    }
 
     /** Get {@link #mPeerCred} for the client socket. */
     public PeerCred getPeerCred() {

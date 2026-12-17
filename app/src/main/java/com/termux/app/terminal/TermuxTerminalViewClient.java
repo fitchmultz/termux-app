@@ -347,7 +347,9 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
             // Get the unmodified code point:
             int unicodeChar = e.getUnicodeChar(0);
 
-            if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN || unicodeChar == 'n'/* next */) {
+            if (keyCode == KeyEvent.KEYCODE_TAB && mActivity.getTerminalPanes().isPaired()) {
+                if (e.getRepeatCount() == 0) mActivity.getTerminalPanes().focusPairedPane();
+            } else if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN || unicodeChar == 'n'/* next */) {
                 mTermuxTerminalSessionActivityClient.switchToSession(true);
             } else if (keyCode == KeyEvent.KEYCODE_DPAD_UP || unicodeChar == 'p' /* previous */) {
                 mTermuxTerminalSessionActivityClient.switchToSession(false);

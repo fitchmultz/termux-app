@@ -9,12 +9,51 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.StandardCopyOption;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.UUID;
 
 public final class EvidenceFiles {
     public static final long MAX_FILE_BYTES = 32L * 1024 * 1024;
 
     private EvidenceFiles() {}
+
+    /** The pending preference owns both names until draft and marker commit together. */
+    record Batch(File directory, UUID id) {
+        private File staging() { return new File(directory, ".pending-" + id); }
+        private File published() { return new File(directory, "batch-" + id); }
+
+        List<String> copy(ContentResolver resolver, List<Uri> files) throws IOException {
+            ArrayList<String> paths = new ArrayList<>();
+            if (files.isEmpty()) return paths;
+            File staging = staging(), published = published();
+            for (Uri uri : files) {
+                File file = importFile(resolver, uri, staging);
+                paths.add(new File(published, file.getName()).getAbsolutePath());
+            }
+            Files.move(staging.toPath(), published.toPath(), StandardCopyOption.ATOMIC_MOVE);
+            return paths;
+        }
+
+        boolean discard() {
+            try {
+                for (File batch : List.of(staging(), published())) {
+                    if (Files.isDirectory(batch.toPath(), LinkOption.NOFOLLOW_LINKS)) {
+                        try (var files = Files.newDirectoryStream(batch.toPath())) {
+                            for (var file : files) Files.deleteIfExists(file);
+                        }
+                    }
+                    Files.deleteIfExists(batch.toPath());
+                }
+                return true;
+            } catch (IOException e) {
+                return false;
+            }
+        }
+    }
 
     public static File importFile(ContentResolver resolver, Uri uri, File directory) throws IOException {
         if (!"content".equals(uri.getScheme())) throw new IOException("Only granted content URIs can be imported");

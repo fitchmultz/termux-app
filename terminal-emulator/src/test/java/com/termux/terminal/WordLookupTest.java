@@ -4,6 +4,36 @@ import junit.framework.TestCase;
 
 /** Exercises the real final buffer directly, without test-only inheritance or timing policy. */
 public class WordLookupTest extends TestCase {
+    public void testWrappedUrlUsesCellOffsetsAcrossTranscriptAndUnicode() {
+        TerminalBuffer buffer = new TerminalBuffer(12, 8, 2);
+        buffer.setChar(0, 0, '界', TextStyle.NORMAL);
+        buffer.setChar(2, 0, '中', TextStyle.NORMAL);
+        buffer.setChar(4, 0, 0x1f680, TextStyle.NORMAL);
+        String url = "https://example.org";
+        for (int i = 0; i < url.length(); i++) {
+            int col = (7 + i) % 12;
+            if (col == 0) {
+                buffer.setLineWrap(0);
+                buffer.scrollDownOneLine(0, 2, TextStyle.NORMAL);
+            }
+            buffer.setChar(col, 0, url.charAt(i), TextStyle.NORMAL);
+        }
+        assertEquals(url, buffer.getWordAtLocation(7, -2));
+        assertEquals(url, buffer.getWordAtLocation(1, 0));
+        assertEquals("", buffer.getWordAtLocation(6, -2));
+        assertEquals("界中🚀", buffer.getWordAtLocation(5, -2));
+        assertEquals("", buffer.getWordAtLocation(12, -2));
+    }
+
+    public void testCombiningSuffixDoesNotShiftTapIntoPreviousWord() {
+        TerminalBuffer buffer = new TerminalBuffer(8, 8, 2);
+        buffer.setChar(0, 0, 'a', TextStyle.NORMAL);
+        buffer.setChar(0, 0, 0x301, TextStyle.NORMAL);
+        buffer.setChar(2, 0, 'b', TextStyle.NORMAL);
+        assertEquals("b", buffer.getWordAtLocation(2, 0));
+        assertEquals("", buffer.getWordAtLocation(1, 0));
+    }
+
     public void testLongWrappedTranscriptWordsAreCompleteFromEitherDirection() {
         int columns = 80, screenRows = 50, historyRows = 2000;
         TerminalBuffer buffer = new TerminalBuffer(columns, historyRows + screenRows, screenRows);

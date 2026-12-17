@@ -96,6 +96,11 @@ public final class TerminalRow {
         return mColToChar == null ? column : mColToChar[column];
     }
 
+    public boolean isSpace(int column) {
+        int start = findStartOfColumn(column);
+        return mText[start] == ' ' && findStartOfColumn(column + 1) == start + 1;
+    }
+
     boolean isWideTrail(int column) {
         return mColToChar != null && column > 0 && mColToChar[column] == mColToChar[column - 1];
     }
@@ -256,8 +261,8 @@ public final class TerminalRow {
         }
     }
 
-    /** Reflow uses the same spans as block copy, with the cursor stopping on its base glyph. */
-    void copyForReflow(TerminalRow source, int start, int end, int dest, int cursor) {
+    /** Reflow copies whole clusters, including marks on the cursor cell. */
+    void copyForReflow(TerminalRow source, int start, int end, int dest) {
         copyInterval(source, start, end, dest);
         for (int col = start; col < end; col++) {
             int index = source.findStartOfColumn(col);
@@ -274,16 +279,8 @@ public final class TerminalRow {
             boolean selector = wide && after < source.mSpaceUsed && source.mText[after] == WcWidth.VARIATION_SELECTOR_16
                 && WcWidth.width(point) == 1;
             if (selector) after++;
-            if (after < source.findStartOfColumn(col + (wide ? 2 : 1))) {
-                if (col == cursor) {
-                    // The scalar reflow stops immediately after the cursor base (including VS16).
-                    setChar(target, point, source.mStyle[col], source.getHyperlink(col));
-                    if (selector) setChar(target, WcWidth.VARIATION_SELECTOR_16, source.mStyle[col]);
-                } else if (wide) {
-                    // A subsequent mark is emitted on the trailing cell with the base's style.
-                    setStyle(target + 1, source.mStyle[col]);
-                }
-            }
+            // A subsequent mark is emitted on the trailing cell with the base's style.
+            if (wide && after < source.findStartOfColumn(col + 2)) setStyle(target + 1, source.mStyle[col]);
             if (wide) col++;
         }
     }
@@ -421,13 +418,22 @@ public final class TerminalRow {
         return TextStyle.isTerminalBitmap(replacementStyle) ? TextStyle.NORMAL : replacementStyle;
     }
 
+    /** Height-only shrink may discard empty background rows, but never a link or image. */
     boolean isBlank() {
-        for (int charIndex = 0, charLen = getSpaceUsed(); charIndex < charLen; charIndex++)
-            if (mText[charIndex] != ' ') return false;
-        if (mLinks != null)
-            for (int link : mLinks)
-                if (link != 0) return false;
+        for (int col = 0; col < mColumns; col++)
+            if (!isSpace(col) || getHyperlink(col) != 0 || TextStyle.isTerminalBitmap(mStyle[col])) return false;
         return true;
+    }
+
+    /** Exclusive end, trimming only unstyled, unlinked, single-space cells (never wide trails). */
+    int getContentEnd() {
+        int end = mColumns;
+        while (end > 0) {
+            int col = end - 1;
+            if (mStyle[col] != TextStyle.NORMAL || getHyperlink(col) != 0 || !isSpace(col)) break;
+            end--;
+        }
+        return end;
     }
 
     public final long getStyle(int column) {

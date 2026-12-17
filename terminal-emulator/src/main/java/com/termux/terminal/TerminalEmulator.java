@@ -274,6 +274,7 @@ public final class TerminalEmulator implements TerminalRendererState {
 
     /** The normal screen buffer. Stores the characters that appear on the screen of the emulated terminal. */
     private final TerminalBuffer mMainBuffer;
+    private final int mTranscriptRows;
     /**
      * The alternate screen buffer, exactly as large as the display and contains no additional saved lines (so that when
      * the alternate screen buffer is active, you cannot scroll back to view saved lines).
@@ -405,11 +406,13 @@ public final class TerminalEmulator implements TerminalRendererState {
      * until {@link #finishSynchronizedOutput()}.
      */
     private SynchronizedOutputFrame mSynchronizedFrame;
+    private long mFrameGeneration, mCompletedFrameGeneration;
 
     /** One deferral state per open frame. */
     private static final class SynchronizedOutputFrame {
         final CompletedScreenSnapshot rendererState;
         boolean cursorStateChanged;
+        boolean paletteChanged;
 
         SynchronizedOutputFrame(TerminalEmulator emulator) {
             rendererState = new CompletedScreenSnapshot(emulator);
@@ -435,17 +438,10 @@ public final class TerminalEmulator implements TerminalRendererState {
     private int mTopMargin, mBottomMargin, mLeftMargin, mRightMargin;
 
     /**
-     * If the next character to be emitted will be automatically wrapped to the next line. Used to disambiguate the case
-     * where the cursor is positioned on the last column (mColumns-1). When standing there, a written character will be
-     * output in the last column, the cursor not moving but this flag will be set. When outputting another character
-     * this will move to the next line.
+     * A pending wrap anchors the insertion point after the last printed glyph. Reflow can
+     * temporarily give it room to advance; wrap only while still clamped to the glyph.
      */
-    /**
-     * Set when the last printed character ended exactly at the right margin. The next character
-     * wraps first, which is what keeps a full-width line from showing a blank continuation row.
-     * Any cursor movement clears it.
-     */
-    private boolean mAutoWrapPending;
+    private boolean mWrapAfterLastGlyph;
     /**
      * True when the last printed spacing glyph clamped at {@code mRightMargin - 1} (whether
      * {@link #DECSET_BIT_AUTOWRAP} is enabled or disabled), so a subsequent combining character
@@ -643,7 +639,8 @@ public final class TerminalEmulator implements TerminalRendererState {
     public TerminalEmulator(TerminalOutput session, int columns, int rows, int cellWidthPixels, int cellHeightPixels, Integer transcriptRows, TerminalSessionClient client) {
         mSession = session;
         mClient = new TerminalSessionClientHandle(client);
-        mScreen = mMainBuffer = new TerminalBuffer(mClient, columns, getTerminalTranscriptRows(transcriptRows), rows);
+        mTranscriptRows = getTerminalTranscriptRows(transcriptRows);
+        mScreen = mMainBuffer = new TerminalBuffer(mClient, columns, mTranscriptRows, rows);
         mAltBuffer = new TerminalBuffer(mClient, columns, rows, rows);
         mRows = rows;
         mColumns = columns;
@@ -694,10 +691,19 @@ public final class TerminalEmulator implements TerminalRendererState {
         return mSynchronizedFrame != null;
     }
 
+    long getOpenFrameGeneration() {
+        return mSynchronizedFrame == null ? 0 : mFrameGeneration;
+    }
+
+    long getCompletedFrameGeneration() {
+        return mCompletedFrameGeneration;
+    }
+
     /** Open a frame; the DECSET bit mirrors the frame for mode reporting. */
     private void beginSynchronizedOutput() {
         if (mSynchronizedFrame != null) return;
         mSynchronizedFrame = new SynchronizedOutputFrame(this);
+        mFrameGeneration++;
         setDecsetinternalBit(DECSET_BIT_SYNCHRONIZED_OUTPUT, true);
     }
 
@@ -708,6 +714,8 @@ public final class TerminalEmulator implements TerminalRendererState {
     void finishSynchronizedOutput() {
         if (mSynchronizedFrame == null) return;
         final boolean cursorStateChanged = mSynchronizedFrame.cursorStateChanged;
+        mDeferredPaletteChange |= mSynchronizedFrame.paletteChanged;
+        mCompletedFrameGeneration = mFrameGeneration;
         mSynchronizedFrame = null;
         setDecsetinternalBit(DECSET_BIT_SYNCHRONIZED_OUTPUT, false);
         if (cursorStateChanged && mClient != null) mClient.onTerminalCursorStateChange(isCursorEnabled());
@@ -720,7 +728,7 @@ public final class TerminalEmulator implements TerminalRendererState {
      */
     boolean deferPaletteChange() {
         if (mSynchronizedFrame == null) return false;
-        mDeferredPaletteChange = true;
+        mSynchronizedFrame.paletteChanged = true;
         return true;
     }
 
@@ -826,11 +834,19 @@ public final class TerminalEmulator implements TerminalRendererState {
     }
 
     private void resizeScreen() {
-        final int[] cursor = {mCursorCol, mCursorRow};
-        int newTotalRows = (mScreen == mAltBuffer) ? mRows : mMainBuffer.mTotalRows;
+        boolean reflow = mScreen.mColumns != mColumns;
+        int anchor = reflow && mWrapAfterLastGlyph && !mCursorAtLastPrintedCell ? mCursorCol - 1 : mCursorCol;
+        final int[] cursor = {anchor, mCursorRow};
+        int newTotalRows = (mScreen == mAltBuffer) ? mRows : mTranscriptRows;
         mScreen.resize(mColumns, mRows, newTotalRows, cursor, getStyle(), isAlternateBufferActive());
         mCursorCol = cursor[0];
         mCursorRow = cursor[1];
+        // A pending wrap points at the last printed cell, including the trail of a wide glyph.
+        // If it moved off the right edge, the next character belongs just after that glyph.
+        if (reflow && (mCursorAtLastPrintedCell || mWrapAfterLastGlyph)) {
+            mCursorAtLastPrintedCell = mCursorCol == mColumns - 1;
+            if (mWrapAfterLastGlyph && !mCursorAtLastPrintedCell) mCursorCol++;
+        }
         mVariationSelectorWideningCandidateCodePoint = -1;
     }
 
@@ -919,7 +935,7 @@ public final class TerminalEmulator implements TerminalRendererState {
     public void append(byte[] buffer, int length) {
         for (int i = 0; i < length; ) {
             if (buffer[i] >= 32 && buffer[i] < 127 && mEscapeState == ESC_NONE && mDiscardControlString == DiscardControlString.NONE && mUtf8Decoder.isIdle()
-                && !mAutoWrapPending && !mInsertMode && mCursorCol >= 0 && mCursorCol < mRightMargin
+                && !(mWrapAfterLastGlyph && mCursorAtLastPrintedCell) && !mInsertMode && mCursorCol >= 0 && mCursorCol < mRightMargin
                 && !(mUseLineDrawingUsesG0 ? mUseLineDrawingG0 : mUseLineDrawingG1)) {
                 int end = i + 1;
                 int limit = i + Math.min(length - i, mRightMargin - mCursorCol);
@@ -938,10 +954,7 @@ public final class TerminalEmulator implements TerminalRendererState {
                     mVariationSelectorWideningCandidateCodePoint = -1;
                 }
                 mCursorAtLastPrintedCell = columnAfterRun == mRightMargin;
-                if (isDecsetInternalBitSet(DECSET_BIT_AUTOWRAP))
-                    mAutoWrapPending = mCursorAtLastPrintedCell;
-                else
-                    mAutoWrapPending = false;
+                mWrapAfterLastGlyph = isDecsetInternalBitSet(DECSET_BIT_AUTOWRAP) && mCursorAtLastPrintedCell;
                 mCursorCol = Math.min(columnAfterRun, mRightMargin - 1);
                 i = end;
             } else {
@@ -2088,7 +2101,7 @@ public final class TerminalEmulator implements TerminalRendererState {
                         Logger.logWarn(mClient, LOG_TAG, "Ignoring request to save/recall decset bit=" + externalBit);
                     } else {
                         if (b == 's') {
-                            mSavedDecSetFlags |= internalBit;
+                            mSavedDecSetFlags = (mSavedDecSetFlags & ~internalBit) | (mCurrentDecSetFlags & internalBit);
                         } else {
                             doDecSetOrReset((mSavedDecSetFlags & internalBit) != 0, externalBit);
                         }
@@ -3979,7 +3992,7 @@ public final class TerminalEmulator implements TerminalRendererState {
         final boolean cursorInLastColumn = mCursorCol == mRightMargin - 1;
 
         if (autoWrap) {
-            if (cursorInLastColumn && ((mAutoWrapPending && displayWidth == 1) || displayWidth == 2)) {
+            if (cursorInLastColumn && ((mWrapAfterLastGlyph && mCursorAtLastPrintedCell && displayWidth == 1) || displayWidth == 2)) {
                 mScreen.setLineWrap(mCursorRow);
                 mCursorCol = mLeftMargin;
                 clearWrapAndCombiningState();
@@ -4018,7 +4031,7 @@ public final class TerminalEmulator implements TerminalRendererState {
 
         if (cursorAdvanceWidth > 0) {
             mCursorAtLastPrintedCell = (mCursorCol == mRightMargin - cursorAdvanceWidth);
-            mAutoWrapPending = autoWrap && mCursorAtLastPrintedCell;
+            mWrapAfterLastGlyph = autoWrap && mCursorAtLastPrintedCell;
         }
 
         mCursorCol = Math.min(mCursorCol + cursorAdvanceWidth, mRightMargin - 1);
@@ -4033,7 +4046,7 @@ public final class TerminalEmulator implements TerminalRendererState {
     }
 
     private void clearWrapAndCombiningState() {
-        mAutoWrapPending = false;
+        mWrapAfterLastGlyph = false;
         mCursorAtLastPrintedCell = false;
         mVariationSelectorWideningCandidateCodePoint = -1;
     }
@@ -4126,6 +4139,7 @@ public final class TerminalEmulator implements TerminalRendererState {
         mSavedStateMain.mSavedCursorRow = mSavedStateMain.mSavedCursorCol = mSavedStateMain.mSavedEffect = mSavedStateMain.mSavedDecFlags = 0;
         mSavedStateAlt.mSavedCursorRow = mSavedStateAlt.mSavedCursorCol = mSavedStateAlt.mSavedEffect = mSavedStateAlt.mSavedDecFlags = 0;
         mSynchronizedFrame = null;
+        mCompletedFrameGeneration = mFrameGeneration;
         mDeferredPaletteChange = false;
         mCurrentDecSetFlags = 0;
         // Initial wrap-around is not accurate but makes terminal more useful, especially on a small screen:

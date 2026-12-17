@@ -69,8 +69,9 @@ public class TermuxPluginUtils {
 
         // Log the output. ResultData should not be logged if pending result since ResultSender will do it
         // or if logging is disabled
-        Logger.logDebugExtended(logTag, ExecutionCommand.getExecutionOutputLogString(executionCommand, true,
-            !isPluginExecutionCommandWithPendingResult, isExecutionCommandLoggingEnabled));
+        if (Logger.getLogLevel() >= Logger.LOG_LEVEL_DEBUG)
+            Logger.logDebugExtended(logTag, ExecutionCommand.getExecutionOutputLogString(executionCommand, true,
+                !isPluginExecutionCommandWithPendingResult, isExecutionCommandLoggingEnabled));
 
         // If execution command was started by a plugin which expects the result back
         if (isPluginExecutionCommandWithPendingResult) {
@@ -86,7 +87,8 @@ public class TermuxPluginUtils {
             if (error != null) {
                 // error will be added to existing Errors
                 resultData.setStateFailed(error);
-                Logger.logDebugExtended(logTag, ExecutionCommand.getExecutionOutputLogString(executionCommand, true, true, isExecutionCommandLoggingEnabled));
+                if (Logger.getLogLevel() >= Logger.LOG_LEVEL_DEBUG)
+                    Logger.logDebugExtended(logTag, ExecutionCommand.getExecutionOutputLogString(executionCommand, true, true, isExecutionCommandLoggingEnabled));
 
                 // Flash and send notification for the error
                 sendPluginCommandErrorNotification(context, logTag, null,
@@ -169,8 +171,9 @@ public class TermuxPluginUtils {
         // Log the error and any exception. ResultData should not be logged if pending result since ResultSender will do it
         Logger.logError(logTag, "Processing plugin execution error for:\n" + executionCommand.getCommandIdAndLabelLogString());
         Logger.logError(logTag, "Set log level to debug or higher to see error in logs");
-        Logger.logErrorPrivateExtended(logTag, ExecutionCommand.getExecutionOutputLogString(executionCommand, true,
-            !isPluginExecutionCommandWithPendingResult, isExecutionCommandLoggingEnabled));
+        if (Logger.getLogLevel() >= Logger.LOG_LEVEL_DEBUG)
+            Logger.logErrorPrivateExtended(logTag, ExecutionCommand.getExecutionOutputLogString(executionCommand, true,
+                !isPluginExecutionCommandWithPendingResult, isExecutionCommandLoggingEnabled));
 
         // If execution command was started by a plugin which expects the result back
         if (isPluginExecutionCommandWithPendingResult) {
@@ -186,7 +189,8 @@ public class TermuxPluginUtils {
             if (error != null) {
                 // error will be added to existing Errors
                 resultData.setStateFailed(error);
-                Logger.logErrorPrivateExtended(logTag, ExecutionCommand.getExecutionOutputLogString(executionCommand, true, true, isExecutionCommandLoggingEnabled));
+                if (Logger.getLogLevel() >= Logger.LOG_LEVEL_DEBUG)
+                    Logger.logErrorPrivateExtended(logTag, ExecutionCommand.getExecutionOutputLogString(executionCommand, true, true, isExecutionCommandLoggingEnabled));
                 forceNotification = true;
             }
 

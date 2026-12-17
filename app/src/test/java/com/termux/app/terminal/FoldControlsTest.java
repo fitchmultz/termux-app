@@ -29,6 +29,7 @@ import com.termux.shared.termux.extrakeys.SpecialButton;
 import com.termux.shared.termux.settings.preferences.TermuxAppSharedPreferences;
 import com.termux.shared.termux.settings.properties.TermuxAppSharedProperties;
 import com.termux.terminal.TerminalSession;
+import com.termux.view.TerminalView;
 
 import org.junit.Rule;
 import org.junit.Test;
@@ -247,14 +248,47 @@ public class FoldControlsTest {
         assertFalse(panes.isShowingBoth());
         assertTrue(panes.isPaired());
         assertEquals(View.VISIBLE, headerRestore.getVisibility());
-        // Growing back just past the 288dp vertical split floor (plus 96dp two-row toolbar = 384dp
-        // root height -> 294dp pane budget, or 246dp while the 48dp single-pane header is showing)
-        // must restore split immediately without a 48dp dead band from the single-pane header.
+        // The 312dp split needs a compact toolbar here; reclaim the single-pane header immediately.
         TestActivities.size(root, 900, 390);
         assertTrue("Vertical split restores cleanly without a 48dp single-pane header dead band", panes.isShowingBoth());
+        assertEquals(1, keys.getRowCount());
         assertEquals(View.GONE, header.getVisibility());
         TestActivities.size(root, 900, 650);
         assertTrue(panes.isShowingBoth());
+    }
+
+    @Test public void wrappedComposeAndAttachmentsCompactControlsBeforeClampingTheSplit() {
+        TermuxActivity activity = activity();
+        View root = activity.findViewById(R.id.activity_termux_root_view);
+        TestActivities.size(root, 900, 900);
+        TerminalPaneLayout panes = activity.getTerminalPanes();
+        panes.setOnActiveChanged(null);
+        panes.showSession(TestSessions.create("Agent"));
+        panes.openBeside(TestSessions.create("Tests"));
+        panes.setSplitOrientation(LinearLayout.VERTICAL);
+        panes.setFraction(0.25f);
+        activity.showEvidenceDock();
+        ((TextView) activity.findViewById(R.id.terminal_toolbar_stacked_text_input)).setText("one\ntwo\nthree\nfour");
+        LinearLayout chips = activity.findViewById(R.id.evidence_attachments);
+        chips.addView(new View(activity), 80, 48);
+        TestActivities.size(root, 900, 900);
+        int dock = activity.findViewById(R.id.terminal_toolbar_stacked_text_input_row).getHeight();
+        assertTrue(dock > 96);
+        TestActivities.size(root, 900, dock + 660);
+        assertEquals(1, activity.getExtraKeysView().getRowCount());
+        assertEquals(97, panes.getTerminals()[0].getHeight());
+        TestActivities.size(root, 900, dock + 360);
+        for (TerminalView terminal : panes.getTerminals()) assertEquals(96, terminal.getHeight());
+        TestActivities.size(root, 900, dock + 359);
+        assertFalse(panes.isShowingBoth());
+        TestActivities.size(root, 900, dock + 360);
+        assertTrue(panes.isShowingBoth());
+        assertEquals(312, panes.getHeight());
+        assertEquals(panes.getHeight(), panes.getChildAt(2).getBottom());
+        activity.toggleTerminalToolbarTextInput();
+        TestActivities.size(root, 900, 912);
+        assertEquals(2, activity.getExtraKeysView().getRowCount());
+        assertEquals(148, panes.getTerminals()[0].getHeight());
     }
 
     @Test

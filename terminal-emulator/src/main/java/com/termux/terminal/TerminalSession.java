@@ -142,6 +142,7 @@ public final class TerminalSession extends TerminalOutput {
     public String mSessionName;
 
     final Handler mMainThreadHandler = new MainThreadHandler();
+    private long mWatchdogGeneration, mPresentedGeneration;
 
     private final String mShellPath;
     private final String mCwd;
@@ -557,22 +558,28 @@ public final class TerminalSession extends TerminalOutput {
 
     /** Notify the {@link #mClient} that the screen has changed. */
     protected void notifyScreenUpdate() {
-        if (mEmulator != null && mEmulator.isSynchronizedOutputActive()) {
-            if (!mMainThreadHandler.hasMessages(MSG_SYNCHRONIZED_OUTPUT_TIMEOUT))
-                mMainThreadHandler.sendEmptyMessageDelayed(MSG_SYNCHRONIZED_OUTPUT_TIMEOUT, SYNCHRONIZED_OUTPUT_TIMEOUT_MILLIS);
-            return;
+        if (mEmulator != null) {
+            // One PTY drain can close A and open B. B's frozen snapshot presents A, but B
+            // needs its own full timeout. Repeated SETs within B must not extend it.
+            long open = mEmulator.getOpenFrameGeneration();
+            if (open != mWatchdogGeneration) {
+                mMainThreadHandler.removeMessages(MSG_SYNCHRONIZED_OUTPUT_TIMEOUT);
+                mWatchdogGeneration = open;
+                if (open != 0)
+                    mMainThreadHandler.sendEmptyMessageDelayed(MSG_SYNCHRONIZED_OUTPUT_TIMEOUT, SYNCHRONIZED_OUTPUT_TIMEOUT_MILLIS);
+            }
+            long completed = mEmulator.getCompletedFrameGeneration();
+            if (open != 0 && completed == mPresentedGeneration) return;
+            mPresentedGeneration = completed;
+            if (mEmulator.takeDeferredPaletteChange()) mClient.onColorsChanged(this);
         }
-
-        mMainThreadHandler.removeMessages(MSG_SYNCHRONIZED_OUTPUT_TIMEOUT);
-        // A palette update deferred by the frame that just closed is delivered with the frame.
-        if (mEmulator != null && mEmulator.takeDeferredPaletteChange()) mClient.onColorsChanged(this);
         mClient.onTextChanged(this);
     }
 
     /** Force presentation after the synchronized-output watchdog expires. Package-private for tests. */
     void handleSynchronizedOutputTimeout() {
-        mMainThreadHandler.removeMessages(MSG_SYNCHRONIZED_OUTPUT_TIMEOUT);
-        if (mEmulator == null || !mEmulator.isSynchronizedOutputActive()) return;
+        if (mEmulator == null || !mEmulator.isSynchronizedOutputActive() ||
+            mEmulator.getOpenFrameGeneration() != mWatchdogGeneration) return;
         mEmulator.finishSynchronizedOutput();
         notifyScreenUpdate();
     }

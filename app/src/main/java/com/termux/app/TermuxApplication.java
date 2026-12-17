@@ -113,8 +113,8 @@ public class TermuxApplication extends Application {
             Logger.logErrorExtended(LOG_TAG, "Termux files directory is not accessible\n" + error);
         }
 
-        // The socket state is exported to every shell. Start preparing it before UI inflation.
-        TermuxShellEnvironment.prepareAsync(this, isTermuxFilesDirectoryAccessible);
+        // Always prepare socket state, but only the installer may populate a fresh prefix.
+        TermuxShellEnvironment.prepareAsync(this, isTermuxFilesDirectoryAccessible && TermuxInstaller.isBootstrapInstalled());
     }
 
     public static void setLogConfig(Context context) {

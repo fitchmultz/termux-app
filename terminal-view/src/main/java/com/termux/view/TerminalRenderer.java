@@ -262,6 +262,7 @@ public final class TerminalRenderer {
     private void drawRow(Canvas canvas, TerminalRow row, TerminalBuffer screen, int columns, int[] palette,
                          int bottom, int selStart, int selEnd, int cursor, int cursorStyle, boolean reverse) {
         if (mRuns.length < columns) mRuns = new TextRun[columns];
+        int baseColor = palette[reverse ? TextStyle.COLOR_INDEX_FOREGROUND : TextStyle.COLOR_INDEX_BACKGROUND];
         char[] text = row.mText;
         boolean simple = !row.hasNonSimpleChars();
         int count = 0, index = 0;
@@ -272,7 +273,7 @@ public final class TerminalRenderer {
         for (int column = 0; column < columns; ) {
             long style = row.getStyle(column);
             if (TextStyle.isTerminalBitmap(style)) {
-                drawRuns(canvas, text, count, bottom, palette, cursorStyle);
+                drawRuns(canvas, text, count, bottom, baseColor, cursorStyle);
                 count = 0;
                 run = null;
                 int end = drawImage(canvas, row, screen, columns, palette, bottom, column, style,
@@ -328,7 +329,7 @@ public final class TerminalRenderer {
             run.endColumn = column;
             run.endIndex = index;
         }
-        drawRuns(canvas, text, count, bottom, palette, cursorStyle);
+        drawRuns(canvas, text, count, bottom, baseColor, cursorStyle);
     }
 
     private boolean widthMismatch(float advance, int columns) {
@@ -405,12 +406,12 @@ public final class TerminalRenderer {
         canvas.drawRect(left, top, right, bottom, mBitmapOverlay);
     }
 
-    private void drawRuns(Canvas canvas, char[] text, int count, int bottom, int[] palette, int cursorStyle) {
+    private void drawRuns(Canvas canvas, char[] text, int count, int bottom, int baseColor, int cursorStyle) {
         for (int i = 0; i < count; ) {
             TextRun run = mRuns[i];
             int end = i + 1;
             while (end < count && mRuns[end].background == run.background) end++;
-            if (run.background != palette[TextStyle.COLOR_INDEX_BACKGROUND]) {
+            if (run.background != baseColor) {
                 setColor(run.background);
                 canvas.drawRect(run.column * mFontWidth, bottom - mFontLineSpacing,
                     mRuns[end - 1].endColumn * mFontWidth, bottom, mTextPaint);

@@ -13,6 +13,7 @@ import android.view.View;
 import androidx.annotation.Nullable;
 
 import com.termux.terminal.TerminalBuffer;
+import com.termux.terminal.TerminalRendererState;
 import com.termux.terminal.TerminalRow;
 import com.termux.view.R;
 import com.termux.view.TerminalView;
@@ -127,26 +128,21 @@ public class TextSelectionCursorController implements CursorController {
 
     public void setInitialTextSelectionPosition(MotionEvent event) {
         int[] columnAndRow = terminalView.getColumnAndRow(event, true);
-        mSelX1 = mSelX2 = columnAndRow[0];
-        mSelY1 = mSelY2 = columnAndRow[1];
-
-        TerminalBuffer screen = terminalView.mEmulator.getScreen();
+        TerminalRendererState state = terminalView.mEmulator.getRendererState();
+        TerminalBuffer screen = state.getScreen();
+        int last = state.getColumns() - 1;
+        mSelX1 = mSelX2 = Math.max(0, Math.min(last, columnAndRow[0]));
+        mSelY1 = mSelY2 = Math.max(-screen.getActiveTranscriptRows(), Math.min(state.getRows() - 1, columnAndRow[1]));
         TerminalRow line = screen.getRowIfAllocated(screen.externalToInternalRow(mSelY1));
-        int last = terminalView.mEmulator.mColumns - 1;
-        if (line == null || mSelX1 < 0 || mSelX1 > last || isSpace(line, mSelX1)) return;
+        if (line == null || line.isSpace(mSelX1)) return;
 
         // Match single-cell selection: a wrapped right margin preserves trailing spaces.
         // The row index makes each neighbor lookup O(1), including wide/combining cells.
         boolean wrapped = screen.getLineWrap(mSelY1);
-        while (mSelX1 > 0 && !isSpace(line, mSelX1 - 1)) mSelX1--;
-        while (mSelX2 < last && ((wrapped && mSelX2 + 1 == last) || !isSpace(line, mSelX2 + 1))) mSelX2++;
+        while (mSelX1 > 0 && !line.isSpace(mSelX1 - 1)) mSelX1--;
+        while (mSelX2 < last && ((wrapped && mSelX2 + 1 == last) || !line.isSpace(mSelX2 + 1))) mSelX2++;
     }
 
-    private static boolean isSpace(TerminalRow line, int column) {
-        int start = line.findStartOfColumn(column);
-        return line.mText[start] == ' ' && line.findStartOfColumn(column + 1) == start + 1;
-    }
-    
     public void setActionModeCallBacks() {
         mActionMode = terminalView.startActionMode(new ActionMode.Callback2() {
             @Override
@@ -206,8 +202,8 @@ public class TextSelectionCursorController implements CursorController {
             public void onGetContentRect(ActionMode mode, View view, Rect outRect) {
                 int x1 = Math.round(mSelX1 * terminalView.mRenderer.getFontWidth());
                 int x2 = Math.round(mSelX2 * terminalView.mRenderer.getFontWidth());
-                int y1 = Math.round((mSelY1 - 1 - terminalView.getTopRow()) * terminalView.mRenderer.getFontLineSpacing());
-                int y2 = Math.round((mSelY2 + 1 - terminalView.getTopRow()) * terminalView.mRenderer.getFontLineSpacing());
+                int y1 = Math.round((mSelY1 - 1 - terminalView.getPresentedTopRow()) * terminalView.mRenderer.getFontLineSpacing());
+                int y2 = Math.round((mSelY2 + 1 - terminalView.getPresentedTopRow()) * terminalView.mRenderer.getFontLineSpacing());
 
                 if (x1 > x2) {
                     int tmp = x1;
@@ -228,106 +224,30 @@ public class TextSelectionCursorController implements CursorController {
 
     @Override
     public void updatePosition(TextSelectionHandleView handle, int x, int y) {
-        TerminalBuffer screen = terminalView.mEmulator.getScreen();
-        final int scrollRows = screen.getActiveRows() - terminalView.mEmulator.mRows;
+        TerminalRendererState state = terminalView.mEmulator.getRendererState();
+        TerminalBuffer screen = state.getScreen();
+        int oldest = -screen.getActiveTranscriptRows();
+        int last = state.getColumns() - 1;
+        int column = Math.max(0, Math.min(last, terminalView.getCursorX(x)));
+        int row = Math.max(oldest, Math.min(state.getRows() - 1, terminalView.getCursorY(y)));
         if (handle == mStartHandle) {
-            mSelX1 = terminalView.getCursorX(x);
-            mSelY1 = terminalView.getCursorY(y);
-            if (mSelX1 < 0) {
-                mSelX1 = 0;
-            }
-
-            if (mSelY1 < -scrollRows) {
-                mSelY1 = -scrollRows;
-
-            } else if (mSelY1 > terminalView.mEmulator.mRows - 1) {
-                mSelY1 = terminalView.mEmulator.mRows - 1;
-
-            }
-
-            if (mSelY1 > mSelY2) {
-                mSelY1 = mSelY2;
-            }
-            if (mSelY1 == mSelY2 && mSelX1 > mSelX2) {
-                mSelX1 = mSelX2;
-            }
-
-            if (!terminalView.mEmulator.isAlternateBufferActive()) {
-                int topRow = terminalView.getTopRow();
-
-                if (mSelY1 <= topRow) {
-                    topRow--;
-                    if (topRow < -scrollRows) {
-                        topRow = -scrollRows;
-                    }
-                } else if (mSelY1 >= topRow + terminalView.mEmulator.mRows) {
-                    topRow++;
-                    if (topRow > 0) {
-                        topRow = 0;
-                    }
-                }
-
-                terminalView.setTopRow(topRow);
-            }
-
-            mSelX1 = getValidCurX(screen, mSelY1, mSelX1);
-
+            row = mSelY1 = Math.max(oldest, Math.min(row, mSelY2));
+            // A start drag onto the trailing half of a wide glyph snaps to its right edge.
+            TerminalRow line = screen.getRowIfAllocated(screen.externalToInternalRow(row));
+            if (line != null && column > 0 && column < last &&
+                line.findStartOfColumn(column) == line.findStartOfColumn(column - 1)) column++;
+            mSelX1 = row == mSelY2 ? Math.min(column, mSelX2) : column;
         } else {
-            mSelX2 = terminalView.getCursorX(x);
-            mSelY2 = terminalView.getCursorY(y);
-            if (mSelX2 < 0) {
-                mSelX2 = 0;
-            }
-
-            if (mSelY2 < -scrollRows) {
-                mSelY2 = -scrollRows;
-            } else if (mSelY2 > terminalView.mEmulator.mRows - 1) {
-                mSelY2 = terminalView.mEmulator.mRows - 1;
-            }
-
-            if (mSelY1 > mSelY2) {
-                mSelY2 = mSelY1;
-            }
-            if (mSelY1 == mSelY2 && mSelX1 > mSelX2) {
-                mSelX2 = mSelX1;
-            }
-
-            if (!terminalView.mEmulator.isAlternateBufferActive()) {
-                int topRow = terminalView.getTopRow();
-
-                if (mSelY2 <= topRow) {
-                    topRow--;
-                    if (topRow < -scrollRows) {
-                        topRow = -scrollRows;
-                    }
-                } else if (mSelY2 >= topRow + terminalView.mEmulator.mRows) {
-                    topRow++;
-                    if (topRow > 0) {
-                        topRow = 0;
-                    }
-                }
-
-                terminalView.setTopRow(topRow);
-            }
-
-            mSelX2 = getValidEndX(screen, mSelY2, mSelX2);
+            row = mSelY2 = Math.min(state.getRows() - 1, Math.max(row, mSelY1));
+            // The end column is inclusive, so a wide glyph's trail is already its right edge.
+            mSelX2 = row == mSelY1 ? Math.max(column, mSelX1) : column;
         }
-
+        if (oldest < 0) {
+            int top = terminalView.getPresentedTopRow();
+            if (row <= top) terminalView.setTopRow(Math.max(oldest, top - 1));
+            else if (row >= top + state.getRows()) terminalView.setTopRow(Math.min(0, top + 1));
+        }
         terminalView.invalidate();
-    }
-
-    private int getValidCurX(TerminalBuffer screen, int cy, int cx) {
-        // A start drag into the trailing half of a wide glyph snaps to its right edge.
-        if (cx <= 0 || cx >= terminalView.mEmulator.mColumns) return cx;
-        TerminalRow line = screen.getRowIfAllocated(screen.externalToInternalRow(cy));
-        return line != null && line.findStartOfColumn(cx) == line.findStartOfColumn(cx - 1) ? cx + 1 : cx;
-    }
-
-    private int getValidEndX(TerminalBuffer screen, int cy, int cx) {
-        // mSelX2 is inclusive: the trailing half of a wide glyph is already its right edge,
-        // so never push past it into the following column.
-        if (cx < 0 || cx >= terminalView.mEmulator.mColumns) return cx;
-        return cx;
     }
 
     public void decrementYTextSelectionCursors(int decrement) {
@@ -368,7 +288,7 @@ public class TextSelectionCursorController implements CursorController {
 
     /** Get the currently selected text. */
     public String getSelectedText() {
-        return terminalView.mEmulator.getSelectedText(mSelX1, mSelY1, mSelX2, mSelY2);
+        return terminalView.mEmulator.getRendererState().getScreen().getSelectedText(mSelX1, mSelY1, mSelX2, mSelY2);
     }
 
     /** Get the selected text stored before "MORE" button was pressed on the context menu. */
