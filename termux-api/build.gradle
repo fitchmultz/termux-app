@@ -1,0 +1,88 @@
+plugins {
+    id "com.android.application"
+}
+
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(21)
+    }
+}
+
+android {
+    namespace = "com.termux.api"
+    compileSdk {
+        version = release(providers.gradleProperty("compileSdkVersion").get().toInteger()) {
+            minorApiLevel = providers.gradleProperty("compileSdkMinorVersion").get().toInteger()
+        }
+    }
+    buildToolsVersion = providers.gradleProperty("buildToolsVersion").get()
+    ndkVersion = providers.gradleProperty("ndkVersion").get()
+
+    defaultConfig {
+        applicationId = "com.termux.api"
+        minSdk = providers.gradleProperty("minSdkVersion").get().toInteger()
+        targetSdk = providers.gradleProperty("targetSdkVersion").get().toInteger()
+        // Upstream v0.54.1 is 1004. Keep Fold companion updates monotonic independently of :app.
+        versionCode = 1005
+        versionName = "0.54.1-fold.1"
+        manifestPlaceholders.TERMUX_PACKAGE_NAME = "com.termux"
+        ndk {
+            abiFilters.addAll(rootProject.ext.foldProfile.supportedAbis)
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled = true
+            shrinkResources = true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+    }
+
+    packaging {
+        jniLibs {
+            useLegacyPackaging = false
+            excludes += ["lib/*/libtermux.so", "lib/*/liblocal-socket.so"]
+        }
+    }
+
+    androidResources {
+        localeFilters += ["en"]
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_21
+        targetCompatibility = JavaVersion.VERSION_21
+    }
+
+    lint {
+        disable 'NewApi' // Fold runs API 37 despite the shared target SDK.
+    }
+
+    testOptions {
+        unitTests {
+            includeAndroidResources = true
+            all {
+                jvmArgs("--add-exports=java.base/jdk.internal.access=ALL-UNNAMED")
+            }
+        }
+    }
+}
+
+dependencies {
+    implementation(project(":termux-shared")) {
+        // Only :app runs the AM socket server.
+        exclude group: "com.termux", module: "termux-am-library"
+    }
+    implementation "androidx.annotation:annotation:$annotationVersion"
+    implementation "androidx.appcompat:appcompat:1.8.0"
+    implementation "androidx.biometric:biometric:1.4.0"
+    implementation "androidx.core:core:$coreVersion"
+    implementation "androidx.documentfile:documentfile:1.1.0"
+    implementation "androidx.media:media:1.8.0"
+    implementation "androidx.preference:preference:1.2.1"
+    implementation "com.google.android.material:material:$materialVersion"
+
+    testImplementation "junit:junit:4.13.2"
+    testImplementation "org.robolectric:robolectric:4.18.1"
+}
