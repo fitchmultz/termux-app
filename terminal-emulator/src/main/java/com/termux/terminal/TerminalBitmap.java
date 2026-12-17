@@ -6,7 +6,6 @@ import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Rect;
 import android.graphics.RectF;
-import android.os.Build;
 
 /**
  * A terminal bitmap for images.
@@ -16,19 +15,10 @@ public class TerminalBitmap {
     public static final String LOG_TAG = "TerminalBitmap";
 
     /**
-     * Upstream's default Android draw-byte limit, NOT a heap allowance or RSS guarantee.
-     * Android can permit larger device-specific values; no hidden API/getprop query is needed
-     * to retain these defaults. Ordinary allocations may still fail with OutOfMemoryError.
-     *
-     * 100 MiB: Android 7 DisplayListCanvas.MAX_BITMAP_SIZE and Android 14 RecordingCanvas.
-     * 150 MiB: Android 15 RecordingCanvas.getPanelFrameSize(), retained by Android 16.
-     * - https://android.googlesource.com/platform/frameworks/base/+/android-7.0.0_r1/core/java/android/view/DisplayListCanvas.java#40
-     * - https://android.googlesource.com/platform/frameworks/base/+/android-14.0.0_r1/graphics/java/android/graphics/RecordingCanvas.java#43
-     * - https://android.googlesource.com/platform/frameworks/base/+/android-15.0.0_r1/graphics/java/android/graphics/RecordingCanvas.java#43
-     * - https://github.com/termux/termux-app/blob/3b270134a50ee50804fc722f6e17d3eac7e12407/terminal-emulator/src/main/java/com/termux/terminal/TerminalBitmap.java#L102-L112
+     * Android's default draw-byte limit. Allocations may still fail below this size.
+     * https://android.googlesource.com/platform/frameworks/base/+/android-15.0.0_r1/graphics/java/android/graphics/RecordingCanvas.java#43
      */
-    public static final int MAX_BITMAP_SIZE = Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM ?
-        150 * 1024 * 1024 : 100 * 1024 * 1024;
+    public static final int MAX_BITMAP_SIZE = 150 * 1024 * 1024;
 
     /**
      * Skia/Canvas's maximum software bitmap axis, independent of the draw-byte limit.

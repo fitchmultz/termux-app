@@ -1,14 +1,12 @@
 package com.termux.view;
 
 import android.annotation.SuppressLint;
-import android.annotation.TargetApi;
 import android.app.Activity;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Typeface;
-import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
@@ -45,7 +43,6 @@ import java.util.Iterator;
 import java.nio.charset.StandardCharsets;
 
 import androidx.annotation.Nullable;
-import androidx.annotation.RequiresApi;
 
 import com.termux.terminal.KeyHandler;
 import com.termux.terminal.TerminalEmulator;
@@ -400,14 +397,12 @@ public final class TerminalView extends View {
      * does not appear on its own. A request makes the view eligible only until the framework uses
      * it; every path ends in {@link #resetAutoFill()}.
      */
-    @RequiresApi(api = Build.VERSION_CODES.O)
     private static final class AutoFillRequest {
         private int type = AUTOFILL_TYPE_NONE;
         private int importance = IMPORTANT_FOR_AUTOFILL_NO;
         private String[] hints = new String[0];
     }
 
-    @RequiresApi(api = Build.VERSION_CODES.O)
     private final AutoFillRequest mAutoFill = new AutoFillRequest();
 
     private final boolean mAccessibilityEnabled;
@@ -649,7 +644,7 @@ public final class TerminalView extends View {
                 outAttrs.inputType = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_NORMAL |
                     InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS;
                 outAttrs.initialSelStart = outAttrs.initialSelEnd = 0;
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) outAttrs.setInitialSurroundingText("");
+                outAttrs.setInitialSurroundingText("");
             } else if (mClient.shouldEnforceCharBasedInput()) {
                 // Some keyboards seems do not reset the internal state on TYPE_NULL.
                 // Affects mostly Samsung stock keyboards.
@@ -684,7 +679,7 @@ public final class TerminalView extends View {
         final boolean honeyboard = !composing && mClient.isTerminalViewSelected() && hasFocus() && isSamsungHoneyboardInputMethod();
         if (honeyboard) {
             outAttrs.initialSelStart = outAttrs.initialSelEnd = 1;
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) outAttrs.setInitialSurroundingText("xx");
+            outAttrs.setInitialSurroundingText("xx");
         }
         final long generation = ++mIme.generation;
         final TerminalSession boundSession = mTermSession;
@@ -1165,7 +1160,6 @@ public final class TerminalView extends View {
 
     @SuppressLint("ClickableViewAccessibility")
     @Override
-    @TargetApi(23)
     public boolean onTouchEvent(MotionEvent event) {
         if (mEmulator == null) return true;
         final int action = event.getAction();
@@ -1754,7 +1748,6 @@ public final class TerminalView extends View {
     /**
      * Define functions required for AutoFill API
      */
-    @RequiresApi(api = Build.VERSION_CODES.O)
     @Override
     public void autofill(AutofillValue value) {
         if (value.isText()) {
@@ -1764,31 +1757,26 @@ public final class TerminalView extends View {
         resetAutoFill();
     }
 
-    @RequiresApi(api = Build.VERSION_CODES.O)
     @Override
     public int getAutofillType() {
         return mAutoFill.type;
     }
 
-    @RequiresApi(api = Build.VERSION_CODES.O)
     @Override
     public String[] getAutofillHints() {
         return mAutoFill.hints;
     }
 
-    @RequiresApi(api = Build.VERSION_CODES.O)
     @Override
     public AutofillValue getAutofillValue() {
         return AutofillValue.forText("");
     }
 
-    @RequiresApi(api = Build.VERSION_CODES.O)
     @Override
     public int getImportantForAutofill() {
         return mAutoFill.importance;
     }
 
-    @RequiresApi(api = Build.VERSION_CODES.O)
     private synchronized void resetAutoFill() {
         // Restore none type so that AutoFill UI isn't shown anymore.
         mAutoFill.type = AUTOFILL_TYPE_NONE;
@@ -1797,8 +1785,6 @@ public final class TerminalView extends View {
     }
 
     public AutofillManager getAutoFillManagerService() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return null;
-
         try {
             Context context = getContext();
             if (context == null) return null;
@@ -1810,8 +1796,6 @@ public final class TerminalView extends View {
     }
 
     public boolean isAutoFillEnabled() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false;
-
         try {
             AutofillManager autofillManager = getAutoFillManagerService();
             return autofillManager != null && autofillManager.isEnabled();
@@ -1822,19 +1806,14 @@ public final class TerminalView extends View {
     }
 
     public synchronized void requestAutoFillUsername() {
-        requestAutoFill(
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.O ? new String[]{View.AUTOFILL_HINT_USERNAME} :
-                null);
+        requestAutoFill(new String[]{View.AUTOFILL_HINT_USERNAME});
     }
 
     public synchronized void requestAutoFillPassword() {
-        requestAutoFill(
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.O ? new String[]{View.AUTOFILL_HINT_PASSWORD} :
-            null);
+        requestAutoFill(new String[]{View.AUTOFILL_HINT_PASSWORD});
     }
 
     public synchronized void requestAutoFill(String[] autoFillHints) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
         if (autoFillHints == null || autoFillHints.length < 1) return;
 
         try {
@@ -1855,7 +1834,6 @@ public final class TerminalView extends View {
     }
 
     public synchronized void cancelRequestAutoFill() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
         if (mAutoFill.type == AUTOFILL_TYPE_NONE) return;
 
         try {
@@ -2156,7 +2134,6 @@ public final class TerminalView extends View {
      * Define functions required for long hold toolbar.
      */
     private final Runnable mShowFloatingToolbar = new Runnable() {
-        @RequiresApi(api = Build.VERSION_CODES.M)
         @Override
         public void run() {
             if (getTextSelectionActionMode() != null) {
@@ -2165,7 +2142,6 @@ public final class TerminalView extends View {
         }
     };
 
-    @RequiresApi(api = Build.VERSION_CODES.M)
     private void showFloatingToolbar() {
         if (getTextSelectionActionMode() != null) {
             int delay = ViewConfiguration.getDoubleTapTimeout();
@@ -2173,7 +2149,6 @@ public final class TerminalView extends View {
         }
     }
 
-    @RequiresApi(api = Build.VERSION_CODES.M)
     void hideFloatingToolbar() {
         if (getTextSelectionActionMode() != null) {
             removeCallbacks(mShowFloatingToolbar);
@@ -2182,7 +2157,7 @@ public final class TerminalView extends View {
     }
 
     public void updateFloatingToolbarVisibility(MotionEvent event) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && getTextSelectionActionMode() != null) {
+        if (getTextSelectionActionMode() != null) {
             switch (event.getActionMasked()) {
                 case MotionEvent.ACTION_MOVE:
                     hideFloatingToolbar();

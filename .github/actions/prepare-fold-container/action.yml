@@ -1,0 +1,33 @@
+name: Prepare Fold CI container
+description: Install apt packages inside the digest-pinned Ubuntu 24.04 build/test container and initialize FOLD_CI_WORK
+inputs:
+  packages:
+    description: Space-separated list of apt packages to install
+    required: true
+outputs:
+  work_dir:
+    description: Temporary working directory path exported to FOLD_CI_WORK
+    value: ${{ steps.prepare.outputs.work_dir }}
+  git_present_before:
+    description: Whether git was already installed before this action ran ('true' or 'false')
+    value: ${{ steps.prepare.outputs.git_present_before }}
+runs:
+  using: composite
+  steps:
+    - id: prepare
+      shell: bash
+      env:
+        APT_PACKAGES: ${{ inputs.packages }}
+      run: |
+        set -euo pipefail
+        if command -v git >/dev/null 2>&1; then
+          printf 'git_present_before=true\n' >> "$GITHUB_OUTPUT"
+        else
+          printf 'git_present_before=false\n' >> "$GITHUB_OUTPUT"
+        fi
+        work="$(mktemp -d "$RUNNER_TEMP/fold-ci.XXXXXXXX")"
+        printf 'FOLD_CI_WORK=%s\n' "$work" >> "$GITHUB_ENV"
+        printf 'work_dir=%s\n' "$work" >> "$GITHUB_OUTPUT"
+        apt-get update
+        # shellcheck disable=SC2086
+        DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends $APT_PACKAGES

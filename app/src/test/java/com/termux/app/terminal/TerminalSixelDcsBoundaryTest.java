@@ -24,7 +24,7 @@ import static org.junit.Assert.*;
 /** Real DCS parser, placement and native Bitmap coverage; no parser or graphics test seam. */
 @RunWith(RobolectricTestRunner.class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
-@Config(sdk = {28, 37}, application = Application.class)
+@Config(application = Application.class)
 public class TerminalSixelDcsBoundaryTest {
     private static final String ESC = "\033";
     private static final String ST = ESC + "\\";

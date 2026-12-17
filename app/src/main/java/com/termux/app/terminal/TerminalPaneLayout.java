@@ -408,7 +408,6 @@ public final class TerminalPaneLayout extends LinearLayout {
             TerminalSession session = terminals[i].getCurrentSession();
             if (session != null) state.putString("session" + i, session.mHandle);
             state.putFloat("fontSp" + i, fontSizesSp[i]);
-            state.putInt("font" + i, getFontSize(terminals[i]));
         }
         state.putInt("active", active);
         state.putBoolean("paired", isPaired());

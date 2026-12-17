@@ -7,6 +7,7 @@ import android.widget.EditText;
 
 import com.termux.R;
 import com.termux.app.TermuxActivity;
+import com.termux.app.TestApplication;
 import com.termux.app.TermuxApplication;
 import com.termux.app.TermuxService;
 import com.termux.shared.shell.command.ExecutionCommand;
@@ -14,12 +15,11 @@ import com.termux.shared.termux.TermuxConstants;
 import com.termux.shared.termux.shell.TermuxShellManager;
 import com.termux.shared.termux.shell.command.runner.terminal.TermuxSession;
 import com.termux.shared.termux.settings.preferences.TermuxPreferenceConstants;
-import com.termux.shared.termux.terminal.TermuxTerminalSessionClientBase;
 import com.termux.shared.termux.terminal.TermuxTerminalViewClientBase;
-import com.termux.terminal.TerminalEmulator;
 import com.termux.terminal.TerminalSession;
 import com.termux.view.TerminalView;
 
+import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.Robolectric;
@@ -36,32 +36,16 @@ import static org.junit.Assert.*;
 
 @RunWith(RobolectricTestRunner.class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
-@Config(sdk = 28, application = EvidenceDockTest.TestApplication.class, shadows = TerminalPaneLayoutTest.NoPty.class)
+@Config(application = TestApplication.class, shadows = TestSessions.NoPty.class)
 public class EvidenceDockTest {
-    public static class TestApplication extends TermuxApplication {
-        @Override public void onCreate() { }
-    }
+    @Rule public final TestActivities activities = new TestActivities();
 
-    private TerminalSession session(String name) {
-        TermuxTerminalSessionClientBase client = new TermuxTerminalSessionClientBase();
-        TerminalSession session = new TerminalSession("/unused", "/", new String[0], new String[0], 100, client);
-        ReflectionHelpers.setField(session, "mEmulator", new TerminalEmulator(session, 80, 24, 8, 16, 100, client));
-        TestSessions.markShell(session, 1234);
-        session.mSessionName = name;
-        return session;
-    }
-
-    private String input(TerminalSession session) {
-        Object queue = ReflectionHelpers.getField(session, "mTerminalToProcessIOQueue");
-        byte[] bytes = new byte[4096];
-        int count = ReflectionHelpers.callInstanceMethod(queue, "read", ClassParameter.from(byte[].class, bytes), ClassParameter.from(boolean.class, false));
-        return new String(bytes, 0, count, StandardCharsets.UTF_8);
-    }
+    @Rule public final TestArtifacts artifacts = new TestArtifacts();
 
     @Test
     public void draftsRoutePerSessionAndOnlyExplicitControlsWriteBracketedInput() throws Exception {
         // Attach real app views without starting Termux's process/service lifecycle.
-        TermuxActivity activity = Robolectric.buildActivity(TermuxActivity.class).get();
+        TermuxActivity activity = activities.build(TermuxActivity.class).get();
         activity.setTheme(R.style.Theme_TermuxActivity_DayNight_NoActionBar);
         activity.setContentView(R.layout.activity_termux);
         TerminalPaneLayout panes = activity.findViewById(R.id.terminal_panes);
@@ -73,18 +57,18 @@ public class EvidenceDockTest {
         EvidenceDock dock = new EvidenceDock(activity);
         ReflectionHelpers.setField(activity, "mEvidenceDock", dock);
         panes.setOnActiveChanged(view -> ReflectionHelpers.callInstanceMethod(activity, "onTerminalPaneChanged", ClassParameter.from(TerminalView.class, view)));
-        TerminalSession a = session("Agent"), b = session("Tests");
+        TerminalSession a = TestSessions.create("Agent"), b = TestSessions.create("Tests");
         panes.showSession(a);
         EditText editor = activity.findViewById(R.id.terminal_toolbar_stacked_text_input);
         editor.setText("line one\nline two");
-        assertEquals("", input(a));
+        assertEquals("", TestSessions.input(a));
         activity.findViewById(R.id.evidence_insert).performClick();
-        assertEquals("", input(a));
+        assertEquals("", TestSessions.input(a));
         assertEquals("line one\nline two", editor.getText().toString());
         byte[] enable = "\033[?2004h".getBytes(StandardCharsets.UTF_8);
         a.getEmulator().append(enable, enable.length);
         activity.findViewById(R.id.evidence_insert).performClick();
-        assertEquals("\033[200~line one\rline two\033[201~", input(a));
+        assertEquals("\033[200~line one\rline two\033[201~", TestSessions.input(a));
         assertEquals("", editor.getText().toString());
         editor.setText("draft A");
         panes.openBeside(b);
@@ -93,34 +77,34 @@ public class EvidenceDockTest {
         panes.showSession(a);
         assertEquals("draft A", editor.getText().toString());
         activity.findViewById(R.id.evidence_send).performClick();
-        assertEquals("", input(a));
+        assertEquals("", TestSessions.input(a));
         android.app.AlertDialog staleConfirmation = ShadowAlertDialog.getLatestAlertDialog();
         panes.showSession(b);
         staleConfirmation.getButton(DialogInterface.BUTTON_POSITIVE).performClick();
         org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
-        assertEquals("", input(a));
-        assertEquals("", input(b));
+        assertEquals("", TestSessions.input(a));
+        assertEquals("", TestSessions.input(b));
         panes.showSession(a);
         activity.findViewById(R.id.evidence_send).performClick();
         ShadowAlertDialog.getLatestAlertDialog().getButton(DialogInterface.BUTTON_POSITIVE).performClick();
         org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
-        assertEquals("\033[200~draft A\033[201~\r", input(a));
-        assertEquals("", input(b));
+        assertEquals("\033[200~draft A\033[201~\r", TestSessions.input(a));
+        assertEquals("", TestSessions.input(b));
         panes.showSession(b);
         assertEquals("draft B", editor.getText().toString());
         activity.showEvidenceDock();
         panes.setSplitOrientation(android.widget.LinearLayout.HORIZONTAL);
         android.view.View root = activity.findViewById(R.id.activity_termux_root_view);
-        TerminalPaneLayoutTest.size(root, 900, 1000);
-        TerminalPaneLayoutTest.capture(root, "evidence-wide");
-        TerminalPaneLayoutTest.size(root, 400, 900);
-        TerminalPaneLayoutTest.capture(root, "evidence-cover");
+        TestActivities.size(root, 900, 1000);
+        artifacts.capture(root, "evidence-wide");
+        TestActivities.size(root, 400, 900);
+        artifacts.capture(root, "evidence-cover");
         dock.dispose();
     }
 
     @Test
     public void rejectedAtomicAdmissionPreservesDraftAndWritesNothing() {
-        TermuxActivity activity = Robolectric.buildActivity(TermuxActivity.class).get();
+        TermuxActivity activity = activities.build(TermuxActivity.class).get();
         activity.setTheme(R.style.Theme_TermuxActivity_DayNight_NoActionBar);
         activity.setContentView(R.layout.activity_termux);
         TerminalPaneLayout panes = activity.findViewById(R.id.terminal_panes);
@@ -132,7 +116,7 @@ public class EvidenceDockTest {
         EvidenceDock dock = new EvidenceDock(activity);
         ReflectionHelpers.setField(activity, "mEvidenceDock", dock);
         panes.setOnActiveChanged(view -> ReflectionHelpers.callInstanceMethod(activity, "onTerminalPaneChanged", ClassParameter.from(TerminalView.class, view)));
-        TerminalSession a = session("Agent");
+        TerminalSession a = TestSessions.create("Agent");
         panes.showSession(a);
         byte[] enable = "\033[?2004h".getBytes(StandardCharsets.UTF_8);
         a.getEmulator().append(enable, enable.length);
@@ -168,7 +152,7 @@ public class EvidenceDockTest {
 
     @Test
     public void pendingSharesSurviveRecreationButConsumedSharesAreNotReplayed() {
-        TermuxActivity activity = Robolectric.buildActivity(TermuxActivity.class).get();
+        TermuxActivity activity = activities.build(TermuxActivity.class).get();
         activity.setTheme(R.style.Theme_TermuxActivity_DayNight_NoActionBar);
         activity.setContentView(R.layout.activity_termux);
         EvidenceDock dock = new EvidenceDock(activity);
@@ -200,7 +184,7 @@ public class EvidenceDockTest {
         ReflectionHelpers.setField(service, "mShellManager", manager);
         ReflectionHelpers.setField(activity, "mTermuxService", service);
         for (String name : new String[]{"Short-lived", "Still running"}) {
-            TerminalSession terminal = session(name);
+            TerminalSession terminal = TestSessions.create(name);
             ExecutionCommand command = new ExecutionCommand();
             TermuxSession wrapper =
                 ReflectionHelpers.callConstructor(TermuxSession.class,
@@ -241,7 +225,7 @@ public class EvidenceDockTest {
 
     @Test
     public void screenAwakeToggleAppliesToBothViews() {
-        TermuxActivity activity = Robolectric.buildActivity(TermuxActivity.class).get();
+        TermuxActivity activity = activities.build(TermuxActivity.class).get();
         assertTrue(activity.getSharedPreferences(
             TermuxConstants.TERMUX_DEFAULT_PREFERENCES_FILE_BASENAME_WITHOUT_EXTENSION,
             Context.MODE_PRIVATE).edit().putBoolean(
@@ -264,7 +248,7 @@ public class EvidenceDockTest {
 
     @Test
     public void otherPaneColorUpdatesCannotExposeAnUnfinishedSynchronizedFrame() {
-        TermuxActivity activity = Robolectric.buildActivity(TermuxActivity.class).get();
+        TermuxActivity activity = activities.build(TermuxActivity.class).get();
         activity.setTheme(R.style.Theme_TermuxActivity_DayNight_NoActionBar);
         activity.setContentView(R.layout.activity_termux);
         TerminalPaneLayout panes = activity.findViewById(R.id.terminal_panes);
@@ -274,7 +258,7 @@ public class EvidenceDockTest {
             terminal.setTerminalViewClient(new TermuxTerminalViewClientBase());
             panes.setFontSize(terminal, 16);
         }
-        TerminalSession a = session("Agent"), b = session("Tests");
+        TerminalSession a = TestSessions.create("Agent"), b = TestSessions.create("Tests");
         panes.showSession(a);
         panes.openBeside(b);
         int background = com.termux.terminal.TextStyle.COLOR_INDEX_BACKGROUND;
@@ -294,14 +278,14 @@ public class EvidenceDockTest {
 
     @Test
     public void staleActivitySaveCannotOverwriteAnImportResult() {
-        TermuxActivity activity = Robolectric.buildActivity(TermuxActivity.class).get();
+        TermuxActivity activity = activities.build(TermuxActivity.class).get();
         activity.setTheme(R.style.Theme_TermuxActivity_DayNight_NoActionBar);
         activity.setContentView(R.layout.activity_termux);
         TerminalPaneLayout panes = activity.findViewById(R.id.terminal_panes);
         ReflectionHelpers.setField(activity, "mTerminalPanes", panes);
         for (TerminalView terminal : panes.getTerminals()) terminal.setTerminalViewClient(new TermuxTerminalViewClientBase());
         EvidenceDock dock = new EvidenceDock(activity);
-        TerminalSession target = session("Agent");
+        TerminalSession target = TestSessions.create("Agent");
         dock.setSession(target);
         EditText editor = activity.findViewById(R.id.terminal_toolbar_stacked_text_input);
         editor.setText("original");

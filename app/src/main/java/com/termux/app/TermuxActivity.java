@@ -9,8 +9,6 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.ServiceConnection;
 import android.content.res.Configuration;
-import android.net.Uri;
-import android.os.Build;
 import android.os.Bundle;
 import android.os.IBinder;
 import android.util.TypedValue;
@@ -48,7 +46,6 @@ import com.termux.app.activities.SettingsActivity;
 import com.termux.shared.termux.crash.TermuxCrashUtils;
 import com.termux.shared.termux.settings.preferences.TermuxAppSharedPreferences;
 import com.termux.app.terminal.TermuxSessionsListViewController;
-import com.termux.app.terminal.io.FullScreenWorkAround;
 import com.termux.app.terminal.io.TerminalToolbarViewPager;
 import com.termux.app.terminal.TermuxTerminalViewClient;
 import com.termux.shared.termux.extrakeys.ExtraKeysView;
@@ -73,7 +70,6 @@ import androidx.core.view.ViewCompat;
 import androidx.drawerlayout.widget.DrawerLayout;
 import androidx.viewpager.widget.ViewPager;
 
-import java.util.Arrays;
 
 /**
  * A terminal emulator activity.
@@ -125,16 +121,6 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
     private TermuxAppSharedProperties mProperties;
 
     /**
-     * The root view of the {@link TermuxActivity}.
-     */
-    TermuxActivityRootView mTermuxActivityRootView;
-
-    /**
-     * The space at the bottom of {@link @mTermuxActivityRootView} of the {@link TermuxActivity}.
-     */
-    View mTermuxActivityBottomSpaceView;
-
-    /**
      * The terminal extra keys view.
      */
     ExtraKeysView mExtraKeysView;
@@ -143,11 +129,6 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
      * The client for the {@link #mExtraKeysView}.
      */
     TermuxTerminalExtraKeys mTermuxTerminalExtraKeys;
-
-    /**
-     * Per-activity fullscreen keyboard-inset listener, owned and removed by this activity.
-     */
-    private FullScreenWorkAround mFullScreenWorkAround;
 
     /**
      * The termux sessions list controller.
@@ -248,11 +229,10 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
 
         setMargins();
 
-        mTermuxActivityRootView = findViewById(R.id.activity_termux_root_view);
-        mTermuxActivityRootView.setActivity(this);
-        mTermuxActivityBottomSpaceView = findViewById(R.id.activity_termux_bottom_space_view);
-        ViewCompat.setOnApplyWindowInsetsListener(mTermuxActivityRootView, new TermuxActivityRootView.WindowInsetsListener());
-        ViewCompat.requestApplyInsets(mTermuxActivityRootView);
+        TermuxActivityRootView root = findViewById(R.id.activity_termux_root_view);
+        root.setActivity(this);
+        ViewCompat.setOnApplyWindowInsetsListener(root, new TermuxActivityRootView.WindowInsetsListener());
+        ViewCompat.requestApplyInsets(root);
 
         if (mProperties.isUsingFullScreen()) {
             getWindow().addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
@@ -331,9 +311,6 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         if (mTermuxTerminalViewClient != null)
             mTermuxTerminalViewClient.onStart();
 
-        if (mPreferences.isTerminalMarginAdjustmentEnabled())
-            addTermuxActivityRootViewGlobalLayoutListener();
-
         registerTermuxActivityBroadcastReceiver();
     }
 
@@ -393,8 +370,6 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         if (mTermuxTerminalViewClient != null)
             mTermuxTerminalViewClient.onStop();
 
-        removeTermuxActivityRootViewGlobalLayoutListener();
-
         unregisterTermuxActivityBroadcastReceiver();
         getDrawer().closeDrawers();
     }
@@ -404,11 +379,6 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         super.onDestroy();
 
         Logger.logDebug(LOG_TAG, "onDestroy");
-
-        if (mFullScreenWorkAround != null) {
-            mFullScreenWorkAround.remove();
-            mFullScreenWorkAround = null;
-        }
 
         if (isInvalid()) return;
         TermuxInstaller.detachBootstrapObserver(this);
@@ -547,18 +517,6 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
 
 
 
-    public void addTermuxActivityRootViewGlobalLayoutListener() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) return;
-        getTermuxActivityRootView().getViewTreeObserver().addOnGlobalLayoutListener(getTermuxActivityRootView());
-    }
-
-    public void removeTermuxActivityRootViewGlobalLayoutListener() {
-        if (getTermuxActivityRootView() != null)
-            getTermuxActivityRootView().getViewTreeObserver().removeOnGlobalLayoutListener(getTermuxActivityRootView());
-    }
-
-
-
     private void setTermuxTerminalViewAndClients() {
         // Set termux terminal view and session clients
         mTermuxTerminalSessionActivityClient = new TermuxTerminalSessionActivityClient(this);
@@ -647,7 +605,7 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
             mExtraKeysView.setExtraKeysViewClient(mTermuxTerminalExtraKeys);
             mExtraKeysView.setAdaptiveRows(mTermuxTerminalExtraKeys.isAdaptiveLayout());
             mExtraKeysView.setButtonTextAllCaps(mProperties.shouldExtraKeysTextBeAllCaps());
-            mExtraKeysView.reload(mTermuxTerminalExtraKeys.getExtraKeysInfo(), getTerminalToolbarDefaultHeight());
+            mExtraKeysView.reload(mTermuxTerminalExtraKeys.getExtraKeysInfo());
         }
         setTerminalToolbarHeight();
     }
@@ -876,10 +834,8 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         } catch (ActivityNotFoundException | IllegalArgumentException e) {
             // The startActivity() call is not documented to throw IllegalArgumentException.
             // However, crash reporting shows that it sometimes does, so catch it here.
-            new AlertDialog.Builder(this).setMessage(getString(R.string.error_styling_not_installed))
-                .setPositiveButton(R.string.action_styling_install,
-                    (dialog, which) -> ActivityUtils.startActivity(this, new Intent(Intent.ACTION_VIEW, Uri.parse(TermuxConstants.TERMUX_STYLING_FDROID_PACKAGE_URL))))
-                .setNegativeButton(android.R.string.cancel, null).show();
+            new AlertDialog.Builder(this).setMessage(R.string.error_styling_not_installed)
+                .setPositiveButton(android.R.string.ok, null).show();
         }
     }
     private void toggleKeepScreenOn() {
@@ -890,11 +846,7 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
 
 
 
-    /**
-     * For processes to access primary external storage (/sdcard, /storage/emulated/0, ~/storage/shared),
-     * termux needs to be granted legacy WRITE_EXTERNAL_STORAGE or MANAGE_EXTERNAL_STORAGE permissions
-     * if targeting targetSdkVersion 30 (android 11) and running on sdk 30 (android 11) and higher.
-     */
+    /** Set up shared storage once the user grants all-files access. */
     public void requestStoragePermission(boolean isPermissionCallback) {
         new Thread() {
             @Override
@@ -903,8 +855,8 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
                 int requestCode = isPermissionCallback ? -1 : PermissionUtils.REQUEST_GRANT_STORAGE_PERMISSION;
 
                 // If permission is granted, then also setup storage symlinks.
-                if(PermissionUtils.checkAndRequestLegacyOrManageExternalStoragePermission(
-                    TermuxActivity.this, requestCode, true, !isPermissionCallback)) {
+                if (PermissionUtils.checkAndRequestStoragePermission(
+                    TermuxActivity.this, requestCode, !isPermissionCallback)) {
                     if (isPermissionCallback)
                         Logger.logInfoAndShowToast(TermuxActivity.this, LOG_TAG,
                             getString(com.termux.shared.R.string.msg_storage_permission_granted_on_request));
@@ -929,16 +881,6 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         }
     }
 
-    @Override
-    public void onRequestPermissionsResult(int requestCode, @NonNull String[] permissions, @NonNull int[] grantResults) {
-        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
-        Logger.logVerbose(LOG_TAG, "onRequestPermissionsResult: requestCode: " + requestCode + ", permissions: "  + Arrays.toString(permissions) + ", grantResults: "  + Arrays.toString(grantResults));
-        if (requestCode == PermissionUtils.REQUEST_GRANT_STORAGE_PERMISSION) {
-            requestStoragePermission(true);
-        }
-    }
-
-
 
     @Override
     public void onConfigurationChanged(@NonNull Configuration newConfig) {
@@ -962,23 +904,8 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         mNavBarHeight = navBarHeight;
     }
 
-    public TermuxActivityRootView getTermuxActivityRootView() {
-        return mTermuxActivityRootView;
-    }
-
-    public View getTermuxActivityBottomSpaceView() {
-        return mTermuxActivityBottomSpaceView;
-    }
-
     public ExtraKeysView getExtraKeysView() {
         return mExtraKeysView;
-    }
-
-    public void setFullScreenWorkAround(FullScreenWorkAround fullScreenWorkAround) {
-        if (mFullScreenWorkAround != null) {
-            mFullScreenWorkAround.remove();
-        }
-        mFullScreenWorkAround = fullScreenWorkAround;
     }
 
     public TermuxTerminalExtraKeys getTermuxTerminalExtraKeys() {

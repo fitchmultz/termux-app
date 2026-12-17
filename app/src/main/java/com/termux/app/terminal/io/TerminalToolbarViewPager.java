@@ -1,7 +1,6 @@
 package com.termux.app.terminal.io;
 
 import android.content.Context;
-import android.os.Build;
 import android.util.AttributeSet;
 import android.view.LayoutInflater;
 import android.view.View;
@@ -84,16 +83,7 @@ public class TerminalToolbarViewPager extends ViewPager {
                 extraKeysView.setAdaptiveRows(mActivity.getTermuxTerminalExtraKeys().isAdaptiveLayout());
                 extraKeysView.setButtonTextAllCaps(mActivity.getProperties().shouldExtraKeysTextBeAllCaps());
                 mActivity.setExtraKeysView(extraKeysView);
-                extraKeysView.reload(mActivity.getTermuxTerminalExtraKeys().getExtraKeysInfo(),
-                    mActivity.getTerminalToolbarDefaultHeight());
-
-                // On API 30+, WindowInsetsCompat.Type.ime() handles fullscreen IME resizing natively.
-                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R
-                    && mActivity.getProperties().isUsingFullScreen()
-                    && mActivity.getProperties().isUsingFullScreenWorkAround()) {
-                    FullScreenWorkAround.apply(mActivity);
-                }
-
+                extraKeysView.reload(mActivity.getTermuxTerminalExtraKeys().getExtraKeysInfo());
             } else {
                 layout = inflater.inflate(R.layout.view_terminal_toolbar_text_input, collection, false);
                 final EditText editText = layout.findViewById(R.id.terminal_toolbar_text_input);

@@ -20,6 +20,7 @@ import androidx.core.view.accessibility.AccessibilityNodeInfoCompat;
 import com.google.android.material.button.MaterialButton;
 import com.termux.R;
 import com.termux.app.TermuxActivity;
+import com.termux.app.TestApplication;
 import com.termux.shared.termux.extrakeys.ExtraKeysView;
 import com.termux.shared.termux.extrakeys.ExtraKeyButton;
 import com.termux.shared.termux.extrakeys.ExtraKeysInfo;
@@ -27,13 +28,11 @@ import com.termux.shared.termux.extrakeys.ExtraKeysConstants;
 import com.termux.shared.termux.extrakeys.SpecialButton;
 import com.termux.shared.termux.settings.preferences.TermuxAppSharedPreferences;
 import com.termux.shared.termux.settings.properties.TermuxAppSharedProperties;
-import com.termux.shared.termux.terminal.TermuxTerminalSessionClientBase;
-import com.termux.terminal.TerminalEmulator;
 import com.termux.terminal.TerminalSession;
 
+import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
-import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
@@ -50,11 +49,15 @@ import static org.junit.Assert.*;
 
 @RunWith(RobolectricTestRunner.class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
-@Config(sdk = 28, application = EvidenceDockTest.TestApplication.class,
-    qualifiers = "w900dp-h1000dp-mdpi", shadows = TerminalPaneLayoutTest.NoPty.class)
+@Config(application = TestApplication.class,
+    qualifiers = "w900dp-h1000dp-mdpi", shadows = TestSessions.NoPty.class)
 public class FoldControlsTest {
+    @Rule public final TestArtifacts artifacts = new TestArtifacts();
+
+    @Rule public final TestActivities activities = new TestActivities();
+
     private TermuxActivity activity() {
-        org.robolectric.android.controller.ActivityController<TermuxActivity> controller = Robolectric.buildActivity(TermuxActivity.class);
+        org.robolectric.android.controller.ActivityController<TermuxActivity> controller = activities.build(TermuxActivity.class);
         TermuxActivity activity = controller.get();
         activity.setTheme(R.style.Theme_TermuxActivity_DayNight_NoActionBar);
         activity.setContentView(R.layout.activity_termux);
@@ -69,34 +72,81 @@ public class FoldControlsTest {
         return activity;
     }
 
-    private TerminalSession session(String name) {
-        TermuxTerminalSessionClientBase client = new TermuxTerminalSessionClientBase();
-        TerminalSession session = new TerminalSession("/unused", "/", new String[0], new String[0], 100, client);
-        ReflectionHelpers.setField(session, "mEmulator", new TerminalEmulator(session, 80, 24, 8, 16, 100, client));
-        TestSessions.markShell(session, 1234);
-        session.mSessionName = name;
-        return session;
-    }
-
-    private void checkControls() throws Exception {
+    private void checkTheme(String theme) throws Exception {
         TermuxActivity activity = activity();
         View root = activity.findViewById(R.id.activity_termux_root_view);
         TerminalPaneLayout panes = activity.getTerminalPanes();
         // Session routing is covered separately; this test does not start Android services.
         panes.setOnActiveChanged(null);
-        TerminalSession first = session("Agent"), second = session("Tests");
+        TerminalSession first = TestSessions.create("Agent"), second = TestSessions.create("Tests");
         panes.showSession(first);
-        TerminalPaneLayoutTest.size(root, 900, 650);
+        TestActivities.size(root, 900, 650);
         TextView dock = activity.findViewById(R.id.evidence_dock_toggle);
         TextView options = activity.findViewById(R.id.terminal_pane_options);
-        assertEquals("Compose", dock.getText().toString());
-        assertEquals("Split", options.getText().toString());
         int expectedChromeText = ContextCompat.getColor(activity, R.color.fold_chrome_on_surface);
         int expectedChromeSurface = ContextCompat.getColor(activity, R.color.fold_chrome_surface_elevated);
         assertEquals(expectedChromeText, dock.getCurrentTextColor());
         assertEquals(expectedChromeText, options.getCurrentTextColor());
         assertTrue("Drawer action bar meets WCAG AA contrast",
             ColorUtils.calculateContrast(expectedChromeText, expectedChromeSurface) >= 4.5);
+
+        artifacts.capture(root, "controls-wide-" + theme);
+        TestActivities.size(root, 400, 450);
+        artifacts.capture(root, "controls-narrow-" + theme);
+        TestActivities.size(root, 900, 650);
+        int gravity = activity.getTerminalSessionDrawerGravity();
+        activity.getDrawer().openDrawer(gravity, false);
+        artifacts.capture(root, "controls-sessions-" + theme);
+        activity.getDrawer().closeDrawer(gravity, false);
+
+        panes.openBeside(second);
+        panes.setSplitOrientation(LinearLayout.HORIZONTAL);
+        TestActivities.size(root, 900, 650);
+        View[] paneHeaders = ReflectionHelpers.getField(panes, "headers");
+        TextView[] paneTitles = ReflectionHelpers.getField(panes, "titles");
+        for (int i = 0; i < 2; i++) {
+            int bg = ((ColorDrawable) paneHeaders[i].getBackground()).getColor();
+            int fg = paneTitles[i].getCurrentTextColor();
+            assertTrue("Pane " + i + " header has opaque background", android.graphics.Color.alpha(bg) == 255);
+            assertTrue("Pane " + i + " header meets WCAG AA contrast", ColorUtils.calculateContrast(fg, bg) >= 4.5);
+        }
+        int surfaceBg = ContextCompat.getColor(activity, R.color.fold_chrome_surface);
+        int accentText = ContextCompat.getColor(activity, R.color.fold_chrome_accent_text);
+        assertTrue("Accent text on chrome surface meets WCAG AA contrast", ColorUtils.calculateContrast(accentText, surfaceBg) >= 4.5);
+        android.util.TypedValue activeTextTv = new android.util.TypedValue();
+        android.util.TypedValue activeBgTv = new android.util.TypedValue();
+        activity.getTheme().resolveAttribute(com.termux.shared.R.attr.extraKeysButtonActiveTextColor, activeTextTv, true);
+        activity.getTheme().resolveAttribute(com.termux.shared.R.attr.extraKeysButtonActiveBackgroundColor, activeBgTv, true);
+        int activeKeyText = activeTextTv.resourceId != 0 ? ContextCompat.getColor(activity, activeTextTv.resourceId) : activeTextTv.data;
+        int activeKeyBg = activeBgTv.resourceId != 0 ? ContextCompat.getColor(activity, activeBgTv.resourceId) : activeBgTv.data;
+        assertTrue("Active extra-key text meets WCAG AA contrast on active button surface",
+            ColorUtils.calculateContrast(activeKeyText, activeKeyBg) >= 4.5);
+        android.widget.EditText legacyInput = (android.widget.EditText) android.view.LayoutInflater.from(activity)
+            .inflate(R.layout.view_terminal_toolbar_text_input, null);
+        assertTrue("Legacy toolbar text input meets WCAG AA contrast on chrome surface",
+            ColorUtils.calculateContrast(legacyInput.getCurrentTextColor(), surfaceBg) >= 4.5);
+    }
+
+    @Test @Config(qualifiers = "w900dp-h1000dp-notnight-mdpi")
+    public void lightControlsMeetContrastRequirements() throws Exception { checkTheme("light"); }
+
+    @Test @Config(qualifiers = "w900dp-h1000dp-night-mdpi")
+    public void darkControlsMeetContrastRequirements() throws Exception { checkTheme("dark"); }
+
+    @Test
+    public void controlsStayReachableWithoutLosingState() {
+        TermuxActivity activity = activity();
+        View root = activity.findViewById(R.id.activity_termux_root_view);
+        TerminalPaneLayout panes = activity.getTerminalPanes();
+        // Session routing is covered separately; this test does not start Android services.
+        panes.setOnActiveChanged(null);
+        TerminalSession first = TestSessions.create("Agent"), second = TestSessions.create("Tests");
+        panes.showSession(first);
+        TestActivities.size(root, 900, 650);
+        TextView dock = activity.findViewById(R.id.evidence_dock_toggle);
+        TextView options = activity.findViewById(R.id.terminal_pane_options);
+        assertEquals("Compose", dock.getText().toString());
+        assertEquals("Split", options.getText().toString());
         assertTrue(dock.getHeight() >= 48);
         assertTrue(options.getWidth() >= 48);
         View header = activity.findViewById(R.id.terminal_single_pane_header);
@@ -127,8 +177,7 @@ public class FoldControlsTest {
         assertTrue(keys.readSpecialButton(SpecialButton.CTRL, false));
         assertEquals("↑", ((TextView) keys.getChildAt(2)).getText().toString());
         assertEquals("↓", ((TextView) keys.getChildAt(8)).getText().toString());
-        TerminalPaneLayoutTest.capture(root, "controls-wide-" + (activity.getResources().getConfiguration().uiMode & 48));
-        TerminalPaneLayoutTest.size(root, 400, 450);
+        TestActivities.size(root, 400, 450);
         assertEquals(2, keys.getRowCount());
         assertEquals(96, activity.getTerminalToolbarViewPager().getHeight());
         assertSame(ctrl, keys.getChildAt(0));
@@ -140,24 +189,23 @@ public class FoldControlsTest {
         assertEquals("New session", keys.getChildAt(6).getContentDescription());
         assertTrue(keys.readSpecialButton(SpecialButton.CTRL, false));
         assertSame(first, panes.getActiveTerminal().getCurrentSession());
-        TerminalPaneLayoutTest.capture(root, "controls-narrow-" + (activity.getResources().getConfiguration().uiMode & 48));
         // Short window (e.g. cover landscape with keyboard open) compacts adaptive keys to 1 scrollable row.
-        TerminalPaneLayoutTest.size(root, 658, 220);
+        TestActivities.size(root, 658, 220);
         assertEquals(1, keys.getRowCount());
         assertEquals(48, activity.getTerminalToolbarViewPager().getHeight());
         assertSame("Short-window compaction keeps button instances", ctrl, keys.getChildAt(0));
         assertTrue("Short-window compaction preserves latched modifiers", keys.readSpecialButton(SpecialButton.CTRL, false));
         // Real Android applies IME/status-bar insets as root padding rather than shrinking heightMeasureSpec.
         root.setPadding(0, 24, 0, 280);
-        TerminalPaneLayoutTest.size(root, 658, 411);
+        TestActivities.size(root, 658, 411);
         assertEquals("IME bottom padding compacts adaptive keys to 1 row", 1, keys.getRowCount());
         assertEquals(48, activity.getTerminalToolbarViewPager().getHeight());
         root.setPadding(0, 0, 0, 0);
-        TerminalPaneLayoutTest.size(root, 900, 650);
+        TestActivities.size(root, 900, 650);
         assertEquals(2, keys.getRowCount());
         assertEquals(96, activity.getTerminalToolbarViewPager().getHeight());
         headerSessions.performClick();
-        TerminalPaneLayoutTest.size(root, 900, 650);
+        TestActivities.size(root, 900, 650);
         for (int i = 0; i < 20; i++) {
             Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(50));
             activity.getDrawer().computeScroll();
@@ -165,96 +213,66 @@ public class FoldControlsTest {
         assertTrue("Header Sessions button opens the drawer",
             activity.getDrawer().isDrawerVisible(activity.getTerminalSessionDrawerGravity())
                 || activity.getDrawer().isDrawerOpen(activity.getTerminalSessionDrawerGravity()));
-        TerminalPaneLayoutTest.capture(root, "controls-sessions-" + (activity.getResources().getConfiguration().uiMode & 48));
         activity.getDrawer().closeDrawers();
         panes.openBeside(second);
         panes.setSplitOrientation(LinearLayout.HORIZONTAL);
-        TerminalPaneLayoutTest.size(root, 900, 650);
+        TestActivities.size(root, 900, 650);
         assertTrue(panes.isShowingBoth());
         // Folding a split created on a wide screen to cover width collapses cleanly, even across restore.
         android.os.Bundle savedPanes = panes.saveState();
         assertFalse("Wide split does not set compact-forced flag", savedPanes.getBoolean("allowCompact"));
-        TerminalPaneLayoutTest.size(root, 400, 650);
+        TestActivities.size(root, 400, 650);
         assertFalse("Wide split auto-collapses when folded to cover width", panes.isShowingBoth());
         assertEquals(View.VISIBLE, header.getVisibility());
         assertEquals(View.VISIBLE, headerRestore.getVisibility());
-        TerminalPaneLayoutTest.size(root, 900, 650);
+        TestActivities.size(root, 900, 650);
         assertTrue(panes.isShowingBoth());
         assertEquals("Split mode hides the redundant single-pane header", View.GONE, header.getVisibility());
         assertEquals(0, panes.getTop());
         assertEquals(50, panes.getActiveTerminal().getTop());
-        View[] paneHeaders = ReflectionHelpers.getField(panes, "headers");
-        TextView[] paneTitles = ReflectionHelpers.getField(panes, "titles");
-        for (int i = 0; i < 2; i++) {
-            int bg = ((ColorDrawable) paneHeaders[i].getBackground()).getColor();
-            int fg = paneTitles[i].getCurrentTextColor();
-            assertTrue("Pane " + i + " header has opaque background", android.graphics.Color.alpha(bg) == 255);
-            assertTrue("Pane " + i + " header meets WCAG AA contrast", ColorUtils.calculateContrast(fg, bg) >= 4.5);
-        }
-        int surfaceBg = ContextCompat.getColor(activity, R.color.fold_chrome_surface);
-        int accentText = ContextCompat.getColor(activity, R.color.fold_chrome_accent_text);
-        assertTrue("Accent text on chrome surface meets WCAG AA contrast", ColorUtils.calculateContrast(accentText, surfaceBg) >= 4.5);
-        android.util.TypedValue activeTextTv = new android.util.TypedValue();
-        android.util.TypedValue activeBgTv = new android.util.TypedValue();
-        activity.getTheme().resolveAttribute(com.termux.shared.R.attr.extraKeysButtonActiveTextColor, activeTextTv, true);
-        activity.getTheme().resolveAttribute(com.termux.shared.R.attr.extraKeysButtonActiveBackgroundColor, activeBgTv, true);
-        int activeKeyText = activeTextTv.resourceId != 0 ? ContextCompat.getColor(activity, activeTextTv.resourceId) : activeTextTv.data;
-        int activeKeyBg = activeBgTv.resourceId != 0 ? ContextCompat.getColor(activity, activeBgTv.resourceId) : activeBgTv.data;
-        assertTrue("Active extra-key text meets WCAG AA contrast on active button surface",
-            ColorUtils.calculateContrast(activeKeyText, activeKeyBg) >= 4.5);
-        android.widget.EditText legacyInput = (android.widget.EditText) android.view.LayoutInflater.from(activity)
-            .inflate(R.layout.view_terminal_toolbar_text_input, null);
-        assertTrue("Legacy toolbar text input meets WCAG AA contrast on chrome surface",
-            ColorUtils.calculateContrast(legacyInput.getCurrentTextColor(), surfaceBg) >= 4.5);
         assertEquals(48, activity.findViewById(R.id.terminal_header_sessions_button).getLayoutParams().height);
         assertEquals(48, activity.findViewById(R.id.terminal_restore_split_button).getLayoutParams().height);
         panes.toggleMaximize();
-        TerminalPaneLayoutTest.size(root, 900, 650);
+        TestActivities.size(root, 900, 650);
         assertEquals(0, panes.getActiveTerminal().getTop());
         assertSame(second, panes.getActiveTerminal().getCurrentSession());
         assertEquals(View.VISIBLE, header.getVisibility());
         assertEquals(View.VISIBLE, headerRestore.getVisibility());
         headerRestore.performClick();
-        TerminalPaneLayoutTest.size(root, 900, 650);
+        TestActivities.size(root, 900, 650);
         assertTrue(panes.isShowingBoth());
         // Vertical split auto-collapses when height is too tight without dropping the paired session.
         panes.setSplitOrientation(LinearLayout.VERTICAL);
-        TerminalPaneLayoutTest.size(root, 400, 220);
+        TestActivities.size(root, 400, 220);
         assertFalse(panes.isShowingBoth());
         assertTrue(panes.isPaired());
         assertEquals(View.VISIBLE, headerRestore.getVisibility());
         // Growing back just past the 288dp vertical split floor (plus 96dp two-row toolbar = 384dp
         // root height -> 294dp pane budget, or 246dp while the 48dp single-pane header is showing)
         // must restore split immediately without a 48dp dead band from the single-pane header.
-        TerminalPaneLayoutTest.size(root, 900, 390);
+        TestActivities.size(root, 900, 390);
         assertTrue("Vertical split restores cleanly without a 48dp single-pane header dead band", panes.isShowingBoth());
         assertEquals(View.GONE, header.getVisibility());
-        TerminalPaneLayoutTest.size(root, 900, 650);
+        TestActivities.size(root, 900, 650);
         assertTrue(panes.isShowingBoth());
     }
-
-    @Test @Config(qualifiers = "w900dp-h1000dp-notnight-mdpi")
-    public void lightControlsStayReachableWithoutLosingState() throws Exception { checkControls(); }
-
-    @Test @Config(qualifiers = "w900dp-h1000dp-night-mdpi")
-    public void darkControlsStayReachableWithoutLosingState() throws Exception { checkControls(); }
 
     @Test
     public void largeLabelsExpandTheClusterWithoutClipping() throws Exception {
         TermuxActivity activity = activity();
         View root = activity.findViewById(R.id.activity_termux_root_view);
-        TerminalPaneLayoutTest.size(root, 900, 650);
+        TestActivities.size(root, 900, 650);
         ExtraKeysView keys = activity.getExtraKeysView();
         for (int i = 0; i < keys.getChildCount(); i++) ((TextView) keys.getChildAt(i)).setTextSize(32);
-        TerminalPaneLayoutTest.size(root, 900, 650);
+        TestActivities.size(root, 900, 650);
         assertEquals(2, keys.getRowCount());
         assertEquals(96, activity.getTerminalToolbarViewPager().getHeight());
         for (int i = 0; i < keys.getChildCount(); i++) {
             TextView key = (TextView) keys.getChildAt(i);
             assertTrue(key.getWidth() >= key.getPaint().measureText(key.getText().toString()) + 16);
         }
-        TerminalPaneLayoutTest.capture(root, "controls-large-labels");
-        TerminalPaneLayoutTest.size(root, 400, 650);
+        artifacts.capture(root, "controls-large-labels");
+        TestActivities.size(root, 400, 650);
         android.widget.HorizontalScrollView scroll = (android.widget.HorizontalScrollView) keys.getParent();
         assertTrue("Oversized rows scroll instead of shrinking targets", keys.getWidth() > scroll.getWidth());
         scroll.scrollTo(keys.getWidth(), 0);
@@ -267,14 +285,14 @@ public class FoldControlsTest {
     public void customMatricesKeepTheirRowsLabelsAndFullWidth() throws Exception {
         TermuxActivity activity = activity();
         View root = activity.findViewById(R.id.activity_termux_root_view);
-        TerminalPaneLayoutTest.size(root, 900, 650);
+        TestActivities.size(root, 900, 650);
         ExtraKeysView keys = activity.getExtraKeysView();
         keys.setAdaptiveRows(false);
         keys.reload(new com.termux.shared.termux.extrakeys.ExtraKeysInfo(
             "[[ESC, TAB], [LEFT, RIGHT]]", "default",
-            com.termux.shared.termux.extrakeys.ExtraKeysConstants.CONTROL_CHARS_ALIASES), 96);
+            com.termux.shared.termux.extrakeys.ExtraKeysConstants.CONTROL_CHARS_ALIASES));
         for (int width : new int[]{900, 400, 900}) {
-            TerminalPaneLayoutTest.size(root, width, 650);
+            TestActivities.size(root, width, 650);
             assertEquals(2, keys.getRowCount());
             assertEquals(0, keys.getPaddingLeft());
             assertEquals("↹", ((TextView) keys.getChildAt(1)).getText().toString());
@@ -283,21 +301,21 @@ public class FoldControlsTest {
 
         ExtraKeysInfo modifiers = new ExtraKeysInfo("[[CTRL, LEFT]]", "default",
             ExtraKeysConstants.CONTROL_CHARS_ALIASES);
-        keys.reload(modifiers, 96);
+        keys.reload(modifiers);
         View ctrl = keys.getChildAt(0);
         touch(ctrl, MotionEvent.ACTION_DOWN, 1);
         Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(keys.getLongPressTimeout()));
         touch(ctrl, MotionEvent.ACTION_UP, 1);
         assertTrue(keys.readSpecialButton(SpecialButton.CTRL, true));
-        keys.reload(modifiers, 96);
+        keys.reload(modifiers);
         assertTrue("A modifier still in the layout keeps its lock", keys.readSpecialButton(SpecialButton.CTRL, true));
         keys.reload(new ExtraKeysInfo("[[{key: LEFT, popup: CTRL}]]", "default",
-            ExtraKeysConstants.CONTROL_CHARS_ALIASES), 96);
+            ExtraKeysConstants.CONTROL_CHARS_ALIASES));
         assertTrue("A modifier available through a popup keeps its lock", keys.readSpecialButton(SpecialButton.CTRL, true));
         keys.reload(new ExtraKeysInfo("[[LEFT, RIGHT]]", "default",
-            ExtraKeysConstants.CONTROL_CHARS_ALIASES), 96);
+            ExtraKeysConstants.CONTROL_CHARS_ALIASES));
         assertFalse("A removed modifier cannot affect terminal input", keys.readSpecialButton(SpecialButton.CTRL, true));
-        keys.reload(modifiers, 96);
+        keys.reload(modifiers);
         assertFalse("Re-adding a modifier cannot revive its old lock", keys.readSpecialButton(SpecialButton.CTRL, true));
     }
 
@@ -317,13 +335,13 @@ public class FoldControlsTest {
         TermuxActivity activity = activity();
         TerminalPaneLayout panes = activity.getTerminalPanes();
         panes.setOnActiveChanged(null);
-        panes.showSession(session("Keys"));
+        panes.showSession(TestSessions.create("Keys"));
         View root = activity.findViewById(R.id.activity_termux_root_view);
         ExtraKeysView keys = activity.getExtraKeysView();
         ExtraKeysInfo layout = new ExtraKeysInfo("[[CTRL, LEFT]]", "default",
             ExtraKeysConstants.CONTROL_CHARS_ALIASES);
-        keys.reload(layout, 96);
-        TerminalPaneLayoutTest.size(root, 900, 650);
+        keys.reload(layout);
+        TestActivities.size(root, 900, 650);
         ExtraKeysView.IExtraKeysView client = keys.getExtraKeysViewClient();
         List<String> delivered = new ArrayList<>();
         keys.setExtraKeysViewClient(new ExtraKeysView.IExtraKeysView() {
@@ -356,7 +374,7 @@ public class FoldControlsTest {
         Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(keys.getLongPressTimeout()));
         assertEquals(2, delivered.size());
         touch(left, MotionEvent.ACTION_DOWN, 1);
-        keys.reload(layout, 96);
+        keys.reload(layout);
         Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(keys.getLongPressTimeout()));
         assertEquals(2, delivered.size());
         touch(keys.getChildAt(1), MotionEvent.ACTION_DOWN, 1);
@@ -372,7 +390,7 @@ public class FoldControlsTest {
         ExtraKeysView keys = activity.getExtraKeysView();
         ExtraKeysInfo layout = new ExtraKeysInfo("[[{key: LEFT, popup: HOME}]]", "default",
             ExtraKeysConstants.CONTROL_CHARS_ALIASES);
-        keys.reload(layout, 96);
+        keys.reload(layout);
         List<String> delivered = new ArrayList<>();
         keys.setExtraKeysViewClient(new ExtraKeysView.IExtraKeysView() {
             @Override
@@ -386,7 +404,7 @@ public class FoldControlsTest {
             }
         });
         View root = activity.findViewById(R.id.activity_termux_root_view);
-        TerminalPaneLayoutTest.size(root, 900, 650);
+        TestActivities.size(root, 900, 650);
         View left = keys.getChildAt(0);
         touch(left, MotionEvent.ACTION_DOWN, 24);
         touch(left, MotionEvent.ACTION_MOVE, -16);
@@ -406,11 +424,11 @@ public class FoldControlsTest {
         touch(left, MotionEvent.ACTION_DOWN, 24);
         touch(left, MotionEvent.ACTION_MOVE, -16);
         popup = ReflectionHelpers.getField(keys, "mPopupWindow");
-        keys.reload(layout, 96);
+        keys.reload(layout);
         assertFalse(popup.isShowing());
         assertNull(ReflectionHelpers.getField(keys, "mPopupWindow"));
         assertTrue("Cancelled or dismissed popups never send a key", delivered.isEmpty());
-        TerminalPaneLayoutTest.size(root, 900, 650);
+        TestActivities.size(root, 900, 650);
         left = keys.getChildAt(0);
         touch(left, MotionEvent.ACTION_DOWN, 24);
         touch(left, MotionEvent.ACTION_MOVE, -16);
@@ -443,7 +461,7 @@ public class FoldControlsTest {
             "[[ESC, TAB, {key: UP, popup: PGUP}, DOWN, LEFT, RIGHT, HOME, END, ENTER, BACKSPACE]]",
             "default", ExtraKeysConstants.CONTROL_CHARS_ALIASES);
         keys.setAdaptiveRows(false);
-        keys.reload(custom, 48);
+        keys.reload(custom);
         keys.fitRows(360);
         assertTrue("Custom layouts keep >= 48dp minimum target width per key", keys.getMinimumWidth() >= 480);
 

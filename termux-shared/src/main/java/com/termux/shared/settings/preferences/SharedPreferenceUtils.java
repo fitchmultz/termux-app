@@ -416,27 +416,4 @@ public class SharedPreferenceUtils {
         return intValue;
     }
 
-    /**
-     * Set an {@code int} into {@link SharedPreferences} that is stored as a {@link String}.
-     *
-     * @param sharedPreferences The {@link SharedPreferences} to set the value in.
-     * @param key The key for the value.
-     * @param value The value to store.
-     * @param commitToFile If set to {@code true}, then value will be set to shared preferences
-     *                     in-memory cache and the file synchronously. Ideally, only to be used for
-     *                     multi-process use-cases.
-     */
-    @SuppressLint("ApplySharedPref")
-    public static void setIntStoredAsString(SharedPreferences sharedPreferences, String key, int value, boolean commitToFile) {
-        if (sharedPreferences == null) {
-            Logger.logError(LOG_TAG, "Ignoring setting int value \"" + value + "\" for the \"" + key + "\" key into null shared preferences.");
-            return;
-        }
-
-        if (commitToFile)
-            sharedPreferences.edit().putString(key, Integer.toString(value)).commit();
-        else
-            sharedPreferences.edit().putString(key, Integer.toString(value)).apply();
-    }
-
 }

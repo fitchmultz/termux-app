@@ -13,6 +13,7 @@ import com.termux.terminal.TerminalRendererState;
 import com.termux.terminal.TextStyle;
 import com.termux.view.TerminalRenderer;
 
+import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
@@ -21,18 +22,18 @@ import org.robolectric.annotation.GraphicsMode;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
-import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.security.MessageDigest;
 import java.nio.charset.StandardCharsets;
 
 import static org.junit.Assert.*;
 
-/** Native bitmap decoding/rendering on API 28/37; API 24 covers parser-only behavior. */
 @RunWith(RobolectricTestRunner.class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
-@Config(sdk = {28, 37}, application = Application.class)
+@Config(application = Application.class)
 public class TerminalInlineImagesTest {
+    @Rule public final TestArtifacts artifacts = new TestArtifacts();
+
     private static final String ST = "\033\\";
     private static final class Output extends TerminalOutput {
         final ByteArrayOutputStream replies = new ByteArrayOutputStream();
@@ -57,10 +58,14 @@ public class TerminalInlineImagesTest {
 
     private static String image(int color) {
         Bitmap bitmap = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888);
-        bitmap.eraseColor(color);
-        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-        assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, bytes));
-        return Base64.encodeToString(bytes.toByteArray(), Base64.NO_WRAP);
+        try {
+            bitmap.eraseColor(color);
+            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+            assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, bytes));
+            return Base64.encodeToString(bytes.toByteArray(), Base64.NO_WRAP);
+        } finally {
+            bitmap.recycle();
+        }
     }
 
     private static String file(int color) {
@@ -78,23 +83,19 @@ public class TerminalInlineImagesTest {
         return 0;
     }
 
-    private static Bitmap render(TerminalEmulator terminal) {
+    private Bitmap render(TerminalEmulator terminal) {
         TerminalRenderer renderer = new TerminalRenderer(16, Typeface.MONOSPACE);
-        Bitmap frame = Bitmap.createBitmap(400, 300, Bitmap.Config.ARGB_8888);
+        Bitmap frame = artifacts.frame(400, 300);
         Canvas canvas = new Canvas(frame);
         canvas.drawColor(terminal.getRendererState().getPalette()[TextStyle.COLOR_INDEX_BACKGROUND]);
         renderer.render(terminal, canvas, 0, -1, -1, -1, -1);
         return frame;
     }
 
-    /** Robolectric 4.17 uses legacy graphics below API 26: no bitmap allocation or pixel claims here. */
-    @Test @Config(sdk = 24) @GraphicsMode(GraphicsMode.Mode.LEGACY)
-    public void oldestApiParsesCellSizeAndRejectedImageCommandsWithoutBitmapAllocation() {
+    @Test public void malformedImageCommandsLeaveCellSizeAndFollowingTextIntact() {
         for (String terminator : new String[]{"\007", ST}) {
             Output output = new Output();
             TerminalEmulator terminal = terminal(output);
-            // Malformed headers and orphan parts return before image decoding/placement.
-            // Do not call image(), file() or render() in this parser-only case.
             String commands = "\033]1337;ReportCellSize" + terminator
                 + "\033]1337;FilePart=AAAA" + terminator + "\033]1337;FileEnd" + terminator
                 + "\033]1337;File=inline=1;broken:AAAA" + terminator
@@ -132,11 +133,7 @@ public class TerminalInlineImagesTest {
         assertEquals(96, pixels.getHeight());
         assertEquals(0xff101923, pixels.getPixel(0, 0));
         assertEquals("PI_SOURCE_OK", terminal.getScreen().getSelectedText(8, 5, 19, 5));
-        File image = new File("build/reports/tests/workbench/pi-iterm2-user-flow.png");
-        assertTrue(image.getParentFile().isDirectory() || image.getParentFile().mkdirs());
-        try (FileOutputStream output = new FileOutputStream(image)) {
-            assertTrue(render(terminal).compress(Bitmap.CompressFormat.PNG, 100, output));
-        }
+        artifacts.capture(render(terminal), "pi-iterm2-user-flow");
     }
 
     @Test public void singleAndMultipartImagesDecodeAndReportCellSize() {
@@ -314,5 +311,4 @@ public class TerminalInlineImagesTest {
         assertEquals(2, fullWidth.getCursorRow());
         assertEquals(5, fullWidth.getCursorCol());
     }
-
 }

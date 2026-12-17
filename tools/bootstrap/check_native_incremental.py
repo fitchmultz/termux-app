@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import io
+import os
 from pathlib import Path
 import platform
 import shutil
@@ -48,19 +49,29 @@ def main():
         obj = work / "obj/local/arm64-v8a/objs/termux-bootstrap/termux-bootstrap-zip.o"
         command = ["make", "-f", str(args.ndk.resolve() / "build/core/build-local.mk"), "NDK_PROJECT_PATH=null",
                    f"APP_BUILD_SCRIPT={root / 'app/src/main/cpp/Android.mk'}", "APP_ABI=arm64-v8a",
-                   "APP_PLATFORM=android-24", "APP_STL=none", "NDK_DEBUG=0", f"NDK_OUT={work / 'obj'}",
+                   "APP_PLATFORM=android-28", "APP_STL=none", "NDK_DEBUG=0", f"NDK_OUT={work / 'obj'}",
                    f"NDK_LIBS_OUT={work / 'libs'}", f"FOLD_BOOTSTRAP_DIR={work}", f"NDK_HOST_PYTHON={sys.executable}"]
         if platform.machine() == "aarch64" and Path("/system/bin/linker64").exists():
             # Read official NDK rules/headers, but NEVER execute its x86_64 host tools.
             command += ["HOST_ARCH=x86_64", f"TARGET_CC={shutil.which('clang')}",
                         f"TARGET_CXX={shutil.which('clang++')}"]
+        source_mtime = max(
+            (root / "app/src/main/cpp/Android.mk").stat().st_mtime,
+            (root / "app/src/main/cpp/termux-bootstrap-zip.S").stat().st_mtime,
+        )
         command.append(str(obj))
         for marker in (b"payload-A", b"payload-B-with-different-bytes"):
-            if obj.exists():
-                # Make uses mtimes; give even second-resolution filesystems a new input.
-                time.sleep(max(0, obj.stat().st_mtime + 2.1 - time.time()))
             expected = payload(marker)
             archive.write_bytes(expected)
+            if obj.exists():
+                # Ensure source_mtime < obj_mtime < archive_mtime so Make only rebuilds because
+                # the ZIP archive changed (never because .o became older than a freshly checked-out .S).
+                gap = archive.stat().st_mtime - source_mtime
+                if gap < 2.0:
+                    time.sleep(2.0 - gap)
+                    os.utime(archive, None)
+                older = archive.stat().st_mtime - 1.0
+                os.utime(obj, (older, older))
             subprocess.run(command, cwd=root, check=True)
             b.require(rodata(obj) == expected + struct.pack("<I", len(expected)),
                       "Stale embedded bootstrap: native object did not follow changed ZIP without clean")

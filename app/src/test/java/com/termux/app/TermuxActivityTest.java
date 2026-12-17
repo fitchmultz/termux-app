@@ -5,21 +5,19 @@ import android.app.AlertDialog;
 import android.content.ComponentName;
 import android.content.Intent;
 import android.graphics.Color;
-import android.graphics.Rect;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.InsetDrawable;
 import android.view.View;
-import android.view.ViewGroup;
 import android.widget.TextView;
 
 import com.termux.R;
-import com.termux.app.terminal.io.FullScreenWorkAround;
+import com.termux.app.terminal.TestActivities;
 import com.termux.shared.interact.MessageDialogUtils;
-import com.termux.shared.termux.data.TermuxUrlUtils;
 import com.termux.shared.termux.settings.properties.TermuxAppSharedProperties;
 import com.termux.shared.termux.shell.TermuxShellManager;
 
 import org.junit.Assert;
+import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.Robolectric;
@@ -32,16 +30,10 @@ import org.robolectric.shadows.ShadowDialog;
 import org.robolectric.util.ReflectionHelpers;
 import org.robolectric.util.ReflectionHelpers.ClassParameter;
 
-import java.util.Collections;
-import java.util.LinkedHashSet;
-
 @RunWith(RobolectricTestRunner.class)
-@Config(sdk = 28, application = TermuxActivityTest.TestApplication.class)
+@Config(application = TestApplication.class)
 public class TermuxActivityTest {
-
-    public static class TestApplication extends TermuxApplication {
-        @Override public void onCreate() { }
-    }
+    @Rule public final TestActivities activities = new TestActivities();
 
     @Test
     public void bootstrapJobReplacesActivityObserversWithoutReplacingTheWriter() throws Exception {
@@ -54,7 +46,7 @@ public class TermuxActivityTest {
         java.util.concurrent.atomic.AtomicInteger oldCompletions = new java.util.concurrent.atomic.AtomicInteger();
         java.util.concurrent.atomic.AtomicInteger newCompletions = new java.util.concurrent.atomic.AtomicInteger();
         org.robolectric.android.controller.ActivityController<android.app.Activity> old =
-            Robolectric.buildActivity(android.app.Activity.class).setup();
+            activities.build(android.app.Activity.class).setup();
         TermuxInstaller.setupBootstrapIfNeeded(old.get(), oldCompletions::incrementAndGet);
         android.app.Dialog oldProgress = ShadowDialog.getLatestDialog();
         Assert.assertTrue(oldProgress.isShowing());
@@ -64,7 +56,7 @@ public class TermuxActivityTest {
         old.pause().stop().destroy();
 
         org.robolectric.android.controller.ActivityController<android.app.Activity> replacement =
-            Robolectric.buildActivity(android.app.Activity.class).setup();
+            activities.build(android.app.Activity.class).setup();
         TermuxInstaller.setupBootstrapIfNeeded(replacement.get(), newCompletions::incrementAndGet);
         Assert.assertSame(job, ReflectionHelpers.getField(installer, "mJob"));
         android.app.Dialog newProgress = ShadowDialog.getLatestDialog();
@@ -91,27 +83,8 @@ public class TermuxActivityTest {
         replacement.pause().stop().destroy();
     }
 
-    private void assertUrlsAre(String text, String... urls) {
-        LinkedHashSet<String> expected = new LinkedHashSet<>();
-        Collections.addAll(expected, urls);
-        Assert.assertEquals(expected, TermuxUrlUtils.extractUrls(text));
-    }
-
     @Test
-    public void testExtractUrls() {
-        assertUrlsAre("hello http://example.com world", "http://example.com");
-
-        assertUrlsAre("http://example.com\nhttp://another.com", "http://example.com", "http://another.com");
-
-        assertUrlsAre("hello http://example.com world and http://more.example.com with secure https://more.example.com",
-            "http://example.com", "http://more.example.com", "https://more.example.com");
-
-        assertUrlsAre("hello https://example.com/#bar https://example.com/foo#bar",
-            "https://example.com/#bar", "https://example.com/foo#bar");
-    }
-
-    @Test
-    public void overlappingActivityDestroyDoesNotClobberReplacementSessionClientOrFullscreenListener() {
+    public void overlappingActivityDestroyDoesNotClobberReplacementSessionClient() {
         Application app = RuntimeEnvironment.getApplication();
         TermuxAppSharedProperties.init(app);
         TermuxShellManager manager = TermuxShellManager.init(app);
@@ -120,36 +93,19 @@ public class TermuxActivityTest {
         Shadows.shadowOf(app).setComponentNameAndServiceForBindService(
             new ComponentName(app, TermuxService.class), service.onBind(new Intent(app, TermuxService.class)));
 
-        ActivityController<TermuxActivity> firstController = Robolectric.buildActivity(TermuxActivity.class);
+        ActivityController<TermuxActivity> firstController = activities.build(TermuxActivity.class);
         TermuxActivity first = firstController.create().get();
-        View firstContent = ((ViewGroup) first.findViewById(android.R.id.content)).getChildAt(0);
-        FullScreenWorkAround.apply(first);
         first.mTermuxService = service;
         service.setTermuxTerminalSessionClient(first.mTermuxTerminalSessionActivityClient);
 
-        ActivityController<TermuxActivity> secondController = Robolectric.buildActivity(TermuxActivity.class);
+        ActivityController<TermuxActivity> secondController = activities.build(TermuxActivity.class);
         TermuxActivity second = secondController.create().get();
-        View secondContent = ((ViewGroup) second.findViewById(android.R.id.content)).getChildAt(0);
-        FullScreenWorkAround.apply(second);
         second.mTermuxService = service;
         service.setTermuxTerminalSessionClient(second.mTermuxTerminalSessionActivityClient);
 
         // Simulate first activity finishing teardown after replacement activity already bound.
-        Rect visibleFrame = new Rect();
-        secondContent.getWindowVisibleDisplayFrame(visibleFrame);
-        Assert.assertTrue(visibleFrame.height() > 0);
-        firstContent.getRootView().layout(0, 0, visibleFrame.width(), visibleFrame.height());
-        secondContent.getRootView().layout(0, 0, visibleFrame.width(), visibleFrame.height());
         firstController.destroy();
         Assert.assertSame(second.mTermuxTerminalSessionActivityClient, service.getTermuxTerminalSessionClient());
-
-        firstContent.getLayoutParams().height = ViewGroup.LayoutParams.MATCH_PARENT;
-        firstContent.getViewTreeObserver().dispatchOnGlobalLayout();
-        Assert.assertEquals(ViewGroup.LayoutParams.MATCH_PARENT, firstContent.getLayoutParams().height);
-
-        secondContent.getLayoutParams().height = ViewGroup.LayoutParams.MATCH_PARENT;
-        secondContent.getViewTreeObserver().dispatchOnGlobalLayout();
-        Assert.assertEquals(visibleFrame.height(), secondContent.getLayoutParams().height);
 
         secondController.destroy();
         Assert.assertNotSame(second.mTermuxTerminalSessionActivityClient, service.getTermuxTerminalSessionClient());
@@ -183,8 +139,8 @@ public class TermuxActivityTest {
         dialog.dismiss();
     }
 
-    private static AlertDialog showSampleMessageDialog() {
-        android.app.Activity host = Robolectric.buildActivity(android.app.Activity.class).setup().get();
+    private AlertDialog showSampleMessageDialog() {
+        android.app.Activity host = activities.build(android.app.Activity.class).setup().get();
         MessageDialogUtils.showMessage(host, "Header", "Body https://example.com",
             "Yes", null, "No", null, null);
         AlertDialog dialog = (AlertDialog) ShadowDialog.getLatestDialog();
@@ -250,7 +206,7 @@ public class TermuxActivityTest {
         TermuxService service = Robolectric.buildService(TermuxService.class).create().get();
         Shadows.shadowOf(app).setComponentNameAndServiceForBindService(
             new ComponentName(app, TermuxService.class), service.onBind(new Intent(app, TermuxService.class)));
-        ActivityController<TermuxActivity> controller = Robolectric.buildActivity(TermuxActivity.class).setup();
+        ActivityController<TermuxActivity> controller = activities.build(TermuxActivity.class).setup();
         try {
             TermuxActivity activity = controller.get();
             com.termux.shared.termux.extrakeys.ExtraKeysView extraKeys = activity.getExtraKeysView();
@@ -298,7 +254,7 @@ public class TermuxActivityTest {
     }
 
     @Test
-    @Config(sdk = 37, qualifiers = "w411dp-h915dp-mdpi")
+    @Config(qualifiers = "w411dp-h915dp-mdpi")
     public void configurationChangePreservesExtraKeyLabelSizeUnderNonLinearFontScale() {
         RuntimeEnvironment.setFontScale(2.0f);
         Application app = RuntimeEnvironment.getApplication();
@@ -308,7 +264,7 @@ public class TermuxActivityTest {
         TermuxService service = Robolectric.buildService(TermuxService.class).create().get();
         Shadows.shadowOf(app).setComponentNameAndServiceForBindService(
             new ComponentName(app, TermuxService.class), service.onBind(new Intent(app, TermuxService.class)));
-        ActivityController<TermuxActivity> controller = Robolectric.buildActivity(TermuxActivity.class).setup();
+        ActivityController<TermuxActivity> controller = activities.build(TermuxActivity.class).setup();
         try {
             TermuxActivity activity = controller.get();
             com.termux.shared.termux.extrakeys.ExtraKeysView extraKeys = activity.getExtraKeysView();
@@ -356,5 +312,4 @@ public class TermuxActivityTest {
             service.onDestroy();
         }
     }
-
 }

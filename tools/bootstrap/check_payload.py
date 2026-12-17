@@ -14,9 +14,15 @@ import bootstrap as b
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive", type=Path)
+    parser.add_argument(
+        "--skip-base-verify",
+        action="store_true",
+        help="Skip initial full verify() when caller already verified the base archive",
+    )
     args = parser.parse_args()
     lock = b.load_lock(b.HERE / "bootstrap.lock.json")
-    b.verify(args.archive, lock)
+    if not args.skip_base_verify:
+        b.verify(args.archive, lock)
     # Mutations reach independent artifact contracts, not mock implementations.
     cases = [
         ("bin/jq", None, "Missing command: jq"),

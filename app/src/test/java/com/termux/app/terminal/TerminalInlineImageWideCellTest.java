@@ -29,7 +29,7 @@ import static org.junit.Assert.*;
 /** Real parser -> shared bitmap builder -> row/renderer coverage, with no bitmap shadows. */
 @RunWith(RobolectricTestRunner.class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
-@Config(sdk = {28, 37}, application = Application.class)
+@Config(application = Application.class)
 public class TerminalInlineImageWideCellTest {
     private static final int COLUMNS = 12, ROWS = 6, IMAGE_ROW = 2;
     private static final int CELL_WIDTH = 8, CELL_HEIGHT = 16;

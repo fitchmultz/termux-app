@@ -15,12 +15,14 @@ import java.io.File;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.concurrent.Executor;
 
 /** App-owned drafts and import work survive activity replacement; private preferences survive process death. */
 public final class EvidenceStore {
     private final Context context;
     private final SharedPreferences saved;
     private final File directory;
+    private final Executor imports;
     private final Map<String, EvidenceDraft> drafts = new LinkedHashMap<>();
     /**
      * The import's in-memory state. A process death during {@link #ImportState#RUNNING} leaves the
@@ -38,6 +40,11 @@ public final class EvidenceStore {
     }
 
     EvidenceStore(Context context, File directory) {
+        this(context, directory, task -> new Thread(task, "TermuxEvidenceImport").start());
+    }
+
+    EvidenceStore(Context context, File directory, Executor imports) {
+        this.imports = imports;
         this.context = context.getApplicationContext();
         this.directory = directory;
         saved = context.getSharedPreferences("evidence-drafts", Context.MODE_PRIVATE);
@@ -109,7 +116,7 @@ public final class EvidenceStore {
         if (!saved.edit().putBoolean("import_pending", true).commit()) { notifyResult(R.string.evidence_save_failed); return; }
         importState = ImportState.RUNNING;
         if (listener != null) listener.run();
-        new Thread(() -> {
+        imports.execute(() -> {
             ArrayList<File> imported = new ArrayList<>();
             boolean success = false;
             try {
@@ -132,7 +139,7 @@ public final class EvidenceStore {
                 }
                 if (listener != null) listener.run();
             });
-        }, "TermuxEvidenceImport").start();
+        });
     }
 
     private void notifyResult(int message) {

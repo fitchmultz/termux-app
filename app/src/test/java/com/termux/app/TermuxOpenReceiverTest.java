@@ -2,8 +2,6 @@ package com.termux.app;
 
 import android.net.Uri;
 
-import com.termux.app.terminal.EvidenceDockTest;
-
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
@@ -14,7 +12,7 @@ import java.util.Locale;
 import static org.junit.Assert.*;
 
 @RunWith(RobolectricTestRunner.class)
-@Config(sdk = {24, 37}, application = EvidenceDockTest.TestApplication.class)
+@Config(application = TestApplication.class)
 public class TermuxOpenReceiverTest {
     @Test
     public void fileSharingMimeTypesHandleRootUrisAndIgnoreUserLocale() {

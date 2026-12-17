@@ -9,6 +9,11 @@ java {
 }
 
 android {
+    lint {
+        // Personal Fold 8 runs Android 17 (API 37); targetSdk 28 keeps prefix execve() working.
+        disable 'NewApi'
+    }
+
     namespace = "com.termux.shared"
     compileSdk {
         version = release(providers.gradleProperty("compileSdkVersion").get().toInteger()) {

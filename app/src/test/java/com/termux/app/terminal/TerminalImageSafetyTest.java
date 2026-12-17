@@ -3,7 +3,6 @@ package com.termux.app.terminal;
 import android.app.Application;
 import android.graphics.Bitmap;
 import android.graphics.Color;
-import android.os.Build;
 import android.util.Base64;
 
 import com.termux.shared.termux.terminal.TermuxTerminalSessionClientBase;
@@ -36,7 +35,7 @@ import static org.junit.Assert.*;
 /** Native BitmapFactory/Canvas coverage; deliberately does not replace graphics with shadows. */
 @RunWith(RobolectricTestRunner.class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
-@Config(sdk = {28, 37}, application = Application.class)
+@Config(application = Application.class)
 public class TerminalImageSafetyTest {
     private static final class Logs extends TermuxTerminalSessionClientBase {
         final StringBuilder messages = new StringBuilder();
@@ -148,8 +147,7 @@ public class TerminalImageSafetyTest {
 
     @Test
     public void checkedLongDimensionsRespectAndroidDrawLimits() {
-        assertEquals(Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM ?
-            150 * 1024 * 1024 : 100 * 1024 * 1024, TerminalBitmap.MAX_BITMAP_SIZE);
+        assertEquals(150 * 1024 * 1024, TerminalBitmap.MAX_BITMAP_SIZE);
         assertTrue(TerminalBitmap.isBitmapSizeValid(1, 1));
         assertFalse(TerminalBitmap.isBitmapSizeValid(0, 1));
         assertFalse(TerminalBitmap.isBitmapSizeValid(1, -1));
@@ -497,5 +495,4 @@ public class TerminalImageSafetyTest {
         assertEquals("HHHHH", clipped.getSelectedText(0, 0, 4, 0));
         assertEquals("FFFFF", clipped.getSelectedText(0, 4, 4, 4));
     }
-
 }

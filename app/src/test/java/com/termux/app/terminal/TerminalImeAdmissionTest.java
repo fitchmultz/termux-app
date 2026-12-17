@@ -31,7 +31,7 @@ import static org.junit.Assert.*;
 /** Actual InputConnection -> emulator paste -> session admission; no real PTY. */
 @RunWith(RobolectricTestRunner.class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
-@Config(sdk = {28, 37}, application = Application.class, shadows = TerminalImePasteTest.NoPty.class)
+@Config(application = Application.class, shadows = TestSessions.NoPty.class)
 public class TerminalImeAdmissionTest {
     private byte[] drain(Object queue) {
         ByteArrayOutputStream accepted = new ByteArrayOutputStream();

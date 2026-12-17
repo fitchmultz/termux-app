@@ -1,7 +1,5 @@
 package com.termux.app.api.file;
 
-import com.termux.app.api.file.FileReceiverActivity;
-
 import org.junit.Assert;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -18,13 +16,16 @@ import java.util.ArrayList;
 import java.util.List;
 
 @RunWith(RobolectricTestRunner.class)
+@Config(application = android.app.Application.class)
 public class FileReceiverActivityTest {
 
     private static final class ReceivedInput extends InputStream {
         int closes;
+        int reads;
         boolean fail;
         int remaining = 3;
         @Override public int read() throws IOException {
+            reads++;
             if (fail) throw new IOException("Provider read failed");
             return remaining-- > 0 ? 42 : -1;
         }
@@ -33,6 +34,8 @@ public class FileReceiverActivityTest {
 
     public static class ReceivingActivity extends FileReceiverActivity {
         final List<ReceivedInput> opened = new ArrayList<>();
+        @Override File receiveDirectory() { return new File(getCacheDir(), "received"); }
+
         @Override void handleContentUri(android.net.Uri uri, String title) {
             ReceivedInput input = new ReceivedInput();
             opened.add(input);
@@ -41,81 +44,74 @@ public class FileReceiverActivityTest {
     }
 
     @Test
-    @Config(sdk = 28, application = android.app.Application.class)
     public void resumingKeepsOnePromptAndANewIntentReplacesItsOwnedInput() {
         android.content.Intent first = new android.content.Intent(android.content.Intent.ACTION_SEND)
             .setType("application/octet-stream")
             .putExtra(android.content.Intent.EXTRA_STREAM, android.net.Uri.parse("content://received/first"));
-        org.robolectric.android.controller.ActivityController<ReceivingActivity> controller =
-            Robolectric.buildActivity(ReceivingActivity.class, first).create().start().resume();
-        ReceivingActivity activity = controller.get();
-        android.app.AlertDialog firstDialog = ShadowAlertDialog.getLatestAlertDialog();
-        controller.pause().resume();
-        Assert.assertEquals(1, activity.opened.size());
-        Assert.assertSame(firstDialog, ShadowAlertDialog.getLatestAlertDialog());
-        Assert.assertEquals(0, activity.opened.get(0).closes);
+        ReceivingActivity activity;
+        try (var controller = Robolectric.buildActivity(ReceivingActivity.class, first).create().start().resume()) {
+            activity = controller.get();
+            android.app.AlertDialog firstDialog = ShadowAlertDialog.getLatestAlertDialog();
+            controller.pause().resume();
+            Assert.assertEquals(1, activity.opened.size());
+            Assert.assertSame(firstDialog, ShadowAlertDialog.getLatestAlertDialog());
+            Assert.assertEquals(0, activity.opened.get(0).closes);
 
-        android.content.Intent next = new android.content.Intent(first)
-            .putExtra(android.content.Intent.EXTRA_STREAM, android.net.Uri.parse("content://received/next"));
-        controller.pause().newIntent(next).resume();
-        Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
-        Assert.assertEquals(2, activity.opened.size());
-        Assert.assertEquals(next, activity.getIntent());
-        Assert.assertFalse(firstDialog.isShowing());
-        Assert.assertNotSame(firstDialog, ShadowAlertDialog.getLatestAlertDialog());
-        Assert.assertEquals(1, activity.opened.get(0).closes);
-        Assert.assertEquals(0, activity.opened.get(1).closes);
-        Assert.assertFalse(activity.isFinishing());
-        controller.pause().stop().destroy();
+            android.content.Intent next = new android.content.Intent(first)
+                .putExtra(android.content.Intent.EXTRA_STREAM, android.net.Uri.parse("content://received/next"));
+            controller.pause().newIntent(next).resume();
+            Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+            Assert.assertEquals(2, activity.opened.size());
+            Assert.assertEquals(next, activity.getIntent());
+            Assert.assertFalse(firstDialog.isShowing());
+            Assert.assertNotSame(firstDialog, ShadowAlertDialog.getLatestAlertDialog());
+            Assert.assertEquals(1, activity.opened.get(0).closes);
+            Assert.assertEquals(0, activity.opened.get(1).closes);
+            Assert.assertFalse(activity.isFinishing());
+        }
         Assert.assertEquals(1, activity.opened.get(1).closes);
     }
 
     @Test
-    @Config(sdk = 28, application = android.app.Application.class)
     public void receivedInputsCloseOnSaveValidationFailureAndReadFailure() {
-        FileReceiverActivity activity = Robolectric.buildActivity(FileReceiverActivity.class).create().get();
-        ReceivedInput invalid = new ReceivedInput();
-        Assert.assertNull(activity.saveStreamWithName(invalid, ""));
-        Assert.assertEquals(1, invalid.closes);
+        try (var controller = Robolectric.buildActivity(ReceivingActivity.class).create()) {
+            ReceivingActivity activity = controller.get();
+            ReceivedInput invalid = new ReceivedInput();
+            Assert.assertNull(activity.saveStreamWithName(invalid, ""));
+            Assert.assertEquals(0, invalid.reads);
+            Assert.assertEquals(1, invalid.closes);
 
-        String name = "ownership-" + java.util.UUID.randomUUID();
-        ReceivedInput saved = new ReceivedInput();
-        File receiveDir = new File(FileReceiverActivity.TERMUX_RECEIVEDIR);
-        boolean writableReceiveDir = receiveDir.isDirectory() ? receiveDir.canWrite() : receiveDir.mkdirs();
-        File output = activity.saveStreamWithName(saved, name);
-        Assert.assertEquals(1, saved.closes);
-        org.junit.Assume.assumeTrue("Host cannot create " + FileReceiverActivity.TERMUX_RECEIVEDIR, writableReceiveDir);
-        Assert.assertNotNull(output);
-        Assert.assertEquals(3, output.length());
-        Assert.assertTrue(output.delete());
+            ReceivedInput saved = new ReceivedInput();
+            File output = activity.saveStreamWithName(saved, "saved");
+            Assert.assertEquals(1, saved.closes);
+            Assert.assertEquals(new File(activity.receiveDirectory(), "saved"), output);
+            Assert.assertEquals(3, output.length());
 
-        ReceivedInput failed = new ReceivedInput();
-        failed.fail = true;
-        Assert.assertNull(activity.saveStreamWithName(failed, name));
-        Assert.assertEquals(1, failed.closes);
-        new File(FileReceiverActivity.TERMUX_RECEIVEDIR, name).delete();
+            ReceivedInput failed = new ReceivedInput();
+            failed.fail = true;
+            Assert.assertNull(activity.saveStreamWithName(failed, "failed"));
+            Assert.assertEquals(1, failed.reads);
+            Assert.assertEquals(1, failed.closes);
+        }
     }
 
     @Test
-    @Config(sdk = 28, application = android.app.Application.class)
     public void pendingInputsCloseOnceOnCancelDismissAndDestruction() {
-        org.robolectric.android.controller.ActivityController<FileReceiverActivity> controller =
-            Robolectric.buildActivity(FileReceiverActivity.class).create();
-        FileReceiverActivity activity = controller.get();
         ReceivedInput cancelled = new ReceivedInput();
-        activity.promptNameAndSave(cancelled, "cancel");
-        ShadowAlertDialog.getLatestAlertDialog().getButton(android.content.DialogInterface.BUTTON_NEGATIVE).performClick();
-        Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
-        Assert.assertEquals(1, cancelled.closes);
-        controller.destroy();
+        try (var controller = Robolectric.buildActivity(FileReceiverActivity.class).create()) {
+            controller.get().promptNameAndSave(cancelled, "cancel");
+            ShadowAlertDialog.getLatestAlertDialog().getButton(android.content.DialogInterface.BUTTON_NEGATIVE).performClick();
+            Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+            Assert.assertEquals(1, cancelled.closes);
+        }
         Assert.assertEquals(1, cancelled.closes);
 
-        controller = Robolectric.buildActivity(FileReceiverActivity.class).create();
-        activity = controller.get();
         ReceivedInput destroyed = new ReceivedInput();
-        activity.promptNameAndSave(destroyed, "destroy");
-        android.app.AlertDialog dialog = ShadowAlertDialog.getLatestAlertDialog();
-        controller.destroy();
+        android.app.AlertDialog dialog;
+        try (var controller = Robolectric.buildActivity(FileReceiverActivity.class).create()) {
+            controller.get().promptNameAndSave(destroyed, "destroy");
+            dialog = ShadowAlertDialog.getLatestAlertDialog();
+        }
         dialog.dismiss();
         Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
         Assert.assertEquals(1, destroyed.closes);
@@ -140,5 +136,4 @@ public class FileReceiverActivityTest {
             Assert.assertFalse(FileReceiverActivity.isSharedTextAnUrl(url));
         }
     }
-
 }

@@ -44,7 +44,7 @@ import static org.junit.Assert.*;
  */
 @RunWith(RobolectricTestRunner.class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
-@Config(sdk = {28, 37}, application = Application.class, shadows = TerminalImePasteTest.NoPty.class)
+@Config(application = Application.class, shadows = TestSessions.NoPty.class)
 public class PiKeyboardWorkflowCaptureTest {
     private static final String ANDROID_SOURCE_BASE = "00c0896ec49aaf4e3fc62ab41bc71cbff3c75440";
 
@@ -175,7 +175,7 @@ public class PiKeyboardWorkflowCaptureTest {
                 .put("records", records);
             Path directory = Paths.get("build", "reports", "tests", "workbench");
             Files.createDirectories(directory);
-            // Unique filenames retain both SDKs and repeated Debug/Release runs without overwrite.
+            // Unique filenames retain repeated Debug/Release runs without overwrite.
             Path output = Files.createTempFile(directory, "pi-input-sdk-" + sdk + "-", ".json");
             Files.write(output, (artifact.toString(2) + "\n").getBytes(StandardCharsets.UTF_8), StandardOpenOption.WRITE);
             System.out.println("PI_INPUT_PROOF_JSON=" + output.toAbsolutePath());

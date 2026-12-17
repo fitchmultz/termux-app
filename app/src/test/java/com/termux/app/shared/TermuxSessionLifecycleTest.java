@@ -25,7 +25,7 @@ import static org.junit.Assert.assertTrue;
 
 /** Shared-wrapper ownership; native completion is supplied explicitly, not an Android PTY test. */
 @RunWith(RobolectricTestRunner.class)
-@Config(sdk = {24, 37}, application = Application.class)
+@Config(application = Application.class)
 public class TermuxSessionLifecycleTest {
     @Test
     public void cancellationWaitsForNativeCompletionAndCollectsFinalTranscriptOnce() {

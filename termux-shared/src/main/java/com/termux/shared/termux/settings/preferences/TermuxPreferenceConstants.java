@@ -45,19 +45,11 @@ package com.termux.shared.termux.settings.preferences;
  *      - Added following to `TERMUX_APP`:
  *          `KEY_SOFT_KEYBOARD_ENABLED_ONLY_IF_NO_HARDWARE` and `DEFAULT_VALUE_KEY_SOFT_KEYBOARD_ENABLED_ONLY_IF_NO_HARDWARE`.
  *
- * - 0.11.0 (2021-07-08)
- *      - Added following to `TERMUX_APP`:
- *          `KEY_DISABLE_TERMINAL_MARGIN_ADJUSTMENT`.
- *
  * - 0.12.0 (2021-08-27)
- *      - Added `TERMUX_API_APP.KEY_LOG_LEVEL`, `TERMUX_BOOT_APP.KEY_LOG_LEVEL`,
- *          `TERMUX_FLOAT_APP.KEY_LOG_LEVEL`, `TERMUX_STYLING_APP.KEY_LOG_LEVEL`,
- *          `TERMUX_Widget_APP.KEY_LOG_LEVEL`.
+ *      - Added `KEY_LOG_LEVEL` to the API, Boot, Float, Styling and Widget apps.
  *
  * - 0.13.0 (2021-09-02)
- *      - Added following to `TERMUX_FLOAT_APP`:
- *          `KEY_WINDOW_X`, `KEY_WINDOW_Y`, `KEY_WINDOW_WIDTH`, `KEY_WINDOW_HEIGHT`, `KEY_FONTSIZE`,
- *          `KEY_TERMINAL_VIEW_KEY_LOGGING_ENABLED`.
+ *      - Added `KEY_TERMINAL_VIEW_KEY_LOGGING_ENABLED` to `TERMUX_FLOAT_APP`.
  *
  * - 0.14.0 (2021-09-04)
  *      - Added `TERMUX_WIDGET_APP.KEY_TOKEN`.
@@ -90,15 +82,6 @@ public final class TermuxPreferenceConstants {
      * Termux app constants.
      */
     public static final class TERMUX_APP {
-
-        /**
-         * Defines the key for whether terminal view margin adjustment that is done to prevent soft
-         * keyboard from covering bottom part of terminal view on some devices is enabled or not.
-         * Margin adjustment may cause screen flickering on some devices and so should be disabled.
-         */
-        public static final String KEY_TERMINAL_MARGIN_ADJUSTMENT =  "terminal_margin_adjustment";
-        public static final boolean DEFAULT_TERMINAL_MARGIN_ADJUSTMENT = true;
-
 
         /**
          * Defines the key for whether to show terminal toolbar containing extra keys and text input field.
@@ -138,7 +121,7 @@ public final class TermuxPreferenceConstants {
 
 
         /**
-         * Defines the key for font size of termux terminal view.
+         * Legacy pixel size read when migrating to KEY_FONT_SIZE_SP.
          */
         public static final String KEY_FONTSIZE = "fontsize";
         /**
@@ -222,48 +205,9 @@ public final class TermuxPreferenceConstants {
 
 
     /**
-     * Termux:Boot app constants.
-     */
-    public static final class TERMUX_BOOT_APP {
-
-        /**
-         * Defines the key for current log level.
-         */
-        public static final String KEY_LOG_LEVEL = "log_level";
-
-    }
-
-
-
-    /**
      * Termux:Float app constants.
      */
     public static final class TERMUX_FLOAT_APP {
-
-        /**
-         * The float window x coordinate.
-         */
-        public static final String KEY_WINDOW_X = "window_x";
-
-        /**
-         * The float window y coordinate.
-         */
-        public static final String KEY_WINDOW_Y = "window_y";
-
-        /**
-         * The float window width.
-         */
-        public static final String KEY_WINDOW_WIDTH = "window_width";
-
-        /**
-         * The float window height.
-         */
-        public static final String KEY_WINDOW_HEIGHT = "window_height";
-
-        /**
-         * Defines the key for font size of termux terminal view.
-         */
-        public static final String KEY_FONTSIZE = "fontsize";
 
         /**
          * Defines the key for current log level.
@@ -275,20 +219,6 @@ public final class TermuxPreferenceConstants {
          */
         public static final String KEY_TERMINAL_VIEW_KEY_LOGGING_ENABLED = "terminal_view_key_logging_enabled";
         public static final boolean DEFAULT_VALUE_TERMINAL_VIEW_KEY_LOGGING_ENABLED = false;
-
-    }
-
-
-
-    /**
-     * Termux:Styling app constants.
-     */
-    public static final class TERMUX_STYLING_APP {
-
-        /**
-         * Defines the key for current log level.
-         */
-        public static final String KEY_LOG_LEVEL = "log_level";
 
     }
 

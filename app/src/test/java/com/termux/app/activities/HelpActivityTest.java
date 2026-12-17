@@ -17,7 +17,7 @@ import static org.junit.Assert.*;
 import static org.robolectric.Shadows.shadowOf;
 
 @RunWith(RobolectricTestRunner.class)
-@Config(sdk = 28, application = android.app.Application.class)
+@Config(application = android.app.Application.class)
 public class HelpActivityTest {
     @Test
     public void destroyReleasesBothLoadingAndDisplayedWebViews() {

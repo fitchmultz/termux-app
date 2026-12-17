@@ -3,19 +3,14 @@ package com.termux.shared.termux.settings.properties;
 import com.google.common.collect.ImmutableBiMap;
 import com.termux.shared.termux.shell.am.TermuxAmSocketServer;
 import com.termux.shared.theme.NightMode;
-import com.termux.shared.file.FileUtils;
-import com.termux.shared.file.filesystem.FileType;
 import com.termux.shared.settings.properties.SharedProperties;
 import com.termux.shared.termux.TermuxConstants;
 import com.termux.shared.termux.extrakeys.ExtraKeysConstants;
-import com.termux.shared.logger.Logger;
 import com.termux.terminal.TerminalEmulator;
 import com.termux.view.TerminalView;
 
-import java.io.File;
 import java.util.Arrays;
 import java.util.HashSet;
-import java.util.List;
 import java.util.Set;
 
 /*
@@ -102,8 +97,6 @@ import java.util.Set;
  */
 public final class TermuxPropertyConstants {
 
-    private static final String LOG_TAG = "TermuxPropertyConstants";
-
     /* boolean */
 
     /** Defines the key for whether file share receiver of the app is enabled. */
@@ -154,13 +147,6 @@ public final class TermuxPropertyConstants {
     public static final String KEY_SHOW_SOFT_KEYBOARD_ON_NAVIGATION = "show-soft-keyboard-on-navigation";
 
 
-
-    /** Defines the key for whether to use black UI */
-    @Deprecated
-    public static final String KEY_USE_BLACK_UI =  "use-black-ui"; // Default: "use-black-ui"
-
-
-
     /** Defines the key for whether to use ctrl space workaround to fix the issue where ctrl+space does not work on some ROMs */
     public static final String KEY_USE_CTRL_SPACE_WORKAROUND =  "ctrl-space-workaround"; // Default: "ctrl-space-workaround"
 
@@ -168,12 +154,6 @@ public final class TermuxPropertyConstants {
 
     /** Defines the key for whether to use fullscreen */
     public static final String KEY_USE_FULLSCREEN =  "fullscreen"; // Default: "fullscreen"
-
-
-
-    /** Defines the key for whether to use fullscreen workaround */
-    public static final String KEY_USE_FULLSCREEN_WORKAROUND =  "use-fullscreen-workaround"; // Default: "use-fullscreen-workaround"
-
 
 
 
@@ -435,7 +415,6 @@ public final class TermuxPropertyConstants {
         KEY_TERMINAL_ONCLICK_URL_OPEN,
         KEY_USE_CTRL_SPACE_WORKAROUND,
         KEY_USE_FULLSCREEN,
-        KEY_USE_FULLSCREEN_WORKAROUND,
         TermuxConstants.PROP_ALLOW_EXTERNAL_APPS,
 
         /* int */
@@ -482,7 +461,6 @@ public final class TermuxPropertyConstants {
         KEY_TERMINAL_ONCLICK_URL_OPEN,
         KEY_USE_CTRL_SPACE_WORKAROUND,
         KEY_USE_FULLSCREEN,
-        KEY_USE_FULLSCREEN_WORKAROUND,
         TermuxConstants.PROP_ALLOW_EXTERNAL_APPS
     ));
 

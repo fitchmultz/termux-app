@@ -5,7 +5,6 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.net.Uri;
-import android.os.Build;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -13,6 +12,7 @@ import androidx.annotation.Nullable;
 import com.termux.app.TermuxService;
 import com.termux.shared.data.IntentUtils;
 import com.termux.shared.logger.Logger;
+import com.termux.shared.shell.command.ExecutionCommand.Runner;
 import com.termux.shared.termux.TermuxConstants;
 import com.termux.shared.termux.TermuxConstants.TERMUX_APP.TERMUX_SERVICE;
 import com.termux.shared.termux.TermuxUtils;
@@ -90,11 +90,8 @@ public class SystemEventReceiver extends BroadcastReceiver {
                 .path(script.getAbsolutePath()).build();
             Intent executeIntent = new Intent(TERMUX_SERVICE.ACTION_SERVICE_EXECUTE, scriptUri)
                 .setClass(context, TermuxService.class)
-                .putExtra(TERMUX_SERVICE.EXTRA_BACKGROUND, true);
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
-                context.startForegroundService(executeIntent);
-            else
-                context.startService(executeIntent);
+                .putExtra(TERMUX_SERVICE.EXTRA_RUNNER, Runner.APP_SHELL.getName());
+            context.startForegroundService(executeIntent);
 
             names.append(names.length() == 0 ? "" : ", ").append(script.getName());
         }

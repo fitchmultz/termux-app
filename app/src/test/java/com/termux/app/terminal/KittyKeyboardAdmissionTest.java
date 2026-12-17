@@ -34,7 +34,7 @@ import static org.junit.Assert.*;
 /** Real TerminalView key-event paths and FIFO receipts, without native PTY or a physical keyboard. */
 @RunWith(RobolectricTestRunner.class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
-@Config(sdk = {28, 37}, application = Application.class)
+@Config(application = Application.class)
 public class KittyKeyboardAdmissionTest {
     private TerminalView view;
     private TerminalSession session;
@@ -370,7 +370,6 @@ public class KittyKeyboardAdmissionTest {
         }
     }
 
-
     @Test public void inputConnectionReplacementDoesNotCancelAStillValidPhysicalRelease() {
         flags(3);
         key(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_UP, 0, 0);
@@ -429,5 +428,4 @@ public class KittyKeyboardAdmissionTest {
             ReflectionHelpers.callInstanceMethod(otherQueue, "close");
         }
     }
-
 }

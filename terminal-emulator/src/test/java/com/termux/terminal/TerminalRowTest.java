@@ -15,6 +15,8 @@ public class TerminalRowTest extends TestCase {
 
 	/** Unicode Character 'MUSICAL SYMBOL G CLEF' (U+1D11E). Two java chars required for this. */
 	static final int TWO_JAVA_CHARS_DISPLAY_WIDTH_ONE_1 = 0x1D11E;
+	static final String G_CLEF_WITH_TREMOLOS =
+		Character.toString(TWO_JAVA_CHARS_DISPLAY_WIDTH_ONE_1) + Character.toString(0x1D167).repeat(15);
 	/** Unicode Character 'MUSICAL SYMBOL G CLEF OTTAVA ALTA' (U+1D11F). Two java chars required for this. */
 	private static final int TWO_JAVA_CHARS_DISPLAY_WIDTH_ONE_2 = 0x1D11F;
 
@@ -49,6 +51,19 @@ public class TerminalRowTest extends TestCase {
 			int actual = row.findStartOfColumn(i);
 			assertEquals("At index=" + i, expected, actual);
 		}
+	}
+
+	public void testSpaceUsedCrossesSignedShortLimit() {
+		// Replacing one blank with a G clef and 15 combining tremolos adds 31 UTF-16 units.
+		int columns = 32_737;
+		TerminalRow wide = new TerminalRow(columns, TextStyle.NORMAL);
+		G_CLEF_WITH_TREMOLOS.codePoints().forEach(codePoint -> wide.setChar(0, codePoint, TextStyle.NORMAL));
+
+		assertEquals(32_768, wide.getSpaceUsed());
+		assertEquals(G_CLEF_WITH_TREMOLOS, new String(wide.mText, 0, wide.findStartOfColumn(1)));
+		assertEquals(32_767, wide.findStartOfColumn(columns - 1));
+		assertEquals(' ', wide.mText[32_767]);
+		assertEquals(32_768, wide.findStartOfColumn(columns));
 	}
 
 	public void testSimpleDiaresis() {
