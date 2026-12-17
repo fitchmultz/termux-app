@@ -4,7 +4,7 @@ This fork adds native terminal splits, adaptive controls, per-session drafts and
 
 ## Documentation map
 
-1. Start with [FORK_CHANGES.md](FORK_CHANGES.md) for differences from upstream, [FOLD_PROFILE.md](FOLD_PROFILE.md) for device, build and signing constraints, and [docs/TARGET_SDK.md](docs/TARGET_SDK.md) for why `targetSdk 28` is retained. Match `build.gradle` version fields to the literal check in `tools/ci/check-static-profile.sh`.
+1. Start with [FORK_CHANGES.md](FORK_CHANGES.md) for differences from upstream, [FOLD_PROFILE.md](FOLD_PROFILE.md) for device, build and signing constraints, and [docs/TARGET_SDK.md](docs/TARGET_SDK.md) for why `targetSdk 28` is retained. Match `gradle.properties` Fold profile fields to the literal check in `tools/ci/check-static-profile.sh`.
 2. For user interactions, read [FOLD_WORKBENCH.md](FOLD_WORKBENCH.md). Trace splits and file staging in `app/src/main/java/com/termux/app/terminal/` (`TerminalPaneLayout.java`, `EvidenceDock.java`).
 3. For session and resource lifetimes, read [docs/OWNERSHIP.md](docs/OWNERSHIP.md). For Android process limits, boot scripts and cleanup, see [docs/ANDROID_BACKGROUND.md](docs/ANDROID_BACKGROUND.md).
 4. For offline packages, see [tools/bootstrap/README.md](tools/bootstrap/README.md). The separately signed Android companion is covered in [docs/TERMUX_API_COMPANION.md](docs/TERMUX_API_COMPANION.md).

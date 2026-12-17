@@ -16,7 +16,7 @@ The integrated Fold profile:
 - places the full-height session drawer at logical `end` (right), keeps compact right-aligned extra keys with an in-app control editor, and provides a collapsible multiline **Evidence Dock** above the toolbar;
 - suppresses the default login banner via `TERMUX_HUSHLOGIN=1`, advertises DEC mode 2026 synchronized output, runs `~/.termux/boot` scripts after boot and APK updates without a separate Termux:Boot app ([docs/ANDROID_BACKGROUND.md](docs/ANDROID_BACKGROUND.md#start-programs-at-boot)), and renders Sixel, iTerm OSC 1337 (including narrow Chafa RGBA8 TIFF), and direct Kitty inline images.
 
-Shared property keys/defaults (`TermuxPropertyConstants`/`TermuxSharedProperties`), `TerminalSessionDrawerPosition`, `ExtraKeysConstants`, and root `build.gradle` `foldProfile` metadata are enforced by unit tests and `tools/ci/check-static-profile.sh`.
+Shared property keys/defaults (`TermuxPropertyConstants`/`TermuxSharedProperties`), `TerminalSessionDrawerPosition`, `ExtraKeysConstants`, and `gradle.properties` Fold profile metadata (`foldVersionName`, `foldVersionCode`, `foldApplicationLabel`, `foldPackageVariant`, `foldSupportedAbis`) are enforced by unit tests and `tools/ci/check-static-profile.sh`.
 
 ## Offline Shell Tools
 

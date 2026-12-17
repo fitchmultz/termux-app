@@ -1,9 +1,13 @@
 ext.foldProfile = [
-    versionName: "0.119.0-fold.20",
-    versionCode: 2026113020,
-    applicationLabel: "Termux Fold",
-    packageVariant: "apt-android-7",
-    supportedAbis: ["arm64-v8a"].asImmutable()
+    versionName: providers.gradleProperty("foldVersionName").get(),
+    versionCode: providers.gradleProperty("foldVersionCode").get().toInteger(),
+    applicationLabel: providers.gradleProperty("foldApplicationLabel").get(),
+    packageVariant: providers.gradleProperty("foldPackageVariant").get(),
+    supportedAbis: providers.gradleProperty("foldSupportedAbis").get()
+        .split(",")
+        .collect { it.trim() }
+        .findAll { !it.isEmpty() }
+        .asImmutable()
 ].asImmutable()
 
 buildscript {

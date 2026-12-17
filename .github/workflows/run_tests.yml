@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       upload_release_candidate:
-        description: Upload verified unsigned release candidate and qualification.json (fold/main only)
+        description: Attest and upload verified unsigned release candidate (fold/main only)
         required: false
         default: true
         type: boolean
@@ -18,7 +18,6 @@ defaults:
 
 env:
   SHELL: /bin/bash
-  CONTAINER_IMAGE_DIGEST: sha256:68ee22004a9109b44973313b02ff7b1de250f1de0f5ecb628d73f579aaff33ac
   JDK_VERSION: '21'
   ANDROID_SDK_PACKAGES: 'platforms;android-37.2 build-tools;37.0.0 ndk;30.0.16248370'
 
@@ -33,6 +32,10 @@ jobs:
     container:
       image: ubuntu:24.04@sha256:68ee22004a9109b44973313b02ff7b1de250f1de0f5ecb628d73f579aaff33ac
     timeout-minutes: 75
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
     steps:
       # Stage 1: fail-fast checks before Android SDK, NDK, or Gradle.
       - name: Clone repository
@@ -40,13 +43,16 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Validate Gradle wrapper
+        uses: gradle/actions/wrapper-validation@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+
       - name: Prepare job container
         id: prepare
         uses: ./.github/actions/prepare-fold-container
         with:
           packages: gnupg ca-certificates git curl unzip binutils dpkg gpgv gzip xz-utils zip jq python3 make file libstdc++6 gcc g++ libc6-dev
 
-      - name: Static profile, wrapper, and bootstrap runner checks
+      - name: Static profile and bootstrap runner checks
         run: |
           set -euo pipefail
           env_out="$(bash tools/ci/check-static-profile.sh --print-env)"
@@ -54,8 +60,6 @@ jobs:
           {
             printf 'FOLD_VERSION_NAME=%s\n' "$(value versionName)"
             printf 'FOLD_VERSION_CODE=%s\n' "$(value versionCode)"
-            printf 'FOLD_WRAPPER_SHA256=%s\n' "$(value wrapperSha256)"
-            printf 'FOLD_BOOTSTRAP_LOCK_SHA256=%s\n' "$(value bootstrapLockSha256)"
           } >> "$GITHUB_ENV"
 
       - name: Setup Java 21
@@ -86,7 +90,7 @@ jobs:
           packages: ${{ env.ANDROID_SDK_PACKAGES }}
 
       - name: Validate wrapper and restore Gradle state
-        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
 
       - name: Restore cached verified bootstrap archive
         id: bootstrap-cache
@@ -119,7 +123,7 @@ jobs:
           ./gradlew --no-daemon --build-cache --init-script tools/ci/robolectric-seed.init.gradle \
             testDebugUnitTest :app:assembleRelease
 
-      - name: Verify unsigned release APK and record qualification manifest
+      - name: Verify unsigned release APK
         run: |
           set -euo pipefail
           mapfile -t apks < <(find app/build/outputs/apk/release -type f -name '*.apk' | sort)
@@ -130,58 +134,14 @@ jobs:
           stage="$FOLD_CI_WORK/main-candidate"
           mkdir -p "$stage"
           cp "$apk" "$stage/$(basename "$apk")"
-          unsigned_apk_sha256="$(sha256sum "$apk" | cut -d' ' -f1)"
-          bootstrap_zip_sha256="$(sha256sum app/build/bootstrap/bootstrap-aarch64.zip | cut -d' ' -f1)"
-          source_commit="$(git -c safe.directory="$GITHUB_WORKSPACE" rev-parse HEAD)"
-          source_tree="$(git -c safe.directory="$GITHUB_WORKSPACE" rev-parse 'HEAD^{tree}')"
-          source_date_epoch="$(git -c safe.directory="$GITHUB_WORKSPACE" log -1 --format=%ct)"
-          jdk_release="$(awk -F= '$1 == "JAVA_VERSION" {gsub(/"/, "", $2); print $2; exit}' "$JAVA_HOME/release")"
 
-          python3 -I - "$stage/qualification.json" \
-            "$source_commit" "$source_tree" "$source_date_epoch" "$CONTAINER_IMAGE_DIGEST" "$JDK_VERSION" "$jdk_release" \
-            "$ANDROID_SDK_PACKAGES" "$FOLD_WRAPPER_SHA256" "$FOLD_BOOTSTRAP_LOCK_SHA256" \
-            "$bootstrap_zip_sha256" "$FOLD_VERSION_NAME" "$FOLD_VERSION_CODE" "$unsigned_apk_sha256" <<'PY'
-          import json
-          import pathlib
-          import sys
+      - name: Attest unsigned release APK provenance
+        if: ${{ github.ref == 'refs/heads/fold/main' && inputs.upload_release_candidate != false }}
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ env.FOLD_CI_WORK }}/main-candidate/*.apk
 
-          (
-              out_path,
-              source_commit,
-              source_tree,
-              source_date_epoch,
-              container_image_digest,
-              jdk_version,
-              jdk_release,
-              android_sdk_packages,
-              gradle_wrapper_sha256,
-              bootstrap_lock_sha256,
-              bootstrap_zip_sha256,
-              version_name,
-              version_code,
-              unsigned_apk_sha256,
-          ) = sys.argv[1:]
-          payload = {
-              "schema": 1,
-              "source_commit": source_commit,
-              "source_tree": source_tree,
-              "source_date_epoch": int(source_date_epoch),
-              "container_image_digest": container_image_digest,
-              "jdk_version": jdk_version,
-              "jdk_release": jdk_release,
-              "android_sdk_packages": android_sdk_packages,
-              "gradle_wrapper_sha256": gradle_wrapper_sha256,
-              "bootstrap_lock_sha256": bootstrap_lock_sha256,
-              "bootstrap_zip_sha256": bootstrap_zip_sha256,
-              "version_name": version_name,
-              "version_code": int(version_code),
-              "unsigned_apk_sha256": unsigned_apk_sha256,
-          }
-          pathlib.Path(out_path).write_text(json.dumps(payload, sort_keys=True, indent=2) + "\n")
-          PY
-          cat "$stage/qualification.json"
-
-      - name: Save verified main APK and qualification manifest for release
+      - name: Save verified main APK for release
         if: ${{ github.ref == 'refs/heads/fold/main' && inputs.upload_release_candidate != false }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
