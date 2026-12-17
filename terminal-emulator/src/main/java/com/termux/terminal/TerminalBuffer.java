@@ -131,7 +131,7 @@ public final class TerminalBuffer {
     }
 
     /**
-     * Copy visible cells and retain only their completed, immutable images. Bitmap pixels are
+     * Share visible rows and retain only their completed, immutable images. Bitmap pixels are
      * published once, never modified or recycled, so live-buffer eviction cannot alter this frame.
      * Transcript rows and parser-in-progress images are deliberately not retained.
      */
@@ -139,10 +139,13 @@ public final class TerminalBuffer {
         TerminalBuffer snapshot = new TerminalBuffer(mClient, mColumns, mScreenRows, mScreenRows, false);
         for (int row = 0; row < mScreenRows; row++) {
             TerminalRow source = mLines[externalToInternalRow(row)];
-            snapshot.mLines[row] = source == null
-                ? new TerminalRow(mColumns, TextStyle.NORMAL) : new TerminalRow(source);
+            if (source == null) continue;
+            source.mShared = true;
+            snapshot.mLines[row] = source;
+            if (mTerminalBitmaps.isEmpty() || !source.mHasTerminalBitmap) continue;
             for (int col = 0; col < mColumns; col++) {
-                long style = snapshot.mLines[row].getStyle(col);
+                long style = source.getStyle(col);
+                if (!TextStyle.isTerminalBitmap(style)) continue;
                 TerminalBitmap bitmap = getTerminalBitmap(style);
                 if (bitmap != null)
                     snapshot.mTerminalBitmaps.put(TextStyle.getTerminalBitmapNum(style), bitmap);
@@ -193,9 +196,13 @@ public final class TerminalBuffer {
                 x2 = columns;
             }
             TerminalRow lineObject = mLines[externalToInternalRow(row)];
+            if (lineObject == null) {
+                if (row < selY2 && row < mScreenRows - 1) builder.append('\n');
+                continue;
+            }
             int x1Index = lineObject.findStartOfColumn(x1);
             int x2Index = (x2 < mColumns) ? lineObject.findStartOfColumn(x2) : lineObject.getSpaceUsed();
-            if (x2Index == x1Index) {
+            if (x2Index == x1Index && x2 < columns) {
                 // Selected the start of a wide character.
                 x2Index = lineObject.findStartOfColumn(x2 + 1);
             }
@@ -303,20 +310,20 @@ public final class TerminalBuffer {
     }
 
     public void setLineWrap(int row) {
-        mLines[externalToInternalRow(row)].mLineWrap = true;
+        ensureRowWritable(externalToInternalRow(row)).setLineWrap(true);
     }
 
     public boolean getLineWrap(int row) {
-        return mLines[externalToInternalRow(row)].mLineWrap;
+        TerminalRow line = mLines[externalToInternalRow(row)];
+        return line != null && line.mLineWrap;
     }
 
     public void clearLineWrap(int row) {
-        mLines[externalToInternalRow(row)].mLineWrap = false;
+        ensureRowWritable(externalToInternalRow(row)).setLineWrap(false);
     }
 
     /**
-     * Resize the screen which this transcript backs. Currently, this only works if the number of columns does not
-     * change or the rows expand (that is, it only works when shrinking the number of rows).
+     * Resize the screen, reflowing the active transcript when the column count changes.
      *
      * @param newColumns The number of columns the screen should have.
      * @param newRows    The number of rows the screen should have.
@@ -343,7 +350,7 @@ public final class TerminalBuffer {
                 if (shiftDownOfTopRow != actualShift) {
                     // The new lines revealed by the resizing are not all from the transcript. Blank the below ones.
                     for (int i = 0; i < actualShift - shiftDownOfTopRow; i++)
-                        allocateFullLineIfNecessary((mScreenFirstRow + mScreenRows + i) % mTotalRows).clear(currentStyle);
+                        ensureRowWritable((mScreenFirstRow + mScreenRows + i) % mTotalRows).clear(currentStyle);
                     shiftDownOfTopRow = actualShift;
                 }
             }
@@ -357,12 +364,13 @@ public final class TerminalBuffer {
             // Copy away old state and update new:
             TerminalRow[] oldLines = mLines;
             mLines = new TerminalRow[newTotalRows];
-            for (int i = 0; i < newTotalRows; i++)
+            for (int i = 0; i < newRows; i++)
                 mLines[i] = new TerminalRow(newColumns, currentStyle);
 
             final int oldActiveTranscriptRows = mActiveTranscriptRows;
             final int oldScreenFirstRow = mScreenFirstRow;
             final int oldScreenRows = mScreenRows;
+            final int oldColumns = mColumns;
             final int oldTotalRows = mTotalRows;
             mTotalRows = newTotalRows;
             mScreenRows = newRows;
@@ -378,7 +386,7 @@ public final class TerminalBuffer {
             int currentOutputExternalRow = 0;
             int currentOutputExternalColumn = 0;
 
-            // Loop over every character in the initial state.
+            // Reflow whole spans between wrap points, never splitting a wide glyph.
             // Blank lines should be skipped only if at end of transcript (just as is done in the "fast" resize), so we
             // keep track how many blank lines we have skipped if we later on find a non-blank line.
             int skippedBlankLines = 0;
@@ -390,7 +398,7 @@ public final class TerminalBuffer {
                 TerminalRow oldLine = oldLines[internalOldRow];
                 boolean cursorAtThisRow = externalOldRow == oldCursorRow;
                 // The cursor may only be on a non-null line, which we should not skip:
-                if (oldLine == null || (!(!newCursorPlaced && cursorAtThisRow)) && oldLine.isBlank()) {
+                if (oldLine == null || (!cursorAtThisRow && oldLine.isBlank())) {
                     skippedBlankLines++;
                     continue;
                 } else if (skippedBlankLines > 0) {
@@ -406,52 +414,24 @@ public final class TerminalBuffer {
                     skippedBlankLines = 0;
                 }
 
-                int lastNonSpaceIndex = 0;
-                boolean justToCursor = false;
-                if (cursorAtThisRow || oldLine.mLineWrap) {
-                    // Take the whole line, either because of cursor on it, or if line wrapping.
-                    lastNonSpaceIndex = oldLine.getSpaceUsed();
-                    if (cursorAtThisRow) justToCursor = true;
-                } else {
-                    int column = 0;
-                    for (int i = 0; i < oldLine.getSpaceUsed();) {
-                        int startOfChar = i;
-                        int codePoint = Character.codePointAt(oldLine.mText, i, oldLine.getSpaceUsed());
-                        i += Character.charCount(codePoint);
-                        // Hyperlinks occupy cells even when their labels are spaces. Track
-                        // terminal columns separately from UTF-16 indices and combining marks.
-                        if (codePoint != ' ' || oldLine.getHyperlink(column) != 0)
-                            lastNonSpaceIndex = i;
-                        column += Math.max(0, WcWidth.width(oldLine.mText, startOfChar, oldLine.getSpaceUsed()));
-                    }
+                int limit = oldColumns;
+                if (cursorAtThisRow && oldCursorColumn >= 0 && oldCursorColumn < oldColumns
+                    && !oldLine.isWideTrail(oldCursorColumn)) {
+                    // The cursor cell is the last one copied from its row.
+                    limit = oldCursorColumn + (oldLine.isWideTrail(oldCursorColumn + 1) ? 2 : 1);
+                } else if (!cursorAtThisRow && !oldLine.mLineWrap) {
+                    // Linked spaces and spaces with combining marks occupy cells too.
+                    while (limit > 0 && oldLine.getHyperlink(limit - 1) == 0
+                        && oldLine.findStartOfColumn(limit) - oldLine.findStartOfColumn(limit - 1) == 1
+                        && oldLine.mText[oldLine.findStartOfColumn(limit - 1)] == ' ') limit--;
                 }
 
-                int currentOldCol = 0;
-                long styleAtCol = 0;
-                int linkAtCol = 0;
-                for (int i = 0; i < lastNonSpaceIndex; i++) {
-                    // Note that looping over java character, not cells.
-                    int startOfChar = i;
-                    char c = oldLine.mText[i];
-                    int codePoint;
-                    if (Character.isHighSurrogate(c)) {
-                        if (i + 1 < lastNonSpaceIndex && Character.isLowSurrogate(oldLine.mText[i + 1]))
-                            codePoint = Character.toCodePoint(c, oldLine.mText[++i]);
-                        else
-                            codePoint = TerminalEmulator.UNICODE_REPLACEMENT_CHAR;
-                    } else {
-                        codePoint = c;
-                    }
-                    int displayWidth = WcWidth.width(oldLine.mText, startOfChar, lastNonSpaceIndex);
-                    // Use the last style if this is a zero-width character:
-                    if (displayWidth > 0) {
-                        styleAtCol = oldLine.getStyle(currentOldCol);
-                        // An OSC 8 hyperlink reflows with its cell, as the style does.
-                        linkAtCol = oldLine.getHyperlink(currentOldCol);
-                    }
-
-                    // Line wrap as necessary:
-                    if (currentOutputExternalColumn > 0 && currentOutputExternalColumn + displayWidth > mColumns) {
+                for (int start = 0; start < limit; ) {
+                    int end = Math.min(limit, start + mColumns - currentOutputExternalColumn);
+                    if (oldLine.isWideTrail(end)) end--;
+                    if (end == start) {
+                        if (currentOutputExternalColumn == 0)
+                            throw new IllegalArgumentException("Cannot fit wide character in one column");
                         setLineWrap(currentOutputExternalRow);
                         if (currentOutputExternalRow == mScreenRows - 1) {
                             if (newCursorPlaced) newCursorRow--;
@@ -460,31 +440,19 @@ public final class TerminalBuffer {
                             currentOutputExternalRow++;
                         }
                         currentOutputExternalColumn = 0;
+                        continue;
                     }
-
-                    int offsetDueToCombiningChar = ((displayWidth <= 0 && currentOutputExternalColumn > 0) ? 1 : 0);
-                    int outputColumn = currentOutputExternalColumn - offsetDueToCombiningChar;
-                    setChar(outputColumn, currentOutputExternalRow, codePoint, styleAtCol, linkAtCol);
-                    if (displayWidth == 2 && WcWidth.width(codePoint) == 1 && i + 1 < lastNonSpaceIndex
-                        && oldLine.mText[i + 1] == WcWidth.VARIATION_SELECTOR_16) {
-                        i++;
-                        if (outputColumn + 1 < mColumns) {
-                            setChar(outputColumn, currentOutputExternalRow, WcWidth.VARIATION_SELECTOR_16, styleAtCol, linkAtCol);
-                        } else {
-                            displayWidth = 1;
-                        }
+                    TerminalRow output = ensureRowWritable(externalToInternalRow(currentOutputExternalRow));
+                    output.copyForReflow(oldLine, start, end, currentOutputExternalColumn,
+                        cursorAtThisRow ? oldCursorColumn : -1);
+                    if (cursorAtThisRow && start <= oldCursorColumn && oldCursorColumn < end
+                        && !oldLine.isWideTrail(oldCursorColumn)) {
+                        newCursorColumn = currentOutputExternalColumn + oldCursorColumn - start;
+                        newCursorRow = currentOutputExternalRow;
+                        newCursorPlaced = true;
                     }
-
-                    if (displayWidth > 0) {
-                        if (oldCursorRow == externalOldRow && oldCursorColumn == currentOldCol) {
-                            newCursorColumn = currentOutputExternalColumn;
-                            newCursorRow = currentOutputExternalRow;
-                            newCursorPlaced = true;
-                        }
-                        currentOldCol += displayWidth;
-                        currentOutputExternalColumn += displayWidth;
-                        if (justToCursor && newCursorPlaced) break;
-                    }
+                    currentOutputExternalColumn += end - start;
+                    start = end;
                 }
                 // Old row has been copied. Check if we need to insert newline if old line was not wrapping:
                 if (externalOldRow != (oldScreenRows - 1) && !oldLine.mLineWrap) {
@@ -555,7 +523,7 @@ public final class TerminalBuffer {
             mLines[blankRow] = new TerminalRow(mColumns, style);
         } else {
             boolean hadBitmap = mLines[blankRow].mHasTerminalBitmap;
-            mLines[blankRow].clear(style);
+            ensureRowWritable(blankRow).clear(style);
             // Scan actual remaining references, not adjacent rows of the circular buffer.
             if (hadBitmap) doTerminalBitmapsGC(30000);
         }
@@ -581,7 +549,7 @@ public final class TerminalBuffer {
         for (int y = 0; y < h; y++) {
             int y2 = copyingUp ? y : (h - (y + 1));
             TerminalRow sourceRow = allocateFullLineIfNecessary(externalToInternalRow(sy + y2));
-            allocateFullLineIfNecessary(externalToInternalRow(dy + y2)).copyInterval(sourceRow, sx, sx + w, dx);
+            ensureRowWritable(externalToInternalRow(dy + y2)).copyInterval(sourceRow, sx, sx + w, dx);
         }
     }
 
@@ -596,14 +564,26 @@ public final class TerminalBuffer {
                 "Illegal arguments! blockSet(" + sx + ", " + sy + ", " + w + ", " + h + ", " + val + ", " + mColumns + ", " + mScreenRows + ")");
         }
         for (int y = 0; y < h; y++) {
-            for (int x = 0; x < w; x++)
-                setChar(sx + x, sy + y, val, style);
-            if (sx + w == mColumns && val == ' ') {
-                clearLineWrap(sy + y);
+            int row = externalToInternalRow(sy + y);
+            if (mLines[row] == null && w == mColumns && val == ' ') {
+                mLines[row] = new TerminalRow(mColumns, style);
+            } else if (w > 0) {
+                ensureRowWritable(row).fill(sx, sx + w, val, style);
             }
         }
         if (sx == 0 && sy == 0 && w == mColumns && h == mScreenRows && !mTerminalBitmaps.isEmpty())
             doTerminalBitmapsGC(0);
+    }
+
+    public TerminalRow getRowIfAllocated(int internalRow) {
+        return mLines[internalRow];
+    }
+
+    /** All writes to a published row go through this barrier, including wrap and style changes. */
+    TerminalRow ensureRowWritable(int internalRow) {
+        TerminalRow row = allocateFullLineIfNecessary(internalRow);
+        if (row.mShared) mLines[internalRow] = row = new TerminalRow(row);
+        return row;
     }
 
     public TerminalRow allocateFullLineIfNecessary(int row) {
@@ -623,7 +603,7 @@ public final class TerminalBuffer {
         if (row  < 0 || row >= mScreenRows || column < 0 || column >= mColumns)
             throw new IllegalArgumentException("TerminalBuffer.setChar(): row=" + row + ", column=" + column + ", mScreenRows=" + mScreenRows + ", mColumns=" + mColumns);
         row = externalToInternalRow(row);
-        allocateFullLineIfNecessary(row).setChar(column, codePoint, style, link, allowVariationWidening);
+        ensureRowWritable(row).setChar(column, codePoint, style, link, allowVariationWidening);
     }
 
     boolean canWidenEmojiVariationBase(int column, int row, int expectedBaseCodePoint) {
@@ -640,7 +620,7 @@ public final class TerminalBuffer {
     public void setOrClearEffect(int bits, boolean setOrClear, boolean reverse, boolean rectangular, int leftMargin, int rightMargin, int top, int left,
                                  int bottom, int right) {
         for (int y = top; y < bottom; y++) {
-            TerminalRow line = mLines[externalToInternalRow(y)];
+            TerminalRow line = ensureRowWritable(externalToInternalRow(y));
             int startOfLine = (rectangular || y == top) ? left : leftMargin;
             int endOfLine = (rectangular || y + 1 == bottom) ? right : rightMargin;
             for (int x = startOfLine; x < endOfLine; x++) {
@@ -657,7 +637,7 @@ public final class TerminalBuffer {
                 } else {
                     effect &= ~bits;
                 }
-                line.mStyle[x] = TextStyle.encode(foreColor, backColor, effect);
+                line.setStyle(x, TextStyle.encode(foreColor, backColor, effect));
             }
         }
     }
@@ -692,12 +672,13 @@ public final class TerminalBuffer {
 
     /** Invalidate geometry-bound placements without turning image slices into reflowed text. */
     public synchronized void discardTerminalBitmapPlacements() {
-        for (TerminalRow row : mLines) {
-            if (row == null || !row.mHasTerminalBitmap) continue;
+        for (int i = 0; i < mLines.length; i++) {
+            if (mLines[i] == null || !mLines[i].mHasTerminalBitmap) continue;
+            TerminalRow row = ensureRowWritable(i);
             for (int col = 0; col < mColumns; col++) {
                 if (TextStyle.isTerminalBitmap(row.getStyle(col))) row.setChar(col, ' ', TextStyle.NORMAL);
             }
-            row.mHasTerminalBitmap = false;
+            row.setHasTerminalBitmap(false);
         }
         mTerminalBitmaps.clear();
         mKittyPlacements.clear();
@@ -899,8 +880,9 @@ public final class TerminalBuffer {
 
     private void eraseKittyPlacements(Set<Integer> selected) {
         if (!selected.isEmpty()) {
-            for (TerminalRow row : mLines) {
-                if (row == null || !row.mHasTerminalBitmap) continue;
+            for (int i = 0; i < mLines.length; i++) {
+                if (mLines[i] == null || !mLines[i].mHasTerminalBitmap) continue;
+                TerminalRow row = ensureRowWritable(i);
                 boolean hasBitmap = false;
                 for (int col = 0; col < mColumns; col++) {
                     long style = row.getStyle(col);
@@ -908,7 +890,7 @@ public final class TerminalBuffer {
                     if (selected.contains(TextStyle.getTerminalBitmapNum(style))) row.setChar(col, ' ', TextStyle.NORMAL);
                     else hasBitmap = true;
                 }
-                row.mHasTerminalBitmap = hasBitmap;
+                row.setHasTerminalBitmap(hasBitmap);
             }
             for (int slot : selected) {
                 mKittyPlacements.remove(slot);

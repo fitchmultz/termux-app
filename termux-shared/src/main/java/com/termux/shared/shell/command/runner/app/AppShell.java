@@ -141,7 +141,7 @@ public final class AppShell {
         final AppShell appShell = new AppShell(process, executionCommand, appShellClient);
         if (isSynchronous) {
             try {
-                appShell.executeInner(currentPackageContext);
+                appShell.executeInner(currentPackageContext, true);
             } catch (IllegalThreadStateException | InterruptedException e) {
                 // TODO: Should either of these be handled or returned?
             }
@@ -150,7 +150,10 @@ public final class AppShell {
                 @Override
                 public void run() {
                     try {
-                        appShell.executeInner(currentPackageContext);
+                        boolean capture = executionCommand.resultConfig.isCommandWithPendingResult() ||
+                            (appShellClient != null && appShellClient.needsOutput()) ||
+                            Logger.shouldEnableLoggingForCustomLogLevel(executionCommand.backgroundCustomLogLevel);
+                        appShell.executeInner(currentPackageContext, capture);
                     } catch (IllegalThreadStateException | InterruptedException e) {
                         // TODO: Should either of these be handled or returned?
                     }
@@ -170,15 +173,17 @@ public final class AppShell {
      *
      * @param context The {@link Context} for operations.
      */
-    private void executeInner(@NonNull final Context context) throws IllegalThreadStateException, InterruptedException {
+    private void executeInner(@NonNull final Context context, boolean capture) throws IllegalThreadStateException, InterruptedException {
         mExecutionCommand.mPid = ShellUtils.getPid(mProcess);
 
         Logger.logDebug(LOG_TAG, "Running \"" + mExecutionCommand.getCommandIdAndLabelLogString() + "\" AppShell with pid " + mExecutionCommand.mPid);
 
         // setup stdin, and stdout and stderr gobblers
         DataOutputStream STDIN = new DataOutputStream(mProcess.getOutputStream());
-        StreamGobbler STDOUT = new StreamGobbler(mExecutionCommand.mPid + "-stdout", mProcess.getInputStream(), mExecutionCommand.resultData.stdout, mExecutionCommand.backgroundCustomLogLevel);
-        StreamGobbler STDERR = new StreamGobbler(mExecutionCommand.mPid + "-stderr", mProcess.getErrorStream(), mExecutionCommand.resultData.stderr, mExecutionCommand.backgroundCustomLogLevel);
+        StreamGobbler STDOUT = new StreamGobbler(mExecutionCommand.mPid + "-stdout", mProcess.getInputStream(),
+            capture ? mExecutionCommand.resultData.stdout : null, mExecutionCommand.backgroundCustomLogLevel);
+        StreamGobbler STDERR = new StreamGobbler(mExecutionCommand.mPid + "-stderr", mProcess.getErrorStream(),
+            capture ? mExecutionCommand.resultData.stderr : null, mExecutionCommand.backgroundCustomLogLevel);
 
         // start gobbling
         STDOUT.start();
@@ -359,6 +364,9 @@ public final class AppShell {
 
 
     public interface AppShellClient {
+
+        /** Lifecycle-only clients need no transcript beyond what the command's result requests. */
+        default boolean needsOutput() { return true; }
 
         /**
          * Callback function for when {@link AppShell} exits.

@@ -58,6 +58,16 @@ public final class TerminalPaneLayout extends LinearLayout {
     private enum WidthClass { UNMEASURED, COMPACT, WIDE }
     private WidthClass widthClass = WidthClass.UNMEASURED;
     private float fraction = 0.5f;
+    private final int[] dragOrigin = new int[2];
+    private boolean dragPosted;
+    private float dragFraction;
+    private final Runnable applyDrag = () -> {
+        dragPosted = false;
+        setFraction(dragFraction);
+    };
+    private int styledActive = -1;
+    private boolean styledBoth, styledPaired;
+    private final String[] displayedNames = new String[2];
 
     public TerminalPaneLayout(Context context, AttributeSet attrs) {
         super(context, attrs);
@@ -98,16 +108,26 @@ public final class TerminalPaneLayout extends LinearLayout {
         divider.setBackgroundColor(ContextCompat.getColor(context, R.color.fold_chrome_divider));
         divider.setContentDescription(context.getString(R.string.split_divider_description));
         divider.setOnTouchListener((v, event) -> {
-            if (event.getActionMasked() == MotionEvent.ACTION_DOWN || event.getActionMasked() == MotionEvent.ACTION_MOVE) {
-                getParent().requestDisallowInterceptTouchEvent(true);
-                int[] location = new int[2];
-                getLocationOnScreen(location);
-                float extent = getOrientation() == HORIZONTAL ? getWidth() : getHeight();
-                float position = getOrientation() == HORIZONTAL ? event.getRawX() - location[0] : event.getRawY() - location[1];
-                if (extent > 0) setFraction(position / extent);
-                return true;
+            int action = event.getActionMasked();
+            if (action == MotionEvent.ACTION_DOWN) getParent().requestDisallowInterceptTouchEvent(true);
+            if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_MOVE || action == MotionEvent.ACTION_UP) {
+                getLocationOnScreen(dragOrigin);
+                boolean horizontal = getOrientation() == HORIZONTAL;
+                float extent = horizontal ? getWidth() : getHeight();
+                float position = horizontal ? event.getRawX() - dragOrigin[0] : event.getRawY() - dragOrigin[1];
+                if (extent > 0) {
+                    dragFraction = position / extent;
+                    if (!dragPosted && action != MotionEvent.ACTION_UP) postOnAnimation(applyDrag);
+                    dragPosted = true;
+                }
             }
-            if (event.getActionMasked() == MotionEvent.ACTION_UP) v.performClick();
+            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                if (dragPosted) {
+                    removeCallbacks(applyDrag);
+                    applyDrag.run();
+                }
+                if (action == MotionEvent.ACTION_UP) v.performClick();
+            }
             return true;
         });
         addView(panes[0]);
@@ -250,8 +270,14 @@ public final class TerminalPaneLayout extends LinearLayout {
         menu.show();
     }
 
+    private static float clampFraction(float value) {
+        return Math.max(0.25f, Math.min(0.75f, Float.isNaN(value) ? 0.5f : value));
+    }
+
     public void setFraction(float value) {
-        fraction = Math.max(0.25f, Math.min(0.75f, Float.isNaN(value) ? 0.5f : value));
+        float clamped = clampFraction(value);
+        if (Math.abs(fraction - clamped) < 0.0001f) return;
+        fraction = clamped;
         updateLayout();
     }
 
@@ -279,6 +305,7 @@ public final class TerminalPaneLayout extends LinearLayout {
     }
 
     public void refreshForConfiguration() {
+        styledActive = -1;
         updateHeaderDimensions();
         for (int i = 0; i < 2; i++) {
             if (fontSizesSp[i] > 0f) {
@@ -300,31 +327,45 @@ public final class TerminalPaneLayout extends LinearLayout {
 
     public void setSinglePaneTitle(TextView title) {
         singlePaneTitle = title;
+        styledActive = -1;
         refreshTitles();
     }
 
     public void setSinglePaneChrome(View headerBar, TextView title, View restoreButton) {
         singlePaneHeader = headerBar;
         singlePaneTitle = title;
+        styledActive = -1;
         singlePaneRestore = restoreButton;
         refreshTitles();
     }
 
     public void refreshTitles() {
         Context context = getContext();
-        int accent = ContextCompat.getColor(context, R.color.fold_chrome_accent);
-        int onAccent = ContextCompat.getColor(context, R.color.fold_chrome_on_accent);
-        int inactiveSurface = ContextCompat.getColor(context, R.color.fold_chrome_surface_elevated);
-        int onSurface = ContextCompat.getColor(context, R.color.fold_chrome_on_surface);
         boolean showingBoth = isShowingBoth();
+        boolean styleChanged = styledActive != active || styledBoth != showingBoth || styledPaired != isPaired();
         for (int i = 0; i < 2; i++) {
             TerminalSession session = terminals[i].getCurrentSession();
             String name = session == null ? context.getString(R.string.split_empty) : session.mSessionName;
             if (TextUtils.isEmpty(name) && session != null) name = session.getTitle();
             if (TextUtils.isEmpty(name)) name = context.getString(R.string.split_session);
-            if (singlePaneTitle != null && i == active) singlePaneTitle.setText(name);
+            if (!styleChanged && name.equals(displayedNames[i])) continue;
+            displayedNames[i] = name;
             titles[i].setText((i == active ? "● " : "○ ") + (i == 0 ? "A · " : "B · ") + name);
             titles[i].setContentDescription(context.getString(i == active ? R.string.split_active_pane : R.string.split_focus_pane, name));
+            if (singlePaneTitle != null && i == active) {
+                singlePaneTitle.setText(showingBoth ? context.getString(R.string.application_name) : name);
+                singlePaneTitle.setContentDescription(titles[i].getContentDescription());
+            }
+        }
+        if (!styleChanged) return;
+        styledActive = active;
+        styledBoth = showingBoth;
+        styledPaired = isPaired();
+        int accent = ContextCompat.getColor(context, R.color.fold_chrome_accent);
+        int onAccent = ContextCompat.getColor(context, R.color.fold_chrome_on_accent);
+        int inactiveSurface = ContextCompat.getColor(context, R.color.fold_chrome_surface_elevated);
+        int onSurface = ContextCompat.getColor(context, R.color.fold_chrome_on_surface);
+        for (int i = 0; i < 2; i++) {
             boolean isActiveHeader = i == active;
             headers[i].setBackgroundColor(isActiveHeader ? accent : inactiveSurface);
             int headerForeground = isActiveHeader ? onAccent : onSurface;
@@ -343,10 +384,6 @@ public final class TerminalPaneLayout extends LinearLayout {
         }
         if (singlePaneRestore != null) {
             singlePaneRestore.setVisibility(isPaired() && !showingBoth ? VISIBLE : GONE);
-        }
-        if (singlePaneTitle != null) {
-            if (showingBoth) singlePaneTitle.setText(R.string.application_name);
-            singlePaneTitle.setContentDescription(titles[active].getContentDescription());
         }
     }
 
@@ -393,14 +430,24 @@ public final class TerminalPaneLayout extends LinearLayout {
             (!compact || mode == SplitMode.DUAL_COMPACT_FORCED);
         boolean horizontal = getOrientation() == HORIZONTAL;
         divider.setVisibility(both ? VISIBLE : GONE);
-        divider.setLayoutParams(new LayoutParams(horizontal ? dp(16) : LayoutParams.MATCH_PARENT, horizontal ? LayoutParams.MATCH_PARENT : dp(16)));
+        setGeometry(divider, horizontal ? dp(16) : LayoutParams.MATCH_PARENT,
+            horizontal ? LayoutParams.MATCH_PARENT : dp(16), 0);
         for (int i = 0; i < 2; i++) {
             panes[i].setVisibility(both || i == active ? VISIBLE : GONE);
             float weight = both ? ((i == (reversed ? 1 : 0)) ? fraction : 1 - fraction) : 1;
-            LayoutParams params = new LayoutParams(horizontal ? 0 : LayoutParams.MATCH_PARENT, horizontal ? LayoutParams.MATCH_PARENT : 0, weight);
-            panes[i].setLayoutParams(params);
+            setGeometry(panes[i], horizontal ? 0 : LayoutParams.MATCH_PARENT,
+                horizontal ? LayoutParams.MATCH_PARENT : 0, weight);
         }
         refreshTitles();
+    }
+
+    private static void setGeometry(View view, int width, int height, float weight) {
+        LayoutParams params = (LayoutParams) view.getLayoutParams();
+        if (params.width == width && params.height == height && Math.abs(params.weight - weight) < 0.0001f) return;
+        params.width = width;
+        params.height = height;
+        params.weight = weight;
+        view.setLayoutParams(params);
     }
 
     public Bundle saveState() {
@@ -439,7 +486,8 @@ public final class TerminalPaneLayout extends LinearLayout {
         autoVertical = state.getBoolean("autoVertical");
         if (state.getBoolean("reversed") != reversed) swap();
         setOrientation(state.getInt("orientation") == VERTICAL ? VERTICAL : HORIZONTAL);
-        setFraction(state.getFloat("fraction", 0.5f));
+        fraction = clampFraction(state.getFloat("fraction", 0.5f));
+        updateLayout();
         int index = state.getInt("active") == 1 ? 1 : 0;
         if (terminals[index].getCurrentSession() == null && terminals[1 - index].getCurrentSession() != null) index = 1 - index;
         activate(index, false);

@@ -55,6 +55,28 @@ public class AppShellLifecycleTest {
     }
 
     @Test
+    public void lifecycleOnlyCommandDrainsBothPipesWithoutRetainingOutput() throws Exception {
+        ExecutionCommand command = new ExecutionCommand(1, "/bin/sh",
+            new String[]{"-c", "/usr/bin/head -c 1048576 /dev/zero; /usr/bin/head -c 1048576 /dev/zero >&2"},
+            null, "/", ExecutionCommand.Runner.APP_SHELL.getName(), false);
+        command.backgroundCustomLogLevel = 0;
+        CountDownLatch exited = new CountDownLatch(1);
+        AppShell shell = AppShell.execute(RuntimeEnvironment.getApplication(), command, new AppShell.AppShellClient() {
+            @Override public boolean needsOutput() { return false; }
+            @Override public void onAppShellExited(AppShell completed) { exited.countDown(); }
+        }, HOST_ENVIRONMENT, null, false);
+        assertNotNull(shell);
+        try {
+            assertTrue("Both pipes must drain before completion", exited.await(5, TimeUnit.SECONDS));
+            assertEquals(Integer.valueOf(0), command.resultData.exitCode);
+            assertEquals(0, command.resultData.stdout.length());
+            assertEquals(0, command.resultData.stderr.length());
+        } finally {
+            shell.getProcess().destroyForcibly();
+        }
+    }
+
+    @Test
     public void cancellationPublishesOnlyAfterChildAndReadersFinish() throws Exception {
         ExecutionCommand command = new ExecutionCommand(1, "/bin/sh",
             new String[]{"-c", "while :; do printf 'output\\n'; done"},

@@ -28,14 +28,16 @@ public class EvidenceStoreTest {
         store.get("a").label = "Agent A";
         store.get("a").files.add("/private/evidence/capture.png");
         store.get("b").text = "npm test";
-        assertTrue(store.save("a"));
-        assertTrue(store.save("b"));
+        store.save("a");
+        store.save("b");
+        store.flush();
         EvidenceStore restored = new EvidenceStore(context);
         assertEquals("Explain this screenshot\n/private/evidence/capture.png", restored.get("a").payload());
         assertEquals("npm test", restored.get("b").payload());
         assertEquals(2, restored.savedHandles().size());
         restored.get("b").text = "";
         restored.save("b");
+        restored.flush();
         assertEquals(1, restored.savedHandles().size());
         assertTrue(EvidenceDraft.needsBracketedPaste(restored.get("a").payload()));
         assertTrue(EvidenceDraft.needsBracketedPaste("a\rb"));
@@ -67,7 +69,7 @@ public class EvidenceStoreTest {
         Context context = RuntimeEnvironment.getApplication();
         context.getSharedPreferences("evidence-drafts", 0).edit().clear().commit();
         java.io.File directory = new java.io.File(context.getCacheDir(), "evidence");
-        EvidenceStore store = new EvidenceStore(context, directory, Runnable::run);
+        EvidenceStore store = new EvidenceStore(context, directory, Runnable::run, Runnable::run);
         store.get("a").text = "original";
         store.save("a");
         Uri uri = Uri.parse("content://pictures/photo");
@@ -90,7 +92,7 @@ public class EvidenceStoreTest {
         Context context = RuntimeEnvironment.getApplication();
         context.getSharedPreferences("evidence-drafts", 0).edit().clear().commit();
         java.io.File directory = new java.io.File(context.getCacheDir(), "failed-evidence");
-        EvidenceStore store = new EvidenceStore(context, directory, Runnable::run);
+        EvidenceStore store = new EvidenceStore(context, directory, Runnable::run, Runnable::run);
         store.get("a").text = "original";
         Uri first = Uri.parse("content://pictures/first"), second = Uri.parse("content://pictures/second");
         org.robolectric.Shadows.shadowOf(context.getContentResolver()).registerInputStream(first, new java.io.ByteArrayInputStream(new byte[]{1}));

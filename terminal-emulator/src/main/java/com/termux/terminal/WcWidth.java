@@ -553,8 +553,18 @@ public final class WcWidth {
         return false;
     }
 
-    /** Return the terminal display width of a code point: 0, 1 || 2. */
+    private static final byte[] BMP_WIDTH = new byte[Character.MAX_VALUE + 1];
+
+    static {
+        for (int c = 0; c < BMP_WIDTH.length; c++) BMP_WIDTH[c] = (byte) intervalWidth(c);
+    }
+
+    /** Return the terminal display width of a code point: 0, 1 or 2. */
     public static int width(int ucs) {
+        return (ucs >>> 16) == 0 ? BMP_WIDTH[ucs] : intervalWidth(ucs);
+    }
+
+    static int intervalWidth(int ucs) {
         if (ucs == 0 ||
             ucs == 0x034F ||
             (0x200B <= ucs && ucs <= 0x200F) ||
@@ -589,13 +599,9 @@ public final class WcWidth {
         int codePoint = (Character.isHighSurrogate(c) && index + 1 < limit && Character.isLowSurrogate(chars[index + 1]))
             ? Character.toCodePoint(c, chars[index + 1]) : c;
         int width = width(codePoint);
-        if (width == 1 && isEmojiVariationSequenceBase(codePoint)) {
-            int afterCodePointIndex = index + Character.charCount(codePoint);
-            if (afterCodePointIndex < limit && chars[afterCodePointIndex] == VARIATION_SELECTOR_16) {
-                return 2;
-            }
-        }
-        return width;
+        int next = index + Character.charCount(codePoint);
+        return width == 1 && next < limit && chars[next] == VARIATION_SELECTOR_16
+            && isEmojiVariationSequenceBase(codePoint) ? 2 : width;
     }
 
     /**

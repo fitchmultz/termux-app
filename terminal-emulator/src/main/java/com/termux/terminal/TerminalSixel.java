@@ -2,6 +2,8 @@ package com.termux.terminal;
 
 import android.graphics.Bitmap;
 
+import java.util.Arrays;
+
 /**
  * A terminal sixel received via `DCS q s..s ST` or `DCS P1; P2; P3; q s..s ST`.
  *
@@ -42,6 +44,7 @@ public class TerminalSixel {
 
     protected final int[] mColorMap;
     protected int mColor;
+    private int[] mStrip = new int[SIXEL__LINE_LEN];
 
 
     protected TerminalSixel(TerminalSessionClient client, Bitmap bitmap) {
@@ -167,11 +170,16 @@ public class TerminalSixel {
 
         int bits = codePoint - '?';
         try {
-            for (int column = 0; column < repeat; column++) {
-                for (int bit = 0; bit < SIXEL__LINE_LEN; bit++) {
-                    if ((bits & (1 << bit)) != 0) {
-                        mBitmap.setPixel(mCurX + column, mCurY + bit, mColor);
-                    }
+            if (bits != 0) {
+                // Only write painted rows: clear bits must preserve earlier color passes after '$'.
+                int size = repeat * SIXEL__LINE_LEN;
+                if (mStrip.length < size) mStrip = new int[Math.max(size, mStrip.length * 2)];
+                Arrays.fill(mStrip, 0, size, mColor);
+                while (bits != 0) {
+                    int first = Integer.numberOfTrailingZeros(bits);
+                    int rows = Integer.numberOfTrailingZeros(~(bits >>> first));
+                    mBitmap.setPixels(mStrip, 0, repeat, mCurX, mCurY + first, repeat, rows);
+                    bits &= ~(((1 << rows) - 1) << first);
                 }
             }
         } catch (RuntimeException | OutOfMemoryError e) {

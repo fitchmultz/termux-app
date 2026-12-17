@@ -41,13 +41,20 @@ struct NativeResult {
 };
 thread_local NativeResult result;
 
+static thread_local bool lookupException;
+static int methodLookups;
+static int fieldLookups;
 static jclass JNICALL findClass(JNIEnv*, const char*) {
     return reinterpret_cast<jclass>(1);
 }
 static jmethodID JNICALL getMethodID(JNIEnv*, jclass, const char*, const char*) {
+    if (++methodLookups == 1) {
+        lookupException = true;
+        return nullptr;
+    }
     return reinterpret_cast<jmethodID>(1);
 }
-static jboolean JNICALL exceptionCheck(JNIEnv*) { return JNI_FALSE; }
+static jboolean JNICALL exceptionCheck(JNIEnv*) { return lookupException; }
 static jstring JNICALL newStringUTF(JNIEnv*, const char*) {
     return reinterpret_cast<jstring>(1);
 }
@@ -70,7 +77,17 @@ static JNIEnv environment() {
     static const JNINativeInterface_ functions = [] {
         JNINativeInterface_ table{};
         table.FindClass = findClass;
+        table.NewGlobalRef = [](JNIEnv*, jobject ref) { return ref; };
         table.GetMethodID = getMethodID;
+        table.GetFieldID = [](JNIEnv*, jclass, const char*, const char*) -> jfieldID {
+            if (++fieldLookups == 2) {
+                lookupException = true;
+                return nullptr;
+            }
+            return reinterpret_cast<jfieldID>(1);
+        };
+        table.DeleteGlobalRef = [](JNIEnv*, jobject) {};
+        table.ExceptionClear = [](JNIEnv*) { lookupException = false; };
         table.ExceptionCheck = exceptionCheck;
         table.NewStringUTF = newStringUTF;
         table.NewObjectV = newObjectV;
@@ -164,7 +181,7 @@ static void fragmentedReadStaysWithinArray() {
     auto reader = std::async(std::launch::async, [&] {
         JNIEnv env = environment();
         Java_com_termux_shared_net_socket_local_LocalSocketManager_readNative(
-            &env, nullptr, nullptr, sockets[0], reinterpret_cast<jbyteArray>(&output), 0);
+            &env, nullptr, nullptr, sockets[0], reinterpret_cast<jbyteArray>(&output), 0, 8, 0, JNI_TRUE);
         return result;
     });
     // Observe completion, not queue emptiness: recv can still copy newly arriving data before returning.
@@ -186,7 +203,44 @@ static void fragmentedReadStaysWithinArray() {
     std::cout << "PASS fragmented JNI read stays within array and leaves remaining byte\n";
 }
 
+static void shortReadAndOffsetSend() {
+    JNIEnv env = environment();
+    int sockets[2];
+    assert(socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) == 0);
+    ByteArray input{{'x', 'A', 0, 'y'}};
+    ByteArray output{{'1', '2', '3', '4', '5'}};
+    Java_com_termux_shared_net_socket_local_LocalSocketManager_sendNative(
+        &env, nullptr, nullptr, sockets[1], reinterpret_cast<jbyteArray>(&input), 1, 2, 0);
+    assert(result.retval == 0);
+    // Keep the peer open: a fill-buffer read would hang waiting for a third byte.
+    Java_com_termux_shared_net_socket_local_LocalSocketManager_readNative(
+        &env, nullptr, nullptr, sockets[0], reinterpret_cast<jbyteArray>(&output), 1, 3, 0, JNI_FALSE);
+    assert(result.retval == 0 && result.data == 2);
+    assert(output.bytes == std::vector<jbyte>({'1', 'A', 0, '4', '5'}));
+    Java_com_termux_shared_net_socket_local_LocalSocketManager_readNative(
+        &env, nullptr, nullptr, sockets[0], reinterpret_cast<jbyteArray>(&output), 0, 5, 1, JNI_FALSE);
+    assert(result.retval == -1);
+    close(sockets[0]);
+    close(sockets[1]);
+    std::cout << "PASS short JNI read, offset send, NUL and deadline\n";
+}
+
 int main(int argc, char** argv) {
+    JNIEnv env = environment();
+    assert(!getJniResult(&env, nullptr));
+    assert(!lookupException);
+    assert(getJniResult(&env, nullptr));
+    assert(getJniResult(&env, nullptr));
+    assert(methodLookups == 2);
+    assert(!peerIds.ensure(&env));
+    assert(!lookupException);
+    assert(peerIds.ensure(&env));
+    assert(peerIds.ensure(&env));
+    assert(fieldLookups == 7);
+    std::cout << "PASS failed JNI lookups clear exceptions, retry and cache on success\n";
     if (argc == 1 || std::string(argv[1]) == "close") closeWakesBlockedAccept();
-    if (argc == 1 || std::string(argv[1]) == "read") fragmentedReadStaysWithinArray();
+    if (argc == 1 || std::string(argv[1]) == "read") {
+        fragmentedReadStaysWithinArray();
+        shortReadAndOffsetSend();
+    }
 }
