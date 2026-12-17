@@ -49,29 +49,24 @@ public class TermuxNotificationUtils {
      * @param currentPackageContext The {@link Context} of current package.
      * @param termuxPackageContext The {@link Context} of termux package.
      * @param channelId The channel id for the notification.
-     * @param priority The priority for the notification.
      * @param title The title for the notification.
      * @param notificationText The second line text of the notification.
      * @param notificationBigText The full text of the notification that may optionally be styled.
      * @param contentIntent The {@link PendingIntent} which should be sent when notification is clicked.
      * @param deleteIntent The {@link PendingIntent} which should be sent when notification is deleted.
-     * @param notificationMode The notification mode. It must be one of {@code NotificationUtils.NOTIFICATION_MODE_*}.
      * @return Returns the {@link Notification.Builder}.
      */
     @Nullable
     public static Notification.Builder getTermuxOrPluginAppNotificationBuilder(final Context currentPackageContext,
                                                                                  final Context termuxPackageContext,
                                                                                  final String channelId,
-                                                                                 final int priority,
                                                                                  final CharSequence title,
                                                                                  final CharSequence notificationText,
                                                                                  final CharSequence notificationBigText,
                                                                                  final PendingIntent contentIntent,
-                                                                                 final PendingIntent deleteIntent,
-                                                                                 final int notificationMode) {
-        Notification.Builder builder =  NotificationUtils.geNotificationBuilder(termuxPackageContext,
-            channelId, priority,
-            title, notificationText, notificationBigText, contentIntent, deleteIntent, notificationMode);
+                                                                                 final PendingIntent deleteIntent) {
+        Notification.Builder builder = NotificationUtils.getNotificationBuilder(termuxPackageContext,
+            channelId, title, notificationText, notificationBigText, contentIntent, deleteIntent);
 
         if (builder == null)  return null;
 

@@ -1,1 +1,15 @@
+dependencyResolutionManagement {
+    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+    repositories {
+        google()
+        mavenCentral()
+        maven {
+            url = uri("https://jitpack.io")
+            content {
+                includeGroup("com.termux")
+            }
+        }
+    }
+}
+
 include ':app', ':termux-shared', ':terminal-emulator', ':terminal-view'

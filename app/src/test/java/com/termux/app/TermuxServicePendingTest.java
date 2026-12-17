@@ -5,6 +5,8 @@ import android.app.PendingIntent;
 import android.content.Intent;
 import android.net.Uri;
 
+import com.termux.app.event.SystemEventReceiver;
+import com.termux.shared.file.FileUtils;
 import com.termux.shared.shell.command.ExecutionCommand;
 import com.termux.shared.termux.TermuxConstants.TERMUX_APP.TERMUX_SERVICE;
 import com.termux.shared.termux.settings.properties.TermuxAppSharedProperties;
@@ -19,10 +21,17 @@ import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
+import org.robolectric.annotation.Implementation;
+import org.robolectric.annotation.Implements;
 import org.robolectric.util.ReflectionHelpers;
 import org.robolectric.util.ReflectionHelpers.ClassParameter;
 
 import java.lang.reflect.Constructor;
+import java.nio.file.Path;
+import java.time.Instant;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 
 import static org.junit.Assert.*;
 
@@ -59,6 +68,31 @@ public class TermuxServicePendingTest {
 
     private void shutdown() {
         ReflectionHelpers.callInstanceMethod(service, "killAllTermuxExecutionCommands");
+    }
+
+    @Implements(value = FileUtils.class, isInAndroidSdk = false)
+    public static class CleanupThread {
+        static CompletableFuture<Thread> worker = new CompletableFuture<>();
+        static CompletableFuture<BooleanSupplier> cancelled = new CompletableFuture<>();
+
+        @Implementation protected static void deleteDirectoryContentsBefore(Path root, Instant cutoff, BooleanSupplier cancel) {
+            worker.complete(Thread.currentThread());
+            cancelled.complete(cancel);
+        }
+    }
+
+    @Test @Config(shadows = CleanupThread.class)
+    public void destroyWalksTemporaryFilesOffTheServiceThread() throws Exception {
+        CleanupThread.worker = new CompletableFuture<>();
+        CleanupThread.cancelled = new CompletableFuture<>();
+        SystemEventReceiver.registerPackageUpdateEvents(service);
+        service.onDestroy();
+        assertNotSame(Thread.currentThread(), CleanupThread.worker.get(3, TimeUnit.SECONDS));
+        BooleanSupplier cancel = CleanupThread.cancelled.get(3, TimeUnit.SECONDS);
+        assertFalse(cancel.getAsBoolean());
+        TermuxShellManager.init(service);
+        Robolectric.buildService(TermuxService.class).create();
+        assertTrue(cancel.getAsBoolean());
     }
 
     @Test public void rejectedCreateModesRetireBothRunnersBeforeShutdown() {

@@ -215,13 +215,12 @@ public final class TermuxPropertyConstants {
 
 
     /**
-     * Defines the key for how many days old the access time should be of files that should be
-     * deleted from $TMPDIR on termux exit.
-     * `-1` for none, `0` for all and `> 0` for x days.
+     * On exit, delete $TMPDIR entries last modified strictly more than this many days ago.
+     * -1 disables cleanup; 0 clears the contents present at exit.
      */
     public static final String KEY_DELETE_TMPDIR_FILES_OLDER_THAN_X_DAYS_ON_EXIT =  "delete-tmpdir-files-older-than-x-days-on-exit"; // Default: "delete-tmpdir-files-older-than-x-days-on-exit"
     public static final int IVALUE_DELETE_TMPDIR_FILES_OLDER_THAN_X_DAYS_ON_EXIT_MIN = -1;
-    public static final int IVALUE_DELETE_TMPDIR_FILES_OLDER_THAN_X_DAYS_ON_EXIT_MAX = 100000;
+    public static final int IVALUE_DELETE_TMPDIR_FILES_OLDER_THAN_X_DAYS_ON_EXIT_MAX = Integer.MAX_VALUE;
     public static final int DEFAULT_IVALUE_DELETE_TMPDIR_FILES_OLDER_THAN_X_DAYS_ON_EXIT = 3;
 
 

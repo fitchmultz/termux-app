@@ -116,7 +116,7 @@ else
 fi
 
 EXTRA_GRADLE_FLAGS=(--build-cache)
-BOOTSTRAP_ZIP="app/build/bootstrap/bootstrap-aarch64.zip"
+BOOTSTRAP_ZIP="app/build/generated/bootstrap-assets/bootstrap-aarch64.zip"
 if [ "$REBUILD_BOOTSTRAP" -eq 1 ]; then
   rm -f "$BOOTSTRAP_ZIP"
 fi

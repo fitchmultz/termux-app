@@ -1,0 +1,6 @@
+{
+  global:
+    Java_com_termux_shared_net_socket_local_*;
+  local:
+    *;
+};

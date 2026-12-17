@@ -6,6 +6,7 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
+import android.os.VibratorManager;
 
 import com.termux.shared.logger.Logger;
 
@@ -19,7 +20,8 @@ public class BellHandler {
         if (instance == null) {
             synchronized (lock) {
                 if (instance == null) {
-                    instance = new BellHandler((Vibrator) context.getApplicationContext().getSystemService(Context.VIBRATOR_SERVICE));
+                    VibratorManager manager = context.getApplicationContext().getSystemService(VibratorManager.class);
+                    instance = new BellHandler(manager == null ? null : manager.getDefaultVibrator());
                 }
             }
         }

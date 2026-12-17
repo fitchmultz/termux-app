@@ -46,6 +46,7 @@ import androidx.annotation.Nullable;
 
 import com.termux.terminal.KeyHandler;
 import com.termux.terminal.TerminalEmulator;
+import com.termux.terminal.TerminalRendererState;
 import com.termux.terminal.TerminalSession;
 import com.termux.view.textselection.TextSelectionCursorController;
 
@@ -125,6 +126,7 @@ public final class TerminalView extends View {
     private MouseScrollAnchor mMouseScrollAnchor;
 
     final Scroller mScroller;
+    private final Runnable mFlingFrame = this::advanceFling;
 
     /** What was left in from scrolling movement. */
     float mScrollRemainder;
@@ -405,7 +407,11 @@ public final class TerminalView extends View {
 
     private final AutoFillRequest mAutoFill = new AutoFillRequest();
 
-    private final boolean mAccessibilityEnabled;
+    private final AccessibilityManager mAccessibilityManager;
+    private final AccessibilityManager.AccessibilityStateChangeListener mAccessibilityListener =
+        this::onAccessibilityStateChanged;
+    private boolean mAccessibilityEnabled;
+    private boolean mAccessibilityTextDirty;
 
     /** The {@link KeyEvent} is generated from a virtual keyboard, like manually with the {@link KeyEvent#KeyEvent(int, int)} constructor. */
     public final static int KEY_EVENT_SOURCE_VIRTUAL_KEYBOARD = KeyCharacterMap.VIRTUAL_KEYBOARD; // -1
@@ -502,20 +508,7 @@ public final class TerminalView extends View {
                 float SCALE = 0.25f;
                 mScroller.fling(0, mTopRow, 0, -(int) (velocityY * SCALE), 0, 0, -mEmulator.getScreen().getActiveTranscriptRows(), 0);
 
-                postOnAnimation(new Runnable() {
-                    @Override
-                    public void run() {
-                        if (mEmulator == null || mEmulator.isMouseTrackingActive()) {
-                            mScroller.abortAnimation();
-                            return;
-                        }
-                        if (mScroller.isFinished()) return;
-                        boolean more = mScroller.computeScrollOffset();
-                        int newY = mScroller.getCurrY();
-                        doScroll(e2, newY - mTopRow);
-                        if (more) postOnAnimation(this);
-                    }
-                });
+                postOnAnimation(mFlingFrame);
 
                 return true;
             }
@@ -552,8 +545,7 @@ public final class TerminalView extends View {
             }
         });
         mScroller = new Scroller(context);
-        AccessibilityManager am = (AccessibilityManager) context.getSystemService(Context.ACCESSIBILITY_SERVICE);
-        mAccessibilityEnabled = am.isEnabled();
+        mAccessibilityManager = context.getSystemService(AccessibilityManager.class);
     }
 
 
@@ -596,6 +588,7 @@ public final class TerminalView extends View {
         setTerminalCursorBlinkerState(false, true);
         mTermSession = session;
         mEmulator = null;
+        setContentDescription(null);
         mCombiningAccent = NO_COMBINING_ACCENT;
         // Do not overwrite either session's cached offset before updateSize() restores it.
         setTopRow(0);
@@ -617,7 +610,34 @@ public final class TerminalView extends View {
         MotionEvent cancel = MotionEvent.obtain(now, now, MotionEvent.ACTION_CANCEL, 0, 0, 0);
         mGestureRecognizer.onTouchEvent(cancel);
         cancel.recycle();
+        stopFling();
+    }
+
+    private void stopFling() {
+        if (mScroller.isFinished()) return;
+        removeCallbacks(mFlingFrame);
         mScroller.abortAnimation();
+        setFrameContentVelocity(0);
+    }
+
+    private void advanceFling() {
+        if (mScroller.isFinished()) {
+            setFrameContentVelocity(0f);
+            return;
+        }
+        if (mEmulator == null || mEmulator.isMouseTrackingActive()) {
+            stopFling();
+            return;
+        }
+        boolean more = mScroller.computeScrollOffset();
+        doScroll(null, mScroller.getCurrY() - mTopRow);
+        if (more && !mScroller.isFinished()) {
+            // The scroller runs in transcript rows; Android expects pixels per second.
+            setFrameContentVelocity(Math.abs(mScroller.getCurrVelocity()) * mRenderer.getFontLineSpacing());
+            postOnAnimation(mFlingFrame);
+        } else {
+            setFrameContentVelocity(0f);
+        }
     }
 
     /** Match the selected IME, not a device model: other keyboards retain their normal context. */
@@ -999,6 +1019,7 @@ public final class TerminalView extends View {
     public void onScreenUpdated(boolean skipScrolling) {
         pruneKittyKeyPresses();
         if (mEmulator == null) return;
+        mAccessibilityTextDirty = true;
         if (mEmulator.isSynchronizedOutputActive()) {
             // Lifecycle refreshes may redraw the completed snapshot, but must not consume live state.
             invalidate();
@@ -1045,7 +1066,6 @@ public final class TerminalView extends View {
         mEmulator.clearScrollCounter();
 
         invalidate();
-        if (mAccessibilityEnabled) setContentDescription(getText());
     }
 
     /** This must be called by the hosting activity in {@link Activity#onContextMenuClosed(Menu)}
@@ -1120,19 +1140,18 @@ public final class TerminalView extends View {
 
     /** Perform a scroll, either from dragging the screen or by scrolling a mouse wheel. */
     void doScroll(MotionEvent event, int rowsDown) {
+        if (rowsDown == 0) return;
         if (mEmulator.isMouseTrackingActive()) {
             doMouseScroll(event, rowsDown, TerminalEmulator.MOUSE_WHEELUP_BUTTON, TerminalEmulator.MOUSE_WHEELDOWN_BUTTON);
-            return;
-        }
-        boolean up = rowsDown < 0;
-        int amount = Math.abs(rowsDown);
-        for (int i = 0; i < amount; i++) {
-            if (mEmulator.isAlternateBufferActive()) {
-                // Send up and down key events for scrolling, which is what some terminals do to make scroll work in
-                // e.g. less, which shifts to the alt screen without mouse handling.
-                handleKeyCode(up ? KeyEvent.KEYCODE_DPAD_UP : KeyEvent.KEYCODE_DPAD_DOWN, 0);
-            } else {
-                setTopRow(Math.min(0, Math.max(-(mEmulator.getScreen().getActiveTranscriptRows()), mTopRow + (up ? -1 : 1))));
+        } else if (mEmulator.isAlternateBufferActive()) {
+            // Pagers such as less need an individual arrow key for each row.
+            int key = rowsDown < 0 ? KeyEvent.KEYCODE_DPAD_UP : KeyEvent.KEYCODE_DPAD_DOWN;
+            for (int i = 0; i < Math.abs(rowsDown); i++) handleKeyCode(key, 0);
+        } else {
+            int oldest = -mEmulator.getScreen().getActiveTranscriptRows();
+            int top = (int) Math.max(oldest, Math.min(0, (long) mTopRow + rowsDown));
+            if (top != mTopRow) {
+                setTopRow(top);
                 if (!awakenScrollBars()) invalidate();
             }
         }
@@ -1163,6 +1182,7 @@ public final class TerminalView extends View {
     public boolean onTouchEvent(MotionEvent event) {
         if (mEmulator == null) return true;
         final int action = event.getAction();
+        if (action == MotionEvent.ACTION_DOWN) stopFling();
 
         if (isSelectingText()) {
             updateFloatingToolbarVisibility(event);
@@ -1696,6 +1716,14 @@ public final class TerminalView extends View {
             }
 
             mRenderer.render(mEmulator, canvas, mTopRow, sel[0], sel[1], sel[2], sel[3]);
+            if (mAccessibilityEnabled && mAccessibilityTextDirty && isAttachedToWindow() && isShown()) {
+                mAccessibilityTextDirty = false;
+                TerminalRendererState state = mEmulator.getRendererState();
+                // A completed synchronized frame has no transcript, just as in TerminalRenderer.
+                int top = Math.max(mTopRow, -state.getScreen().getActiveTranscriptRows());
+                setContentDescription(state.getScreen().getSelectedText(0, top, state.getColumns(),
+                    top + state.getRows() - 1));
+            }
 
             // render the text selection handles
             renderTextSelection();
@@ -1711,8 +1739,11 @@ public final class TerminalView extends View {
         return mTermSession;
     }
 
-    private CharSequence getText() {
-        return mEmulator.getScreen().getSelectedText(0, mTopRow, mEmulator.mColumns, mTopRow + mEmulator.mRows);
+    private void onAccessibilityStateChanged(boolean enabled) {
+        mAccessibilityEnabled = enabled;
+        mAccessibilityTextDirty = enabled;
+        if (enabled) invalidate();
+        else setContentDescription(null);
     }
 
     public int getCursorX(float x) {
@@ -1739,6 +1770,7 @@ public final class TerminalView extends View {
     }
 
     public void setTopRow(int topRow) {
+        if (mTopRow != topRow) mAccessibilityTextDirty = true;
         mTopRow = topRow;
         if (mEmulator != null) mEmulator.setTopRow(topRow);
     }
@@ -1836,10 +1868,10 @@ public final class TerminalView extends View {
     public synchronized void cancelRequestAutoFill() {
         if (mAutoFill.type == AUTOFILL_TYPE_NONE) return;
 
+        resetAutoFill();
         try {
             AutofillManager autofillManager = getAutoFillManagerService();
             if (autofillManager != null && autofillManager.isEnabled()) {
-                resetAutoFill();
                 autofillManager.cancel();
             }
         } catch (Exception e) {
@@ -2106,6 +2138,8 @@ public final class TerminalView extends View {
     @Override
     protected void onAttachedToWindow() {
         super.onAttachedToWindow();
+        mAccessibilityManager.addAccessibilityStateChangeListener(mAccessibilityListener);
+        onAccessibilityStateChanged(mAccessibilityManager.isEnabled());
 
         if (mTextSelectionCursorController != null) {
             getViewTreeObserver().addOnTouchModeChangeListener(mTextSelectionCursorController);
@@ -2114,6 +2148,8 @@ public final class TerminalView extends View {
 
     @Override
     protected void onDetachedFromWindow() {
+        mAccessibilityManager.removeAccessibilityStateChangeListener(mAccessibilityListener);
+        stopFling();
         super.onDetachedFromWindow();
         clearKittyKeyPresses();
         invalidateInputConnection();

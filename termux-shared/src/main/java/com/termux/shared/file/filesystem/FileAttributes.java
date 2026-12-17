@@ -65,7 +65,6 @@ public class FileAttributes {
     // created lazily
     private volatile String owner;
     private volatile String group;
-    private volatile FileKey key;
 
     private FileAttributes(String filePath) {
         this.filePath = filePath;
@@ -225,17 +224,6 @@ public class FileAttributes {
 
     public long size() {
         return st_size;
-    }
-
-    public FileKey fileKey() {
-        if (key == null) {
-            synchronized (this) {
-                if (key == null) {
-                    key = new FileKey(st_dev, st_ino);
-                }
-            }
-        }
-        return key;
     }
 
     public String owner() {

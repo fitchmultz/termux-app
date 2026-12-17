@@ -6,9 +6,12 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.view.InputDevice;
 import android.view.MotionEvent;
+import android.view.View;
+import android.view.accessibility.AccessibilityManager;
 
 import com.termux.shared.termux.terminal.TermuxTerminalSessionClientBase;
 import com.termux.shared.termux.terminal.TermuxTerminalViewClientBase;
+import com.termux.terminal.TerminalBuffer;
 import com.termux.terminal.TerminalEmulator;
 import com.termux.terminal.TerminalOutput;
 
@@ -22,10 +25,17 @@ import org.robolectric.Shadows;
 import org.robolectric.android.controller.ActivityController;
 import org.robolectric.annotation.Config;
 import org.robolectric.annotation.GraphicsMode;
+import org.robolectric.annotation.Implementation;
+import org.robolectric.annotation.Implements;
 import org.robolectric.annotation.LooperMode;
+import org.robolectric.annotation.RealObject;
+import org.robolectric.shadow.api.Shadow;
+import org.robolectric.shadows.ShadowSystemClock;
+import org.robolectric.util.ReflectionHelpers;
 
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.Assert.*;
@@ -35,6 +45,22 @@ import static org.junit.Assert.*;
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @LooperMode(LooperMode.Mode.PAUSED)
 public class TerminalViewMouseTest {
+    @Implements(value = TerminalBuffer.class, isInAndroidSdk = false)
+    public static class CountingBuffer {
+        @RealObject private TerminalBuffer buffer;
+        int selections, historyReads;
+
+        @Implementation protected String getSelectedText(int x1, int y1, int x2, int y2) {
+            selections++;
+            return buffer.getSelectedText(x1, y1, x2, y2, true);
+        }
+
+        @Implementation protected int getActiveTranscriptRows() {
+            historyReads++;
+            return Shadow.directlyOn(buffer, TerminalBuffer.class, "getActiveTranscriptRows");
+        }
+    }
+
     private final RecordingOutput output = new RecordingOutput();
     private TerminalView view;
     private ActivityController<Activity> activity;
@@ -166,6 +192,140 @@ public class TerminalViewMouseTest {
         for (int i = 0; i < 60; i++) input("row\r\n");
         view.onScreenUpdated();
         assertTrue(view.mEmulator.getScreen().getActiveTranscriptRows() > 0);
+    }
+
+    @Test
+    @Config(shadows = CountingBuffer.class)
+    public void scrollClampsOncePerDelta() {
+        prepareScrollback();
+        int oldest = -view.mEmulator.getScreen().getActiveTranscriptRows();
+        CountingBuffer buffer = Shadow.extract(view.mEmulator.getScreen());
+        buffer.historyReads = 0;
+        view.doScroll(null, -100);
+        assertEquals(oldest, view.getTopRow());
+        assertEquals(1, buffer.historyReads);
+        view.doScroll(null, 100);
+        assertEquals(0, view.getTopRow());
+        assertEquals(2, buffer.historyReads);
+    }
+
+    private void frame() {
+        Shadows.shadowOf(Looper.getMainLooper()).idleFor(32, TimeUnit.MILLISECONDS);
+    }
+
+    @Test
+    @Config(shadows = CountingBuffer.class)
+    public void accessibilityBuildsOnlyOncePerVisibleFrameAndUsesCompletedOutput() {
+        AccessibilityManager manager = activity.get().getSystemService(AccessibilityManager.class);
+        Shadows.shadowOf(manager).setEnabled(true);
+        CountingBuffer buffer = Shadow.extract(view.mEmulator.getScreen());
+        input("first");
+        view.onScreenUpdated();
+        input(" second");
+        view.onScreenUpdated();
+        assertEquals(0, buffer.selections);
+        frame();
+        assertEquals(1, buffer.selections);
+        assertEquals("first second", view.getContentDescription().toString().trim());
+
+        view.setVisibility(View.GONE);
+        input(" third");
+        view.onScreenUpdated();
+        view.onScreenUpdated();
+        frame();
+        assertEquals(1, buffer.selections);
+        view.setVisibility(View.VISIBLE);
+        frame();
+        assertEquals(2, buffer.selections);
+        assertEquals("first second third", view.getContentDescription().toString().trim());
+
+        input(" completed");
+        view.onScreenUpdated();
+        input("\033[?2026h pending");
+        frame();
+        assertEquals("first second third completed", view.getContentDescription().toString().trim());
+        input("\033[?2026l");
+        view.onScreenUpdated();
+        frame();
+        assertTrue(view.getContentDescription().toString().contains("pending"));
+
+        Shadows.shadowOf(manager).setEnabled(false);
+        int before = buffer.selections;
+        input(" disabled");
+        view.onScreenUpdated();
+        frame();
+        assertEquals(before, buffer.selections);
+    }
+
+    @Test
+    @Config(shadows = CountingBuffer.class)
+    public void accessibilityFollowsScrollAndCatchesUpAfterReattach() {
+        Shadows.shadowOf(activity.get().getSystemService(AccessibilityManager.class)).setEnabled(true);
+        for (int i = 0; i < 40; i++) input("row " + i + "\r\n");
+        view.onScreenUpdated();
+        frame();
+        assertTrue(view.getContentDescription().toString().startsWith("row 17\n"));
+        view.doScroll(null, -10);
+        frame();
+        assertEquals(24, view.getContentDescription().toString().split("\n").length);
+        assertTrue(view.getContentDescription().toString().startsWith("row 7\n"));
+
+        CountingBuffer buffer = Shadow.extract(view.mEmulator.getScreen());
+        activity.get().setContentView(new View(activity.get()));
+        int before = buffer.selections;
+        input("detached");
+        view.onScreenUpdated();
+        frame();
+        assertEquals(before, buffer.selections);
+        activity.get().setContentView(view);
+        frame();
+        assertTrue(view.getContentDescription().toString().endsWith("detached"));
+    }
+
+    private void runFlingFrame(int elapsedMillis) {
+        // Run exactly one frame without draining the animation to completion.
+        Runnable flingFrame = ReflectionHelpers.getField(view, "mFlingFrame");
+        view.removeCallbacks(flingFrame);
+        ShadowSystemClock.advanceBy(Duration.ofMillis(elapsedMillis));
+        flingFrame.run();
+    }
+
+    @Test
+    public void naturalFlingCompletionAppliesFinalRowAndClearsVelocity() {
+        prepareScrollback();
+        MotionEvent up = event(1, MotionEvent.ACTION_UP, 2.5f, 3.5f, InputDevice.SOURCE_TOUCHSCREEN);
+        view.mGestureRecognizer.mListener.onFling(up, 0, 2000);
+        up.recycle();
+        runFlingFrame(16);
+        assertTrue(view.getFrameContentVelocity() > 0f);
+        int destination = view.mScroller.getFinalY();
+        assertTrue(view.getTopRow() > destination);
+        runFlingFrame(view.mScroller.getDuration());
+        assertTrue(view.mScroller.isFinished());
+        assertEquals(destination, view.getTopRow());
+        assertEquals(0f, view.getFrameContentVelocity(), 0f);
+    }
+
+    @Test
+    public void touchStopsFlingAndAllowsImmediateRefling() {
+        prepareScrollback();
+        MotionEvent up = event(1, MotionEvent.ACTION_UP, 2.5f, 3.5f, InputDevice.SOURCE_TOUCHSCREEN);
+        view.mGestureRecognizer.mListener.onFling(up, 0, 2000);
+        assertFalse(view.mScroller.isFinished());
+        runFlingFrame(16);
+        assertTrue(view.getTopRow() < 0);
+        assertFalse("The first fling must still be moving", view.mScroller.isFinished());
+        assertEquals(Math.abs(view.mScroller.getCurrVelocity()) * view.mRenderer.getFontLineSpacing(),
+            view.getFrameContentVelocity(), 0.01f);
+        MotionEvent down = event(2, MotionEvent.ACTION_DOWN, 2.5f, 3.5f, InputDevice.SOURCE_TOUCHSCREEN);
+        view.onTouchEvent(down);
+        down.recycle();
+        assertTrue(view.mScroller.isFinished());
+        assertEquals(0, view.getFrameContentVelocity(), 0);
+        view.mGestureRecognizer.mListener.onFling(up, 0, -2000);
+        up.recycle();
+        assertFalse(view.mScroller.isFinished());
+        assertEquals(0, view.mScroller.getFinalY());
     }
 
     @Test

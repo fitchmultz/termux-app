@@ -11,6 +11,7 @@ import android.webkit.WebViewClient;
 import android.widget.ProgressBar;
 import android.widget.RelativeLayout;
 
+import androidx.activity.OnBackPressedCallback;
 import androidx.appcompat.app.AppCompatActivity;
 
 import com.termux.shared.termux.TermuxConstants;
@@ -33,6 +34,12 @@ public final class HelpActivity extends AppCompatActivity {
         progressLayout.addView(progressBar);
 
         mWebView = new WebView(this);
+        OnBackPressedCallback history = new OnBackPressedCallback(false) {
+            @Override public void handleOnBackPressed() {
+                mWebView.goBack();
+            }
+        };
+        getOnBackPressedDispatcher().addCallback(this, history);
         WebSettings settings = mWebView.getSettings();
         settings.setCacheMode(WebSettings.LOAD_NO_CACHE);
         setContentView(progressLayout);
@@ -59,8 +66,15 @@ public final class HelpActivity extends AppCompatActivity {
             }
 
             @Override
+            public void doUpdateVisitedHistory(WebView view, String url, boolean isReload) {
+                if (view == mWebView) history.setEnabled(view.canGoBack());
+            }
+
+            @Override
             public void onPageFinished(WebView view, String url) {
-                if (view == mWebView) setContentView(view);
+                if (view != mWebView) return;
+                history.setEnabled(view.canGoBack());
+                setContentView(view);
             }
         });
         mWebView.loadUrl(TermuxConstants.TERMUX_WIKI_URL);
@@ -80,14 +94,4 @@ public final class HelpActivity extends AppCompatActivity {
         }
         super.onDestroy();
     }
-
-    @Override
-    public void onBackPressed() {
-        if (mWebView.canGoBack()) {
-            mWebView.goBack();
-        } else {
-            super.onBackPressed();
-        }
-    }
-
 }

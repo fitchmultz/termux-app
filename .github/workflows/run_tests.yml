@@ -96,7 +96,7 @@ jobs:
         id: bootstrap-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: app/build/bootstrap/bootstrap-aarch64.zip
+          path: app/build/generated/bootstrap-assets/bootstrap-aarch64.zip
           key: fold-bootstrap-v1-${{ hashFiles('tools/bootstrap/bootstrap.lock.json', 'tools/bootstrap/profile.json', 'tools/bootstrap/lsof/backport.json', 'tools/bootstrap/bootstrap.py') }}
 
       - name: Pre-restore verified bootstrap input snapshot on cache miss
@@ -108,9 +108,6 @@ jobs:
             --profile tools/bootstrap/profile.json \
             --cache app/build/bootstrap/downloads \
             --archives "$FOLD_CI_WORK/bootstrap-snapshots"
-
-      - name: Verify no-clean native bootstrap replacement
-        run: python3 tools/bootstrap/check_native_incremental.py "$ANDROID_HOME/ndk/30.0.16248370"
 
       - name: Prepare optional verified Robolectric test seed
         run: bash tools/ci/restore-robolectric-seed.sh

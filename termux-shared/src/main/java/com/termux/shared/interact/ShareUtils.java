@@ -1,6 +1,5 @@
 package com.termux.shared.interact;
 
-import android.Manifest;
 import android.app.Activity;
 import android.content.ActivityNotFoundException;
 import android.content.ClipData;
@@ -10,8 +9,8 @@ import android.content.Intent;
 import android.net.Uri;
 import android.os.Environment;
 
+import androidx.activity.result.ActivityResultLauncher;
 import androidx.annotation.Nullable;
-import androidx.appcompat.app.AppCompatActivity;
 
 import com.termux.shared.R;
 import com.termux.shared.data.DataUtils;
@@ -177,36 +176,27 @@ public class ShareUtils {
     /**
      * Save a file at the path.
      *
-     * If if path is under {@link Environment#getExternalStorageDirectory()}
-     * or `/sdcard` and storage permission is missing, it will be requested if {@code context} is an
-     * instance of {@link Activity} or {@link AppCompatActivity} and {@code storagePermissionRequestCode}
-     * is `>=0` and the function will automatically return. The caller should call this function again
-     * if user granted the permission.
+     * For external storage, a nonnegative request code opens all-files access settings if needed.
+     * Retry with a negative code on return to recheck access without reopening settings.
      *
      * @param context The context for operations.
      * @param label The label for file.
      * @param filePath The path to save the file.
      * @param text The text to write to file.
      * @param showToast If set to {@code true}, then a toast is shown if saving to file is successful.
-     * @param storagePermissionRequestCode The request code to use while asking for permission.
+     * @param storageSettingsLauncher Optional Activity Result launcher to request all-files access; null rechecks without prompting.
      */
-    public static void saveTextToFile(final Context context, final String label, final String filePath, final String text, final boolean showToast, final int storagePermissionRequestCode) {
+    public static void saveTextToFile(final Context context, final String label, final String filePath, final String text, final boolean showToast,
+                                      @Nullable final ActivityResultLauncher<Intent> storageSettingsLauncher) {
         if (context == null || filePath == null || filePath.isEmpty() || text == null) return;
 
         // If path is under primary external storage directory, then check for missing permissions.
-        if ((FileUtils.isPathInDirPath(filePath, Environment.getExternalStorageDirectory().getAbsolutePath(), true) ||
-            FileUtils.isPathInDirPath(filePath, "/sdcard", true)) &&
-            !PermissionUtils.checkPermission(context, Manifest.permission.WRITE_EXTERNAL_STORAGE)) {
-            Logger.logErrorAndShowToast(context, LOG_TAG, context.getString(R.string.msg_storage_permission_not_granted));
-
-            if (storagePermissionRequestCode >= 0) {
-                if (context instanceof AppCompatActivity)
-                    PermissionUtils.requestPermission(((AppCompatActivity) context), Manifest.permission.WRITE_EXTERNAL_STORAGE, storagePermissionRequestCode);
-                else if (context instanceof Activity)
-                    PermissionUtils.requestPermission(((Activity) context), Manifest.permission.WRITE_EXTERNAL_STORAGE, storagePermissionRequestCode);
-            }
-
-            return;
+        if (FileUtils.isPathInDirPath(filePath, Environment.getExternalStorageDirectory().getAbsolutePath(), true) ||
+            FileUtils.isPathInDirPath(filePath, "/sdcard", true)) {
+            boolean granted = context instanceof Activity
+                ? PermissionUtils.checkAndRequestStoragePermission((Activity) context, storageSettingsLauncher)
+                : PermissionUtils.checkStoragePermission();
+            if (!granted) return;
         }
 
         Error error = FileUtils.writeTextToFile(label, filePath,

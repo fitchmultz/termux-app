@@ -1,6 +1,5 @@
 package com.termux.app.terminal;
 
-import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
@@ -17,6 +16,9 @@ import android.widget.LinearLayout;
 import android.widget.PopupMenu;
 import android.widget.TextView;
 
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
+
 import com.termux.R;
 import com.termux.app.TermuxActivity;
 import com.termux.app.TermuxApplication;
@@ -31,7 +33,7 @@ import java.util.List;
 
 /** Native composition and evidence staging. Only explicit Insert/Send writes to a PTY. */
 public final class EvidenceDock {
-    private static final int PICK_FILES = 2106;
+    private final ActivityResultLauncher<String[]> pickDocuments;
     private final TermuxActivity activity;
     private final EditText editor;
     private final TextView targetView;
@@ -63,6 +65,8 @@ public final class EvidenceDock {
 
     public EvidenceDock(TermuxActivity activity) {
         this.activity = activity;
+        pickDocuments = activity.registerForActivityResult(new ActivityResultContracts.OpenMultipleDocuments(),
+            this::onDocumentsPicked);
         editor = activity.findViewById(R.id.terminal_toolbar_stacked_text_input);
         targetView = activity.findViewById(R.id.evidence_target);
         attachments = activity.findViewById(R.id.evidence_attachments);
@@ -195,21 +199,27 @@ public final class EvidenceDock {
         if (session == null || store.isImporting()) return;
         saveDraft();
         mPicker = new PickerRequest(session.mHandle, label(session));
-        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE)
-            .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-        try { activity.startActivityForResult(intent, PICK_FILES); }
-        catch (ActivityNotFoundException e) { message(R.string.evidence_import_failed); }
+        try {
+            pickDocuments.launch(new String[]{"*/*"});
+        } catch (ActivityNotFoundException e) {
+            mPicker = null;
+            message(R.string.evidence_import_failed);
+        }
     }
 
-    public boolean onActivityResult(int requestCode, int resultCode, Intent data) {
-        if (requestCode != PICK_FILES) return false;
+    private void onDocumentsPicked(List<Uri> files) {
         PickerRequest request = mPicker;
         mPicker = null;
-        if (resultCode == Activity.RESULT_OK && data != null && request != null) {
-            try { store.importEvidence(request.handle, request.label, "", uris(data)); }
-            catch (RuntimeException e) { message(R.string.evidence_import_failed); }
+        if (request == null || files == null || files.isEmpty()) return;
+        importEvidence(request.handle, request.label, "", new ArrayList<>(files));
+    }
+
+    private void importEvidence(String handle, String label, String text, ArrayList<Uri> files) {
+        try {
+            store.importEvidence(handle, label, text, files);
+        } catch (RuntimeException e) {
+            message(R.string.evidence_import_failed);
         }
-        return true;
     }
 
     public void handleNewSharedIntent(Intent intent) {
@@ -260,7 +270,7 @@ public final class EvidenceDock {
             activity.getTermuxTerminalSessionClient().setCurrentSession(target);
             activity.showEvidenceDock();
             saveDraft();
-            store.importEvidence(target.mHandle, label(target), text, files);
+            importEvidence(target.mHandle, label(target), text, files);
         }).setNegativeButton(android.R.string.cancel, (dialog, which) -> finishSharedIntent())
             .setOnCancelListener(dialog -> finishSharedIntent()).show();
     }
@@ -268,10 +278,10 @@ public final class EvidenceDock {
     static ArrayList<Uri> uris(Intent intent) {
         ArrayList<Uri> uris = new ArrayList<>();
         if (Intent.ACTION_SEND_MULTIPLE.equals(intent.getAction())) {
-            ArrayList<Uri> streams = intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM);
+            ArrayList<Uri> streams = intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri.class);
             if (streams != null) uris.addAll(streams);
         } else {
-            Uri stream = intent.getParcelableExtra(Intent.EXTRA_STREAM);
+            Uri stream = intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri.class);
             if (stream != null) uris.add(stream);
         }
         if (intent.getClipData() != null) {
@@ -377,7 +387,7 @@ public final class EvidenceDock {
 
     public void restoreState(Bundle state) {
         creationIntentHandled = state.getBoolean("evidence_share_handled");
-        pendingShare = state.getParcelable("evidence_pending_share");
+        pendingShare = state.getParcelable("evidence_pending_share", Intent.class);
         String pickerHandle = state.getString("evidence_picker_target");
         String pickerLabel = state.getString("evidence_picker_label");
         mPicker = pickerHandle == null ? null : new PickerRequest(pickerHandle, pickerLabel);

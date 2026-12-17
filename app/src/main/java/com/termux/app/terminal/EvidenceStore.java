@@ -116,7 +116,7 @@ public final class EvidenceStore {
         if (!saved.edit().putBoolean("import_pending", true).commit()) { notifyResult(R.string.evidence_save_failed); return; }
         importState = ImportState.RUNNING;
         if (listener != null) listener.run();
-        imports.execute(() -> {
+        Runnable copy = () -> {
             ArrayList<File> imported = new ArrayList<>();
             boolean success = false;
             try {
@@ -139,7 +139,15 @@ public final class EvidenceStore {
                 }
                 if (listener != null) listener.run();
             });
-        });
+        };
+        try {
+            imports.execute(copy);
+        } catch (RuntimeException e) {
+            importState = ImportState.IDLE;
+            saved.edit().remove("import_pending").commit();
+            if (listener != null) listener.run();
+            throw e;
+        }
     }
 
     private void notifyResult(int message) {

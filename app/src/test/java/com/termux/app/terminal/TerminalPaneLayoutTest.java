@@ -28,6 +28,21 @@ public class TerminalPaneLayoutTest extends TerminalPaneLayoutFixture {
     }
 
     @Test
+    public void touchingFocusedPaneDoesNotRequestLayout() {
+        TerminalPaneLayout panes = layout(activities.build(Activity.class).setup().get());
+        panes.showSession(session("Agent"));
+        panes.openBeside(session("Tests"));
+        TestActivities.size(panes, 900, 1000);
+        TerminalView active = panes.getActiveTerminal();
+        assertTrue(active.hasFocus());
+        assertFalse(panes.isLayoutRequested());
+        MotionEvent down = MotionEvent.obtain(0, 0, MotionEvent.ACTION_DOWN, 10, 10, 0);
+        active.dispatchTouchEvent(down);
+        down.recycle();
+        assertFalse(panes.isLayoutRequested());
+    }
+
+    @Test
     public void touchFocusRoutesExtraKeysWithoutReattachingOrDuplicatingSessions() {
         Activity activity = activities.build(Activity.class).setup().get();
         TerminalPaneLayout panes = layout(activity);

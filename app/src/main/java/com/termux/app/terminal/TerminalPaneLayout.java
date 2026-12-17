@@ -127,15 +127,16 @@ public final class TerminalPaneLayout extends LinearLayout {
     public void activate(TerminalView terminal) { activate(terminal == terminals[0] ? 0 : 1, false); }
 
     private void activate(int index, boolean focus) {
-        boolean changed = index != active;
-        boolean moveFocus = focus || (changed && terminals[active].hasFocus());
-        if (changed) {
-            terminals[active].cancelPendingInputGesture();
-            terminals[active].stopTextSelectionMode();
-            active = index;
+        if (index == active) {
+            if (focus && !terminals[active].hasFocus()) terminals[active].requestFocus();
+            return;
         }
+        boolean moveFocus = focus || terminals[active].hasFocus();
+        terminals[active].cancelPendingInputGesture();
+        terminals[active].stopTextSelectionMode();
+        active = index;
         updateLayout();
-        if (changed && onActiveChanged != null) onActiveChanged.accept(terminals[active]);
+        if (onActiveChanged != null) onActiveChanged.accept(terminals[active]);
         if (moveFocus) terminals[active].requestFocus();
     }
 
@@ -428,9 +429,6 @@ public final class TerminalPaneLayout extends LinearLayout {
             float sp = state.getFloat("fontSp" + i, 0f);
             if (sp > 0f) {
                 setFontSizeSp(terminals[i], sp);
-            } else {
-                int size = state.getInt("font" + i, 0);
-                if (size > 0) setFontSize(terminals[i], size);
             }
         }
         boolean paired = state.getBoolean("paired") &&

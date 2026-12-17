@@ -235,16 +235,16 @@ jobs:
         if: ${{ steps.qualify.outputs.reused != 'true' && !inputs.verify_reproducibility }}
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: app/build/bootstrap/bootstrap-aarch64.zip
+          path: app/build/generated/bootstrap-assets/bootstrap-aarch64.zip
           key: fold-bootstrap-v1-${{ hashFiles('tools/bootstrap/bootstrap.lock.json', 'tools/bootstrap/profile.json', 'tools/bootstrap/lsof/backport.json', 'tools/bootstrap/bootstrap.py') }}
 
       - name: Restore archived bootstrap inputs outside app/build (local build path)
         if: ${{ steps.qualify.outputs.reused != 'true' }}
         run: |
           set -euo pipefail
-          if [ -f app/build/bootstrap/bootstrap-aarch64.zip ] && [ "${{ inputs.verify_reproducibility }}" != 'true' ]; then
+          if [ -f app/build/generated/bootstrap-assets/bootstrap-aarch64.zip ] && [ "${{ inputs.verify_reproducibility }}" != 'true' ]; then
             mkdir -p "$FOLD_CI_WORK/bootstrap-persist"
-            cp app/build/bootstrap/bootstrap-aarch64.zip "$FOLD_CI_WORK/bootstrap-persist/bootstrap-aarch64.zip"
+            cp app/build/generated/bootstrap-assets/bootstrap-aarch64.zip "$FOLD_CI_WORK/bootstrap-persist/bootstrap-aarch64.zip"
           fi
           if [ -f tools/bootstrap/bootstrap.lock.json ] && { [ ! -f "$FOLD_CI_WORK/bootstrap-persist/bootstrap-aarch64.zip" ] || [ "${{ inputs.verify_reproducibility }}" = 'true' ]; }; then
             python3 "$FOLD_CI_WORK/snapshot-helper/snapshot.py" restore \
@@ -267,9 +267,9 @@ jobs:
           mkdir -p "$candidate"
 
           seed_bootstrap_dir() {
-            mkdir -p app/build/bootstrap
+            mkdir -p app/build/bootstrap app/build/generated/bootstrap-assets
             if [ "$VERIFY_REPRODUCIBILITY" != 'true' ] && [ -f "$FOLD_CI_WORK/bootstrap-persist/bootstrap-aarch64.zip" ]; then
-              cp "$FOLD_CI_WORK/bootstrap-persist/bootstrap-aarch64.zip" app/build/bootstrap/bootstrap-aarch64.zip
+              cp "$FOLD_CI_WORK/bootstrap-persist/bootstrap-aarch64.zip" app/build/generated/bootstrap-assets/bootstrap-aarch64.zip
             fi
             if [ -d "$FOLD_CI_WORK/bootstrap-downloads" ]; then
               cp -al "$FOLD_CI_WORK/bootstrap-downloads" app/build/bootstrap/downloads 2>/dev/null \

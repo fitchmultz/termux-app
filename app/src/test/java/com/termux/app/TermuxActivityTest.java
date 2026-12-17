@@ -2,17 +2,21 @@ package com.termux.app;
 
 import android.app.Application;
 import android.app.AlertDialog;
+import android.app.Notification;
 import android.content.ComponentName;
 import android.content.Intent;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.InsetDrawable;
+import android.os.Environment;
+import android.provider.Settings;
 import android.view.View;
 import android.widget.TextView;
 
 import com.termux.R;
 import com.termux.app.terminal.TestActivities;
 import com.termux.shared.interact.MessageDialogUtils;
+import com.termux.shared.termux.TermuxConstants.TERMUX_APP.TERMUX_ACTIVITY;
 import com.termux.shared.termux.settings.properties.TermuxAppSharedProperties;
 import com.termux.shared.termux.shell.TermuxShellManager;
 
@@ -26,7 +30,10 @@ import org.robolectric.RuntimeEnvironment;
 import org.robolectric.Shadows;
 import org.robolectric.android.controller.ActivityController;
 import org.robolectric.annotation.Config;
+import org.robolectric.annotation.Implementation;
+import org.robolectric.annotation.Implements;
 import org.robolectric.shadows.ShadowDialog;
+import org.robolectric.shadows.ShadowEnvironment;
 import org.robolectric.util.ReflectionHelpers;
 import org.robolectric.util.ReflectionHelpers.ClassParameter;
 
@@ -161,15 +168,56 @@ public class TermuxActivityTest {
         return shape.getColor().getDefaultColor();
     }
 
+    @Implements(Environment.class)
+    public static class DeniedStorage extends ShadowEnvironment {
+        @Implementation protected static boolean isExternalStorageManager() { return false; }
+    }
+
+    @Test
+    @Config(shadows = DeniedStorage.class)
+    public void setupStorageBroadcastLaunchesSettingsAndDenialDoesNotPromptAgain() {
+        TermuxAppSharedProperties.init(RuntimeEnvironment.getApplication());
+        try (ActivityController<TermuxActivity> controller = Robolectric.buildActivity(TermuxActivity.class).create().start()) {
+            TermuxActivity activity = controller.get();
+            Intent storage = new Intent(TERMUX_ACTIVITY.ACTION_RELOAD_STYLE)
+                .putExtra(TERMUX_ACTIVITY.EXTRA_RELOAD_STYLE, "storage");
+            activity.new TermuxActivityBroadcastReceiver().onReceive(activity, storage);
+            var settings = Shadows.shadowOf(activity).getNextStartedActivityForResult();
+            Assert.assertEquals(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, settings.intent.getAction());
+            Assert.assertEquals("package:" + activity.getPackageName(), settings.intent.getDataString());
+            Assert.assertTrue(activity.getActivityResultRegistry().dispatchResult(settings.requestCode,
+                android.app.Activity.RESULT_CANCELED, null));
+            Assert.assertNull(Shadows.shadowOf(activity).getNextStartedActivityForResult());
+        }
+    }
+
+    @Test
+    public void serviceNotificationContentAndBothActionsAreImmutable() {
+        Application app = RuntimeEnvironment.getApplication();
+        TermuxAppSharedProperties.init(app);
+        TermuxShellManager.init(app).mTermuxSessions.clear();
+        var controller = Robolectric.buildService(TermuxService.class).create();
+        try {
+            Notification notification = Shadows.shadowOf(controller.get()).getLastForegroundNotification();
+            Assert.assertTrue(notification.contentIntent.isImmutable());
+            Assert.assertEquals(2, notification.actions.length);
+            for (Notification.Action action : notification.actions)
+                Assert.assertTrue(action.actionIntent.isImmutable());
+        } finally {
+            controller.destroy();
+        }
+    }
+
     @Test
     public void closingComposeRestoresRememberedToolbarVisibility() {
         TermuxAppSharedProperties.init(RuntimeEnvironment.getApplication());
-        try (ActivityController<TermuxActivity> controller = Robolectric.buildActivity(TermuxActivity.class).create()) {
+        try (ActivityController<TermuxActivity> controller = Robolectric.buildActivity(TermuxActivity.class).create().start()) {
             TermuxActivity activity = controller.get();
             View toolbar = activity.getTerminalToolbarContainer();
             View compose = activity.findViewById(R.id.evidence_dock_toggle);
             View keyboard = activity.findViewById(R.id.toggle_keyboard_button);
 
+            Assert.assertFalse(activity.getOnBackPressedDispatcher().hasEnabledCallbacks());
             Assert.assertEquals(View.VISIBLE, toolbar.getVisibility());
             keyboard.performLongClick();
             Assert.assertFalse(activity.getPreferences().shouldShowTerminalToolbar());
@@ -177,7 +225,9 @@ public class TermuxActivityTest {
 
             compose.performClick();
             Assert.assertTrue(activity.isEvidenceDockVisible());
-            activity.onBackPressed();
+            Assert.assertTrue(activity.getOnBackPressedDispatcher().hasEnabledCallbacks());
+            activity.getOnBackPressedDispatcher().onBackPressed();
+            Assert.assertFalse(activity.getOnBackPressedDispatcher().hasEnabledCallbacks());
             Assert.assertFalse(activity.isEvidenceDockVisible());
             Assert.assertEquals("Back restores the hidden toolbar", View.GONE, toolbar.getVisibility());
             Assert.assertFalse(activity.getPreferences().shouldShowTerminalToolbar());
@@ -191,7 +241,9 @@ public class TermuxActivityTest {
             keyboard.performLongClick();
             Assert.assertTrue(activity.getPreferences().shouldShowTerminalToolbar());
             compose.performClick();
-            activity.onBackPressed();
+            Assert.assertTrue(activity.getOnBackPressedDispatcher().hasEnabledCallbacks());
+            activity.getOnBackPressedDispatcher().onBackPressed();
+            Assert.assertFalse(activity.getOnBackPressedDispatcher().hasEnabledCallbacks());
             Assert.assertFalse(activity.isEvidenceDockVisible());
             Assert.assertEquals("An enabled toolbar stays visible", View.VISIBLE, toolbar.getVisibility());
         }

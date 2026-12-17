@@ -5,6 +5,7 @@ import android.content.ComponentName;
 import android.content.Intent;
 import android.os.Looper;
 import android.view.View;
+import android.view.WindowInsets;
 import android.widget.TextView;
 
 import com.termux.app.TermuxActivity;
@@ -25,6 +26,7 @@ import org.robolectric.android.controller.ActivityController;
 import org.robolectric.android.controller.ServiceController;
 import org.robolectric.annotation.Config;
 import org.robolectric.annotation.GraphicsMode;
+import org.robolectric.util.ReflectionHelpers;
 
 import java.time.Duration;
 
@@ -73,6 +75,20 @@ public abstract class KeyboardNavigationFixture {
             if (manager != null) manager.mTermuxSessions.clear();
             if (service != null) service.destroy();
         }
+    }
+
+    // Robolectric models controller requests, but has no IME process to publish the resulting insets.
+    boolean imeRequested(TermuxActivity activity) {
+        int types = ReflectionHelpers.callInstanceMethod(activity.getWindow().getInsetsController(), "getRequestedVisibleTypes");
+        return (types & WindowInsets.Type.ime()) != 0;
+    }
+
+    void publishIme(TermuxActivity activity, boolean visible) {
+        View decor = activity.getWindow().getDecorView();
+        WindowInsets insets = new WindowInsets.Builder(decor.getRootWindowInsets())
+            .setVisible(WindowInsets.Type.ime(), visible).build();
+        ReflectionHelpers.setField(ReflectionHelpers.callInstanceMethod(decor, "getViewRootImpl"), "mLastWindowInsets", insets);
+        decor.dispatchApplyWindowInsets(insets);
     }
 
     void idle() { Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1)); }

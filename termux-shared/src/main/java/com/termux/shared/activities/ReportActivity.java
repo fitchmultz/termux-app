@@ -1,5 +1,8 @@
 package com.termux.shared.activities;
 
+import androidx.activity.OnBackPressedCallback;
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.annotation.NonNull;
 import androidx.appcompat.app.ActionBar;
 import androidx.appcompat.app.AppCompatActivity;
@@ -10,7 +13,6 @@ import androidx.recyclerview.widget.RecyclerView;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
-import android.content.pm.PackageManager;
 import android.os.Bundle;
 import android.view.Menu;
 import android.view.MenuInflater;
@@ -18,9 +20,10 @@ import android.view.MenuItem;
 
 import com.termux.shared.R;
 import com.termux.shared.activity.media.AppCompatActivityUtils;
+import com.termux.shared.android.PermissionUtils;
 import com.termux.shared.data.DataUtils;
 import com.termux.shared.file.FileUtils;
-import com.termux.shared.file.filesystem.FileType;
+import com.termux.shared.file.FileUtilsErrno;
 import com.termux.shared.logger.Logger;
 import com.termux.shared.errors.Error;
 import com.termux.shared.termux.TermuxConstants;
@@ -31,6 +34,13 @@ import com.termux.shared.theme.NightMode;
 
 import org.commonmark.node.FencedCodeBlock;
 import org.jetbrains.annotations.NotNull;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.time.Duration;
+import java.time.Instant;
 
 import io.noties.markwon.Markwon;
 import io.noties.markwon.recycler.MarkwonAdapter;
@@ -58,20 +68,27 @@ public class ReportActivity extends AppCompatActivity {
     private static final String CACHE_DIR_BASENAME = "report_activity";
     private static final String CACHE_FILE_BASENAME_PREFIX = "report_info_";
 
-    public static final int REQUEST_GRANT_STORAGE_PERMISSION_FOR_SAVE_FILE = 1000;
-
     public static final int ACTIVITY_TEXT_SIZE_LIMIT_IN_BYTES = 1000 * 1024; // 1MB
 
     private ReportInfo mReportInfo;
     private String mReportInfoFilePath;
-    private String mReportActivityMarkdownString;
     private Bundle mBundle;
+    private final ActivityResultLauncher<Intent> mStorageSettings = registerForActivityResult(
+        new ActivityResultContracts.StartActivityForResult(), result -> {
+            // All-files access settings do not return a grant result. Recheck without prompting again.
+            if (mReportInfo != null) saveReport(null);
+        });
 
     private static final String LOG_TAG = "ReportActivity";
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+            @Override public void handleOnBackPressed() {
+                finishAndRemoveTask();
+            }
+        });
         Logger.logVerbose(LOG_TAG, "onCreate");
 
         AppCompatActivityUtils.setNightMode(this, NightMode.getAppNightMode().getName(), true);
@@ -137,7 +154,7 @@ public class ReportActivity extends AppCompatActivity {
                 }
             }
         } else {
-            mReportInfo = (ReportInfo) mBundle.getSerializable(EXTRA_REPORT_INFO_OBJECT);
+            mReportInfo = mBundle.getSerializable(EXTRA_REPORT_INFO_OBJECT, ReportInfo.class);
         }
 
         if (mReportInfo == null) {
@@ -165,8 +182,7 @@ public class ReportActivity extends AppCompatActivity {
         recyclerView.setLayoutManager(new LinearLayoutManager(this));
         recyclerView.setAdapter(adapter);
 
-        generateReportActivityMarkdownString();
-        adapter.setMarkdown(markwon, mReportActivityMarkdownString);
+        adapter.setMarkdown(markwon, getDisplayMarkdown());
         adapter.notifyDataSetChanged();
     }
 
@@ -205,12 +221,6 @@ public class ReportActivity extends AppCompatActivity {
     }
 
     @Override
-    public void onBackPressed() {
-        // Remove activity from recents menu on back button press
-        finishAndRemoveTask();
-    }
-
-    @Override
     public boolean onOptionsItemSelected(final MenuItem item) {
         int id = item.getItemId();
         if (id == R.id.menu_item_share_report) {
@@ -218,74 +228,22 @@ public class ReportActivity extends AppCompatActivity {
         } else if (id == R.id.menu_item_copy_report) {
             ShareUtils.copyTextToClipboard(this, ReportInfo.getReportInfoMarkdownString(mReportInfo), null);
         } else if (id == R.id.menu_item_save_report_to_file) {
-            ShareUtils.saveTextToFile(this, mReportInfo.reportSaveFileLabel,
-                mReportInfo.reportSaveFilePath, ReportInfo.getReportInfoMarkdownString(mReportInfo),
-                true, REQUEST_GRANT_STORAGE_PERMISSION_FOR_SAVE_FILE);
+            saveReport(mStorageSettings);
         }
 
         return false;
     }
 
-    @Override
-    public void onRequestPermissionsResult(int requestCode, @NonNull String[] permissions, @NonNull int[] grantResults) {
-        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
-        if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
-            Logger.logInfo(LOG_TAG, "Storage permission granted by user on request.");
-            if (requestCode == REQUEST_GRANT_STORAGE_PERMISSION_FOR_SAVE_FILE) {
-                ShareUtils.saveTextToFile(this, mReportInfo.reportSaveFileLabel,
-                    mReportInfo.reportSaveFilePath, ReportInfo.getReportInfoMarkdownString(mReportInfo),
-                    true, -1);
-            }
-        } else {
-            Logger.logInfo(LOG_TAG, "Storage permission denied by user on request.");
-        }
+    private void saveReport(ActivityResultLauncher<Intent> storageSettingsLauncher) {
+        ShareUtils.saveTextToFile(this, mReportInfo.reportSaveFileLabel, mReportInfo.reportSaveFilePath,
+            ReportInfo.getReportInfoMarkdownString(mReportInfo), true, storageSettingsLauncher);
     }
 
-    /**
-     * Generate the markdown {@link String} to be shown in {@link ReportActivity}.
-     */
-    private void generateReportActivityMarkdownString() {
-        // We need to reduce chances of OutOfMemoryError happening so reduce new allocations and
-        // do not keep output of getReportInfoMarkdownString in memory
-        StringBuilder reportString = new StringBuilder();
-
-        if (mReportInfo.reportStringPrefix != null)
-            reportString.append(mReportInfo.reportStringPrefix);
-
-        String reportMarkdownString = ReportInfo.getReportInfoMarkdownString(mReportInfo);
-        int reportMarkdownStringSize = reportMarkdownString.getBytes().length;
-        boolean truncated = false;
-        if (reportMarkdownStringSize > ACTIVITY_TEXT_SIZE_LIMIT_IN_BYTES) {
-            Logger.logVerbose(LOG_TAG, mReportInfo.reportTitle + " report string size " + reportMarkdownStringSize + " is greater than " + ACTIVITY_TEXT_SIZE_LIMIT_IN_BYTES + " and will be truncated");
-            reportString.append(DataUtils.getTruncatedCommandOutput(reportMarkdownString, ACTIVITY_TEXT_SIZE_LIMIT_IN_BYTES, true, false, true));
-            truncated = true;
-        } else {
-            reportString.append(reportMarkdownString);
-        }
-
-        // Free reference
-        reportMarkdownString = null;
-
-        if (mReportInfo.reportStringSuffix != null)
-            reportString.append(mReportInfo.reportStringSuffix);
-
-        int reportStringSize = reportString.length();
-        if (reportStringSize > ACTIVITY_TEXT_SIZE_LIMIT_IN_BYTES) {
-            // This may break markdown formatting
-            Logger.logVerbose(LOG_TAG, mReportInfo.reportTitle + " report string total size " + reportStringSize + " is greater than " + ACTIVITY_TEXT_SIZE_LIMIT_IN_BYTES + " and will be truncated");
-            mReportActivityMarkdownString = this.getString(R.string.msg_report_truncated) +
-                DataUtils.getTruncatedCommandOutput(reportString.toString(), ACTIVITY_TEXT_SIZE_LIMIT_IN_BYTES, true, false, false);
-        } else if (truncated) {
-            mReportActivityMarkdownString = this.getString(R.string.msg_report_truncated) + reportString.toString();
-        } else {
-            mReportActivityMarkdownString = reportString.toString();
-        }
-
+    private String getDisplayMarkdown() {
+        String markdown = ReportInfo.getReportInfoMarkdownString(mReportInfo);
+        String display = DataUtils.getTruncatedCommandOutput(markdown, ACTIVITY_TEXT_SIZE_LIMIT_IN_BYTES, true, false, false);
+        return display.length() < markdown.length() ? getString(R.string.msg_report_truncated) + display : display;
     }
-
-
-
-
 
     public static class NewInstanceResult {
         /** An intent that can be used to start the {@link ReportActivity}. */
@@ -444,10 +402,18 @@ public class ReportActivity extends AppCompatActivity {
     }
 
     private static Error deleteReportInfoFilesOlderThanXDaysInner(@NonNull final Context context, int days) {
-        // Only regular files are deleted and subdirectories are not checked
         String reportInfoDirectoryPath = getReportInfoDirectoryPath(context);
         Logger.logVerbose(LOG_TAG, "Deleting " + ReportInfo.class.getSimpleName() + " serialized object files under directory path \"" + reportInfoDirectoryPath + "\" older than " + days + " days");
-        return FileUtils.deleteFilesOlderThanXDays(ReportInfo.class.getSimpleName(), reportInfoDirectoryPath, null, days, true, FileType.REGULAR.getValue());
+        if (days < 0) return null;
+        Path dir = Paths.get(reportInfoDirectoryPath);
+        if (!Files.isDirectory(dir)) return null;
+        try {
+            FileUtils.deleteDirectoryContentsBefore(dir, Instant.now().minus(Duration.ofDays(days)));
+            return null;
+        } catch (IOException e) {
+            return FileUtilsErrno.ERRNO_DELETING_FILES_OLDER_THAN_X_DAYS_FAILED_WITH_EXCEPTION.getError(
+                e, ReportInfo.class.getSimpleName() + " directory", reportInfoDirectoryPath, days, e.getMessage());
+        }
     }
 
 
