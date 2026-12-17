@@ -13,7 +13,7 @@ See the [workbench guide](FOLD_WORKBENCH.md) for gestures, pane controls and sav
 
 ## Install or update
 
-The latest [published APK](https://github.com/fitchmultz/termux-app/releases/tag/fold-v0.119.0-fold.19) is **fold-v0.119.0-fold.19**. This README describes **`fold/main` (0.119.0-fold.21)**, which includes changes beyond that release.
+The latest [published APK](https://github.com/fitchmultz/termux-app/releases/tag/fold-v0.119.0-fold.19) is **fold-v0.119.0-fold.19**. This README describes **`fold/main` (0.119.0-fold.22)**, which includes changes beyond that release.
 
 **Keep your existing data.** Back up first. To update Termux Fold, use an APK signed with the same Fold key and a higher version code, then choose **Update**. Uninstalling deletes Termux's private files. Stock Termux and Fold use the same Android package name but different signing keys, so one cannot update the other.
 
