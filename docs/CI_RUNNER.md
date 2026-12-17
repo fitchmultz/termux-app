@@ -28,3 +28,5 @@ All workflows (`run_tests.yml`, `bootstrap_validation.yml`, `termux_api_companio
      gh release download "$RELEASE_TAG" -R fitchmultz/termux-app --dir DIR
      (cd DIR && sha256sum -c SHA256SUMS)
      ```
+
+Expected Fold signing certificate SHA-256 (`termux-fold-release`, enforced by `signed_release.yml`): `22:1F:36:CC:A6:E3:2E:E1:66:6B:B2:10:04:66:54:B2:69:00:CD:9E:A9:8C:21:55:D0:CB:E6:61:02:06:04:37`. The offline encrypted PKCS12 keystore backup lives in Proton Pass.

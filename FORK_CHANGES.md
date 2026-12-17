@@ -5,7 +5,7 @@ Canonical concise inventory of intentional differences from the audited `termux/
 ## Release Profile & Scope
 
 - Targets Samsung Z Fold 8 (`SM-F971U1`, Android 17) and Z Fold 8 Ultra (`SM-F976U1`) via geometry/font-scale adaptation without model allowlists ([FOLD_PROFILE.md](FOLD_PROFILE.md)).
-- Preserves package ID `com.termux` and `/data/data/com.termux/files/usr`; ships `Termux Fold` `0.119.0-fold.20` (`2026113020`), `arm64-v8a` only, `apt-android-7` bootstrap, `minSdk 24`, `targetSdk 28` (required for direct prefix `execve()`), `compileSdk 37.2`, Java 17 bytecode on Java 21 toolchains, AGP `9.5.1`, Gradle `9.9.1`, build-tools `37.0.0`, NDK `r30`, CLT `23.0`, Guava `33.8.0-jre`, and Robolectric `4.18`.
+- Preserves package ID `com.termux` and `/data/data/com.termux/files/usr`; ships `Termux Fold` `0.119.0-fold.20` (`2026113020`), `arm64-v8a` only, `apt-android-7` bootstrap, `minSdk 24`, [`targetSdk 28`](docs/TARGET_SDK.md) (required for direct prefix `execve()`), `compileSdk 37.2`, Java 17 bytecode on Java 21 toolchains, AGP `9.5.1`, Gradle `9.9.1`, build-tools `37.0.0`, NDK `r30`, CLT `23.0`, Guava `33.8.0-jre`, and Robolectric `4.18`.
 - Removes upstream JitPack/library-publishing and auto-release workflows; uses `fold/main` as default branch, manual `workflow_dispatch` verification/release workflows in digest-pinned Ubuntu 24.04 x64 containers ([docs/CI_RUNNER.md](docs/CI_RUNNER.md)), `tools/ci/local-verify.sh` for fast local verification, and isolated Fold-key release signing (plus a pinned-source `com.termux.api` `v0.53.0` companion workflow in [docs/TERMUX_API_COMPANION.md](docs/TERMUX_API_COMPANION.md)).
 
 ## Foldable UI, Controls & Evidence Dock
