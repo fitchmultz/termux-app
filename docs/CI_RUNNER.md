@@ -5,7 +5,7 @@ All workflows (`run_tests.yml`, `bootstrap_validation.yml`, `termux_api_companio
 ## Verification Model
 
 - **Routine PRs:** Run `tools/ci/local-verify.sh` locally on Apple Silicon macOS or Linux. It runs pure static profile and bootstrap unit checks (`tools/ci/check-static-profile.sh`), Linux-only C/JNI harnesses on Linux (dispatch `run_tests.yml` from macOS when touching C/JNI or socket code), and `testDebugUnitTest` without building the 96 MB bootstrap archive unless `--apk` or `--release` is passed.
-- **Hosted `Fold checks` (`run_tests.yml`):** Fails fast on `gradle/actions/wrapper-validation`, static profile/bootstrap checks, and Linux ASan/UBSan socket & JNI harnesses before Android SDK/NDK setup, restores cached verified bootstrap and Android 17 Robolectric runtime seeds (`tools/ci/restore-robolectric-seed.sh`), runs the native A→B bootstrap incremental check, executes `testDebugUnitTest :app:assembleRelease`, verifies the unsigned `arm64-v8a` APK via `tools/ci/verify-release-apk.sh` (`com.termux`, `FOLD_PROFILE.md` parity, SDK `28`/`28`, 16 KiB zipalign, unsigned), attests build provenance via `actions/attest-build-provenance`, and uploads the unsigned APK.
+- **Hosted `Fold checks` (`run_tests.yml`):** Fails fast on `gradle/actions/wrapper-validation`, static profile/bootstrap checks, and Linux ASan/UBSan socket & JNI harnesses before Android SDK/NDK setup, restores cached verified bootstrap and Android 17 Robolectric runtime seeds (`tools/ci/restore-robolectric-seed.sh`), executes `testDebugUnitTest :app:assembleRelease`, verifies the unsigned `arm64-v8a` APK via `tools/ci/verify-release-apk.sh` (`com.termux`, `FOLD_PROFILE.md` parity, SDK `28`/`28`, 16 KiB zipalign, uncompressed `assets/bootstrap-aarch64.zip`, unsigned), attests build provenance via `actions/attest-build-provenance`, and uploads the unsigned APK.
 - **Bootstrap & Companion gates:** `bootstrap_validation.yml` pre-restores snapshot inputs and verifies offline/negative/two-generation bootstrap reproducibility; `termux_api_companion.yml` verifies and optionally signs the pinned `com.termux.api` companion ([TERMUX_API_COMPANION.md](TERMUX_API_COMPANION.md)), reusing an already-green `fold/main` candidate matching the exact workflow commit and contract when `sign_companion=true` and `verify_reproducibility=false`.
 - **Isolated signing:** Signer jobs run on separate VMs with no repo checkout, composite actions, or Gradle execution inside the `termux-fold-signing` environment, cleaning up temporary key material on exit.
 
@@ -24,7 +24,7 @@ All workflows (`run_tests.yml`, `bootstrap_validation.yml`, `termux_api_companio
      ```
    - **Public GitHub Release mode (`publish_release=true`, which skips Actions artifact upload and attaches assets to the exact release tag):**
      ```sh
-     RELEASE_TAG=fold-v0.119.0-fold.20 # set to the exact dispatched release_tag (including any -rcN suffix)
+     RELEASE_TAG=fold-v0.119.0-fold.21 # set to the exact dispatched release_tag (including any -rcN suffix)
      gh release download "$RELEASE_TAG" -R fitchmultz/termux-app --dir DIR
      (cd DIR && sha256sum -c SHA256SUMS)
      ```
