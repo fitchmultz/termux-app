@@ -46,10 +46,13 @@ class SnapshotTransportTests(unittest.TestCase):
             "metadata/Packages": packages,
         }
         self.set_archive(self.members)
-        self.addCleanup(mock.patch.stopall)
-        mock.patch.object(s, "HERE", self.root).start()
+        here = mock.patch.object(s, "HERE", self.root)
+        here.start()
+        self.addCleanup(here.stop)
         # An omitted or newly introduced subprocess path must not make a live request.
-        self.run = mock.patch.object(s.subprocess, "run", side_effect=AssertionError("Unexpected curl invocation")).start()
+        run = mock.patch.object(s.subprocess, "run", side_effect=AssertionError("Unexpected curl invocation"))
+        self.run = run.start()
+        self.addCleanup(run.stop)
 
     def set_archive(self, members):
         stream = io.BytesIO()
@@ -93,7 +96,9 @@ class SnapshotTransportTests(unittest.TestCase):
                 self.assertTrue(kwargs["text"])
                 if isinstance(metadata, Exception):
                     raise metadata
-                return subprocess.CompletedProcess(command, 0, stdout=json.dumps(metadata))
+                # Strings represent raw, malformed JSON responses.
+                body = metadata if isinstance(metadata, str) else json.dumps(metadata)
+                return subprocess.CompletedProcess(command, 0, stdout=body)
             elif url == f"{s.ASSETS_API}/694379797":
                 self.assertIn("Accept: application/octet-stream", command)
                 response = asset
@@ -151,7 +156,7 @@ class SnapshotTransportTests(unittest.TestCase):
 
     def test_metadata_requires_unique_exact_name_and_positive_integer_id(self):
         record = {"name": self.archive_name, "id": 694379797}
-        invalid = [[], {"assets": None}, {"assets": []},
+        invalid = ["not JSON", [], {"assets": None}, {"assets": []},
                    {"assets": [{**record, "name": self.archive_name.upper()}]},
                    {"assets": [record, record]}]
         invalid.extend({"assets": [{**record, "id": value}]} for value in (None, 0, -1, True, 1.5, "694379797"))

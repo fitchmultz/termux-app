@@ -3,7 +3,7 @@ package com.termux.view.textselection;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.graphics.Rect;
-import android.os.Build;
+import android.os.SystemClock;
 import android.text.TextUtils;
 import android.view.ActionMode;
 import android.view.Menu;
@@ -31,7 +31,7 @@ public class TextSelectionCursorController implements CursorController {
      */
     private enum SelectionState { HIDDEN, JUST_SHOWN, ACTIVE }
     private SelectionState mSelectionState = SelectionState.HIDDEN;
-    private long mShowStartTime = System.currentTimeMillis();
+    private long mShowStartTime = SystemClock.uptimeMillis();
 
     private final int mHandleHeight;
     private int mSelX1 = -1, mSelX2 = -1, mSelY1 = -1, mSelY2 = -1;
@@ -56,7 +56,7 @@ public class TextSelectionCursorController implements CursorController {
         mStartHandle.positionAtCursor(mSelX1, mSelY1, true);
         mEndHandle.positionAtCursor(mSelX2 + 1, mSelY2, true);
 
-        mShowStartTime = System.currentTimeMillis();
+        mShowStartTime = SystemClock.uptimeMillis();
         mSelectionState = SelectionState.JUST_SHOWN;
         setActionModeCallBacks();
     }
@@ -69,7 +69,7 @@ public class TextSelectionCursorController implements CursorController {
         // 300ms seems long enough that it wouldn't cause hide problems if action button
         // is quickly clicked after the show, otherwise decrease it
         if (mSelectionState == SelectionState.JUST_SHOWN &&
-            System.currentTimeMillis() - mShowStartTime < 300) {
+            SystemClock.uptimeMillis() - mShowStartTime < 300) {
             return false;
         }
 
@@ -99,7 +99,7 @@ public class TextSelectionCursorController implements CursorController {
     public void render() {
         if (!isActive()) return;
         if (mSelectionState == SelectionState.JUST_SHOWN &&
-            System.currentTimeMillis() - mShowStartTime >= 300) mSelectionState = SelectionState.ACTIVE;
+            SystemClock.uptimeMillis() - mShowStartTime >= 300) mSelectionState = SelectionState.ACTIVE;
 
         mStartHandle.positionAtCursor(mSelX1, mSelY1, false);
         mEndHandle.positionAtCursor(mSelX2 + 1, mSelY2, false);
@@ -127,7 +127,7 @@ public class TextSelectionCursorController implements CursorController {
     }
     
     public void setActionModeCallBacks() {
-        final ActionMode.Callback callback = new ActionMode.Callback() {
+        mActionMode = terminalView.startActionMode(new ActionMode.Callback2() {
             @Override
             public boolean onCreateActionMode(ActionMode mode, Menu menu) {
                 int show = MenuItem.SHOW_AS_ACTION_IF_ROOM | MenuItem.SHOW_AS_ACTION_WITH_TEXT;
@@ -174,35 +174,6 @@ public class TextSelectionCursorController implements CursorController {
                 }
 
                 return true;
-            }
-
-            @Override
-            public void onDestroyActionMode(ActionMode mode) {
-                onActionModeDestroyed(mode);
-            }
-
-        };
-
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
-            mActionMode = terminalView.startActionMode(callback);
-            return;
-        }
-
-        //noinspection NewApi
-        mActionMode = terminalView.startActionMode(new ActionMode.Callback2() {
-            @Override
-            public boolean onCreateActionMode(ActionMode mode, Menu menu) {
-                return callback.onCreateActionMode(mode, menu);
-            }
-
-            @Override
-            public boolean onPrepareActionMode(ActionMode mode, Menu menu) {
-                return false;
-            }
-
-            @Override
-            public boolean onActionItemClicked(ActionMode mode, MenuItem item) {
-                return callback.onActionItemClicked(mode, item);
             }
 
             @Override

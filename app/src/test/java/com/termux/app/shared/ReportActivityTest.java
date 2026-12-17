@@ -29,7 +29,7 @@ import java.util.Arrays;
 import static org.junit.Assert.*;
 
 @RunWith(RobolectricTestRunner.class)
-@Config(sdk = {28, 37}, application = Application.class)
+@Config(application = Application.class)
 public class ReportActivityTest {
 
     @Test

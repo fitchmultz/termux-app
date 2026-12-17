@@ -9,6 +9,11 @@ java {
 }
 
 android {
+    lint {
+        // Personal Fold 8 runs Android 17 (API 37); targetSdk 28 keeps prefix execve() working.
+        disable 'NewApi'
+    }
+
     namespace = "com.termux.emulator"
     compileSdk {
         version = release(providers.gradleProperty("compileSdkVersion").get().toInteger()) {
@@ -48,7 +53,7 @@ android {
 
 tasks.withType(Test).configureEach {
     testLogging {
-        events "started", "passed", "skipped", "failed"
+        events "skipped", "failed"
     }
 }
 

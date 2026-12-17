@@ -39,8 +39,6 @@ while read -r version checksum; do
         runtime_ready=true
     fi
 done <<'RUNTIME_SEEDS'
-7.0.0_r1-robolectric-r1-i7 57dc8d57a5d69adacf3aa4306aefbf147bd1621da347e20f3cf1f41c88a5dd49
-9-robolectric-4913185-2-i7 dbb1c88987b54cef3132695a1b4d2f4851ba06286a6fa7d15772f98fd1f0cdf7
 17-robolectric-16653203-i7 a0536dd688c5bd92c78f55c6f6e4e7565ada75534b196a62d9d3668485cdc4e9
 RUNTIME_SEEDS
 

@@ -199,12 +199,6 @@ public abstract class TermuxSharedProperties {
      * The class that implements the {@link SharedPropertiesParser} interface.
      */
     public static class SharedPropertiesParserClient implements SharedPropertiesParser {
-        @NonNull
-        @Override
-        public Properties preProcessPropertiesOnReadFromDisk(@NonNull Context context, @NonNull Properties properties) {
-            return replaceUseBlackUIProperty(properties);
-        }
-
         /**
          * Override the
          * {@link SharedPropertiesParser#getInternalPropertyValueFromValue(Context,String,String)}
@@ -215,30 +209,6 @@ public abstract class TermuxSharedProperties {
             return getInternalTermuxPropertyValueFromValue(context, key, value);
         }
     }
-
-    @NonNull
-    public static Properties replaceUseBlackUIProperty(@NonNull Properties properties) {
-        String useBlackUIStringValue = properties.getProperty(TermuxPropertyConstants.KEY_USE_BLACK_UI);
-        if (useBlackUIStringValue == null) return properties;
-
-        Logger.logWarn(LOG_TAG, "Removing deprecated property " + TermuxPropertyConstants.KEY_USE_BLACK_UI + "=" + useBlackUIStringValue);
-        properties.remove(TermuxPropertyConstants.KEY_USE_BLACK_UI);
-
-        // If KEY_NIGHT_MODE is not set
-        if (properties.getProperty(TermuxPropertyConstants.KEY_NIGHT_MODE) == null) {
-            Boolean useBlackUI = SharedProperties.getBooleanValueForStringValue(useBlackUIStringValue);
-            if (useBlackUI != null) {
-                String termuxAppTheme = useBlackUI ? TermuxPropertyConstants.IVALUE_NIGHT_MODE_TRUE :
-                    TermuxPropertyConstants.IVALUE_NIGHT_MODE_FALSE;
-                Logger.logWarn(LOG_TAG, "Replacing deprecated property " + TermuxPropertyConstants.KEY_USE_BLACK_UI + "=" + useBlackUI + " with " + TermuxPropertyConstants.KEY_NIGHT_MODE + "=" + termuxAppTheme);
-                properties.put(TermuxPropertyConstants.KEY_NIGHT_MODE, termuxAppTheme);
-            }
-        }
-
-        return properties;
-    }
-
-
 
     /**
      * A static function that should return the internal termux {@link Object} for a key/value pair
@@ -640,10 +610,6 @@ public abstract class TermuxSharedProperties {
 
     public boolean isUsingFullScreen() {
         return (boolean) getInternalPropertyValue(TermuxPropertyConstants.KEY_USE_FULLSCREEN, true);
-    }
-
-    public boolean isUsingFullScreenWorkAround() {
-        return (boolean) getInternalPropertyValue(TermuxPropertyConstants.KEY_USE_FULLSCREEN_WORKAROUND, true);
     }
 
     public int getBellBehaviour() {

@@ -1,6 +1,5 @@
 package com.termux.shared.reflection;
 
-import android.os.Build;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -16,7 +15,7 @@ import java.util.Arrays;
 
 public class ReflectionUtils {
 
-    private static boolean HIDDEN_API_REFLECTION_RESTRICTIONS_BYPASSED = Build.VERSION.SDK_INT < Build.VERSION_CODES.P;
+    private static boolean HIDDEN_API_REFLECTION_RESTRICTIONS_BYPASSED;
 
     private static final String LOG_TAG = "ReflectionUtils";
 
@@ -26,7 +25,7 @@ public class ReflectionUtils {
      * https://developer.android.com/guide/app-compatibility/restrictions-non-sdk-interfaces
      */
     public static void bypassHiddenAPIReflectionRestrictions() {
-        if (!HIDDEN_API_REFLECTION_RESTRICTIONS_BYPASSED && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        if (!HIDDEN_API_REFLECTION_RESTRICTIONS_BYPASSED) {
             Logger.logDebug(LOG_TAG, "Bypassing android hidden api reflection restrictions");
             try {
                 HiddenApiBypass.addHiddenApiExemptions("");
@@ -36,11 +35,6 @@ public class ReflectionUtils {
 
             HIDDEN_API_REFLECTION_RESTRICTIONS_BYPASSED = true;
         }
-    }
-
-    /** Check if android hidden API reflection restrictions are bypassed. */
-    public static boolean areHiddenAPIReflectionRestrictionsBypassed() {
-        return HIDDEN_API_REFLECTION_RESTRICTIONS_BYPASSED;
     }
 
 

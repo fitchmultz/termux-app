@@ -4,7 +4,7 @@ This fork adds native terminal splits, adaptive controls, per-session drafts and
 
 ## Documentation map
 
-1. Start with [FORK_CHANGES.md](FORK_CHANGES.md) for differences from upstream, [FOLD_PROFILE.md](FOLD_PROFILE.md) for device, build and signing constraints, and [docs/TARGET_SDK.md](docs/TARGET_SDK.md) for why `targetSdk 28` is retained. Match `build.gradle` version fields to the literal check in `.github/workflows/run_tests.yml`.
+1. Start with [FORK_CHANGES.md](FORK_CHANGES.md) for differences from upstream, [FOLD_PROFILE.md](FOLD_PROFILE.md) for device, build and signing constraints, and [docs/TARGET_SDK.md](docs/TARGET_SDK.md) for why `targetSdk 28` is retained. Match `build.gradle` version fields to the literal check in `tools/ci/check-static-profile.sh`.
 2. For user interactions, read [FOLD_WORKBENCH.md](FOLD_WORKBENCH.md). Trace splits and file staging in `app/src/main/java/com/termux/app/terminal/` (`TerminalPaneLayout.java`, `EvidenceDock.java`).
 3. For session and resource lifetimes, read [docs/OWNERSHIP.md](docs/OWNERSHIP.md). For Android process limits, boot scripts and cleanup, see [docs/ANDROID_BACKGROUND.md](docs/ANDROID_BACKGROUND.md).
 4. For offline packages, see [tools/bootstrap/README.md](tools/bootstrap/README.md). The separately signed Android companion is covered in [docs/TERMUX_API_COMPANION.md](docs/TERMUX_API_COMPANION.md).
@@ -12,7 +12,7 @@ This fork adds native terminal splits, adaptive controls, per-session drafts and
 
 ## Maintenance rules
 
-- Target the Samsung Z Fold 8 (`SM-F971U1`, Android 17) as daily driver and Z Fold 8 Ultra (`SM-F976U1`) as regression target without model-name gating ([FOLD_PROFILE.md](FOLD_PROFILE.md)). Adapt layouts to window geometry and font scale.
+- Target only Mitch's personal Samsung Z Fold 8 (`SM-F971U1`, Android 17 / API 37) without maintaining backwards compatibility for older Android versions or other devices ([FOLD_PROFILE.md](FOLD_PROFILE.md)). Adapt layouts to window geometry and font scale.
 - Update [FORK_CHANGES.md](FORK_CHANGES.md) concisely in the same commit as every downstream fix, feature, default, release constraint, or policy change (distinguishing shipped `fold/main` behavior from unmerged candidates).
 - Treat `upstream` (`termux/termux-app`) as a selective reference; never optimize for upstream PRs or run wholesale syncs/rebases unless explicitly instructed.
 - Always pass `-R fitchmultz/termux-app` to repo-scoped `gh` commands (and use explicit `repos/fitchmultz/termux-app/...` paths for `gh api`) so commands never target `upstream`.
@@ -21,6 +21,6 @@ This fork adds native terminal splits, adaptive controls, per-session drafts and
 ## Dependency & Release Boundaries
 
 - Proactively maintain app dependencies, Gradle/AGP, Android SDK/NDK, locked bootstrap packages ([tools/bootstrap/README.md](tools/bootstrap/README.md)), and pinned GitHub Actions using verified stable releases (no unapproved prereleases or speculative churn).
-- Preserve package ID `com.termux`, prefix `/data/data/com.termux/files/usr`, `minSdk 24`, [`targetSdk 28`](docs/TARGET_SDK.md), and `arm64-v8a`-only packaging unless explicitly authorized by the owner.
+- Preserve package ID `com.termux`, prefix `/data/data/com.termux/files/usr`, `minSdk 28`, [`targetSdk 28`](docs/TARGET_SDK.md), and `arm64-v8a`-only packaging unless explicitly authorized by the owner.
 - Routine verification uses `tools/ci/local-verify.sh` on Apple Silicon macOS or Linux (plus Linux runs of `tools/ci/check-jni-cleanup.py` and `tools/ci/check-local-sockets.py` when C/JNI or socket code changes) and automatic PR review. On ARM64 Termux, never execute Linux `x86_64` SDK/NDK binaries.
 - GitHub Actions workflows (`run_tests.yml`, `bootstrap_validation.yml`, `termux_api_companion.yml`, `signed_release.yml`) are manual `workflow_dispatch` gates ([docs/CI_RUNNER.md](docs/CI_RUNNER.md)). Maintenance authorization never authorizes automatic merging, release tagging/publication, or physical APK installation.

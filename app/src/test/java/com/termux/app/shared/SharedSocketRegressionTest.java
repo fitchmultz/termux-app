@@ -35,7 +35,7 @@ import static org.junit.Assert.assertTrue;
 
 /** Real Java socket wrappers and AM response framing, with no native sockets or AM execution. */
 @RunWith(RobolectricTestRunner.class)
-@Config(sdk = {24, 37}, application = Application.class, shadows = {
+@Config(application = Application.class, shadows = {
     SharedSocketRegressionTest.NativeAvailability.class,
     SharedSocketRegressionTest.AmExecution.class
 })
@@ -93,7 +93,6 @@ public class SharedSocketRegressionTest {
     public void stopRetainsDescriptorUntilTheListenersLastAcceptReturns() throws Exception {
         boolean libraryLoaded = ReflectionHelpers.getStaticField(LocalSocketManager.class,
             "localSocketLibraryLoaded");
-        ReflectionHelpers.setStaticField(LocalSocketManager.class, "localSocketLibraryLoaded", true);
         NativeAvailability.accepting = new CountDownLatch(1);
         NativeAvailability.releaseAccept = new CountDownLatch(1);
         NativeAvailability.closed = new CountDownLatch(1);
@@ -101,6 +100,7 @@ public class SharedSocketRegressionTest {
         NativeAvailability.createCalls = 0;
         NativeAvailability.shutdownFD = -1;
         config.setFD(-1);
+        ReflectionHelpers.setStaticField(LocalSocketManager.class, "localSocketLibraryLoaded", true);
         try {
             assertNull(manager.start());
             assertTrue(NativeAvailability.accepting.await(5, TimeUnit.SECONDS));
@@ -114,12 +114,15 @@ public class SharedSocketRegressionTest {
             assertEquals("An accept still owns this integer descriptor", 0,
                 NativeAvailability.closeCalls.get());
         } finally {
-            manager.stop();
-            NativeAvailability.releaseAccept.countDown();
-            assertTrue(NativeAvailability.closed.await(5, TimeUnit.SECONDS));
-            ReflectionHelpers.setStaticField(LocalSocketManager.class,
-                "localSocketLibraryLoaded", libraryLoaded);
+            try {
+                manager.stop();
+            } finally {
+                NativeAvailability.releaseAccept.countDown();
+                ReflectionHelpers.setStaticField(LocalSocketManager.class,
+                    "localSocketLibraryLoaded", libraryLoaded);
+            }
         }
+        assertTrue(NativeAvailability.closed.await(5, TimeUnit.SECONDS));
         assertEquals(1, NativeAvailability.closeCalls.get());
         assertEquals(SERVER_FD, NativeAvailability.closedFD);
     }

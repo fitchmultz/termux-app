@@ -24,7 +24,7 @@ import java.lang.reflect.Constructor;
 import static org.junit.Assert.*;
 
 @RunWith(RobolectricTestRunner.class)
-@Config(sdk = 28, application = Application.class)
+@Config(application = Application.class)
 public class TermuxServiceCompletionTest {
     private TermuxService service;
     private TermuxShellManager manager;

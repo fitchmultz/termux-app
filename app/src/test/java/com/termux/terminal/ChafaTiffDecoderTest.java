@@ -23,10 +23,9 @@ import java.util.Arrays;
 
 import static org.junit.Assert.*;
 
-/** Native BitmapFactory/setPixels/Canvas and OSC coverage on API 28/37; API 24 is parser-only. */
 @RunWith(RobolectricTestRunner.class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
-@Config(sdk = {28, 37}, application = Application.class)
+@Config(application = Application.class)
 public class ChafaTiffDecoderTest {
     private static final String ST = "\033\\";
     private static final class Logs extends TermuxTerminalSessionClientBase {
@@ -103,18 +102,6 @@ public class ChafaTiffDecoderTest {
         byte[] bytes = colors();
         le(bytes).putInt(entry(bytes, tag) + 8, value);
         return bytes;
-    }
-
-    /** Robolectric 4.17 selects legacy graphics below API 26: do not claim pixel coverage here. */
-    @Test @Config(sdk = 24) @GraphicsMode(GraphicsMode.Mode.LEGACY)
-    public void parserOnlyOnOldestSupportedApiDoesNotAllocateOrUseLegacyPixels() {
-        ChafaTiffDecoder source = ChafaTiffDecoder.parse(colors());
-        assertNotNull(source);
-        assertEquals(2, source.width);
-        assertEquals(2, source.height);
-        assertNull(ChafaTiffDecoder.parse(new byte[14]));
-        assertNull(ChafaTiffDecoder.parse(value(256, -1)));
-        assertNull(ChafaTiffDecoder.parse(value(279, 15)));
     }
 
     @Test public void sourcePinnedChafaRgbaAndDefaultCompressionDecode() {

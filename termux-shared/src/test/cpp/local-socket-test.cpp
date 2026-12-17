@@ -2,10 +2,15 @@
 #include <cassert>
 #include <atomic>
 #include <chrono>
+#include <cstdlib>
+#include <fstream>
 #include <future>
 #include <iostream>
+#include <string>
+#include <thread>
 #include <vector>
 #include <linux/sockios.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 
 static std::promise<void>* firstReadCompleted;
@@ -77,6 +82,35 @@ static JNIEnv environment() {
     return JNIEnv{&functions};
 }
 
+static bool isAcceptSyscall(long number) {
+#ifdef SYS_accept
+    if (number == SYS_accept) return true;
+#endif
+#ifdef SYS_accept4
+    if (number == SYS_accept4) return true;
+#endif
+    return false;
+}
+
+static bool waitForBlockedAccept(pid_t tid, int server) {
+    const auto path = "/proc/self/task/" + std::to_string(tid) + "/syscall";
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+    do {
+        // Linux reports "running" until the thread blocks. libc may use accept4 for accept.
+        std::ifstream syscall(path);
+        long number;
+        std::string fdToken;
+        if (syscall >> number >> fdToken && isAcceptSyscall(number)) {
+            char* end;
+            auto fd = std::strtoull(fdToken.c_str(), &end, 0);
+            if (end != fdToken.c_str() && *end == '\0' && fd == static_cast<unsigned long long>(server))
+                return true;
+        }
+        std::this_thread::yield();
+    } while (std::chrono::steady_clock::now() < deadline);
+    return false;
+}
+
 static void closeWakesBlockedAccept() {
     JNIEnv env = environment();
     sockaddr_un address{};
@@ -89,16 +123,17 @@ static void closeWakesBlockedAccept() {
         &env, nullptr, nullptr, reinterpret_cast<jbyteArray>(&path), 1);
     assert(result.retval == 0);
     int server = result.data;
-    std::promise<void> entered;
+    std::promise<pid_t> listenerTid;
+    auto tid = listenerTid.get_future();
     auto accepted = std::async(std::launch::async, [&] {
         JNIEnv listenerEnv = environment();
-        entered.set_value();
+        listenerTid.set_value(gettid());
         Java_com_termux_shared_net_socket_local_LocalSocketManager_acceptNative(
             &listenerEnv, nullptr, nullptr, server);
         return result;
     });
-    entered.get_future().wait();
-    assert(accepted.wait_for(std::chrono::milliseconds(50)) == std::future_status::timeout);
+    assert(tid.wait_for(std::chrono::seconds(1)) == std::future_status::ready);
+    assert(waitForBlockedAccept(tid.get(), server));
     Java_com_termux_shared_net_socket_local_LocalSocketManager_closeSocketNative(
         &env, nullptr, nullptr, server);
     assert(result.retval == 0);

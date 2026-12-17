@@ -7,12 +7,14 @@ import android.widget.TextView;
 
 import androidx.appcompat.app.AlertDialog;
 
+import com.termux.app.TestApplication;
 import com.termux.app.activities.ExtraKeysActivity;
 import com.termux.app.terminal.io.ExtraKeysLayout;
 import com.termux.shared.termux.extrakeys.ExtraKeyButton;
 import com.termux.shared.termux.extrakeys.ExtraKeysConstants;
 import com.termux.shared.termux.extrakeys.ExtraKeysInfo;
 
+import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.Robolectric;
@@ -29,8 +31,10 @@ import static org.junit.Assert.*;
 
 @RunWith(RobolectricTestRunner.class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
-@Config(sdk = 28, application = EvidenceDockTest.TestApplication.class, qualifiers = "w400dp-h800dp-mdpi")
+@Config(application = TestApplication.class, qualifiers = "w400dp-h800dp-mdpi")
 public class ExtraKeysEditorTest {
+    @Rule public final TestArtifacts artifacts = new TestArtifacts();
+
     private List<TextView> text(View view, String value) {
         List<TextView> found = new ArrayList<>();
         if (view instanceof TextView && value.contentEquals(((TextView) view).getText())) found.add((TextView) view);
@@ -80,8 +84,8 @@ public class ExtraKeysEditorTest {
         controller.recreate();
         activity = controller.get();
         View decor = activity.getWindow().getDecorView();
-        TerminalPaneLayoutTest.size(decor, 400, 800);
-        TerminalPaneLayoutTest.capture(decor, "controls-editor");
+        TestActivities.size(decor, 400, 800);
+        artifacts.capture(decor, "controls-editor");
         tap(activity, "Save");
         ExtraKeyButton[][] keys = new ExtraKeysInfo(ExtraKeysLayout.saved(activity), "default",
             ExtraKeysConstants.CONTROL_CHARS_ALIASES).getMatrix();
@@ -152,8 +156,8 @@ public class ExtraKeysEditorTest {
         dialog().getButton(AlertDialog.BUTTON_POSITIVE).performClick();
         assertFalse(text(root(activity), "Status").isEmpty());
         View decor = activity.getWindow().getDecorView();
-        TerminalPaneLayoutTest.size(decor, 400, 800);
-        TerminalPaneLayoutTest.capture(decor, "controls-editor-dark");
+        TestActivities.size(decor, 400, 800);
+        artifacts.capture(decor, "controls-editor-dark");
         tap(activity, "Cancel");
         assertNull(ExtraKeysLayout.saved(activity));
         controller.pause().stop().destroy();

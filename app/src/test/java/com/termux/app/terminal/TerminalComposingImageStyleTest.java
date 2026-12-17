@@ -30,7 +30,7 @@ import static org.junit.Assert.*;
  */
 @RunWith(RobolectricTestRunner.class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
-@Config(sdk = {28, 37}, application = Application.class)
+@Config(application = Application.class)
 public class TerminalComposingImageStyleTest {
     private static final int TEXT_SIZE = 18;
     private static final int CURSOR_ROW = 1;

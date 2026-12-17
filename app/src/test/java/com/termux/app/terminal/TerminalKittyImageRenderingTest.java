@@ -11,6 +11,7 @@ import com.termux.terminal.TerminalOutput;
 import com.termux.terminal.TextStyle;
 import com.termux.view.TerminalRenderer;
 
+import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
@@ -18,8 +19,6 @@ import org.robolectric.annotation.Config;
 import org.robolectric.annotation.GraphicsMode;
 
 import java.io.ByteArrayOutputStream;
-import java.io.File;
-import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -29,17 +28,13 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
-/**
- * Run this exact source unchanged on the pre-Kitty baseline and the candidate. The fixture's
- * graphics bytes come from unchanged pinned production Pi exports, not a model emitter. All
- * assertions concern ordinary text, framing, quiet replies or cursor positions, never image
- * support/pixels. Screenshots use production Android decoding, emulator and TerminalRenderer;
- * they are synthetic native renders, not physical-device captures.
- */
+/** Render the pinned Pi export through the native decoder and terminal renderer. */
 @RunWith(RobolectricTestRunner.class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
-@Config(sdk = {28, 37}, application = Application.class)
+@Config(application = Application.class)
 public class TerminalKittyImageRenderingTest {
+    @Rule public final TestArtifacts artifacts = new TestArtifacts();
+
     private static final String ESC = "\033";
     private static final String ST = ESC + "\\";
     private static final int HEIGHT = 680;
@@ -49,12 +44,21 @@ public class TerminalKittyImageRenderingTest {
 
     @Test
     public void capturePinnedPiKittyPreviewWorkbench() throws Exception {
-        capture(renderWorkbench(480), "pi-kitty-cover");
-        capture(renderWorkbench(900), "pi-kitty-wide");
+        Bitmap frame = renderWorkbench(480);
+        artifacts.capture(frame, "pi-kitty-cover");
+        artifacts.capture(renderWorkbench(900), "pi-kitty-wide");
+
+        // Count pixels in the text-free preview rectangle on the cover frame.
+        TerminalRenderer renderer = new TerminalRenderer(16, Typeface.MONOSPACE);
+        int changed = 0;
+        for (int y = PADDING + 7 * renderer.getFontLineSpacing(); y < PADDING + 13 * renderer.getFontLineSpacing(); y++)
+            for (int x = PADDING + (int) Math.ceil(3 * renderer.getFontWidth());
+                 x < PADDING + (int) Math.floor(12 * renderer.getFontWidth()); x++)
+                if (frame.getPixel(x, y) != 0xff101923) changed++;
+        assertTrue("Actual Pi pixels must reach the native renderer, not only be swallowed as APC", changed > 100);
     }
 
-    /** Package-visible for candidate-only pixel tests without changing this baseline fixture. */
-    static Bitmap renderWorkbench(int width) throws Exception {
+    private Bitmap renderWorkbench(int width) throws Exception {
         TerminalRenderer renderer = new TerminalRenderer(16, Typeface.MONOSPACE);
         int columns = (int) ((width - 2 * PADDING) / renderer.getFontWidth());
         int rows = (HEIGHT - 2 * PADDING) / renderer.getFontLineSpacing() - 1;
@@ -113,7 +117,7 @@ public class TerminalKittyImageRenderingTest {
         assertEquals(30, terminal.getCursorRow());
         assertEquals(8, terminal.getCursorCol());
 
-        Bitmap bitmap = Bitmap.createBitmap(width, HEIGHT, Bitmap.Config.ARGB_8888);
+        Bitmap bitmap = artifacts.frame(width, HEIGHT);
         Canvas canvas = new Canvas(bitmap);
         canvas.drawColor(terminal.getRendererState().getPalette()[TextStyle.COLOR_INDEX_BACKGROUND]);
         canvas.save();
@@ -138,18 +142,6 @@ public class TerminalKittyImageRenderingTest {
     private static void assertText(TerminalEmulator terminal, int row, int column, String expected) {
         assertEquals(expected, terminal.getScreen().getSelectedText(column - 1, row - 1,
             column + expected.length() - 2, row - 1));
-    }
-
-    private static void capture(Bitmap bitmap, String name) throws Exception {
-        try {
-            File directory = new File("build/reports/tests/workbench");
-            assertTrue(directory.isDirectory() || directory.mkdirs());
-            try (FileOutputStream output = new FileOutputStream(new File(directory, name + ".png"))) {
-                assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output));
-            }
-        } finally {
-            bitmap.recycle();
-        }
     }
 
     private static final class Output extends TerminalOutput {

@@ -252,11 +252,15 @@ public class FileReceiverActivity extends AppCompatActivity {
         }
     }
 
+    File receiveDirectory() {
+        return new File(TERMUX_RECEIVEDIR);
+    }
+
     /** Consumes and closes the input, including when validation or saving fails. */
     public File saveStreamWithName(InputStream in, String attachmentFileName) {
         if (mPendingInput == in) mPendingInput = null;
         try (InputStream input = in) {
-            File receiveDir = new File(TERMUX_RECEIVEDIR);
+            File receiveDir = receiveDirectory();
 
             if (DataUtils.isNullOrEmpty(attachmentFileName)) {
                 showErrorDialogAndQuit("File name cannot be null or empty");

@@ -19,16 +19,20 @@ class BootstrapRunnerTests(unittest.TestCase):
     def setUpClass(cls):
         cls.work = Path.cwd() / "build/bootstrap-tests"
         cls.work.mkdir(parents=True, exist_ok=True)
-        cls.downloads = tempfile.TemporaryDirectory(dir=cls.work)
-        cache = Path(cls.downloads.name)
-        cls.sources = b.source_files(cache, recover=lambda: b.snapshot.restore(
-            b.HERE / "bootstrap.lock.json", b.HERE / "profile.json", cache,
-            cls.work / "snapshot-archives"))
         cls.lock = b.load_lock(b.HERE / "bootstrap.lock.json")
+        cls._source_cache = None
 
     @classmethod
-    def tearDownClass(cls):
-        cls.downloads.cleanup()
+    def source_cache(cls):
+        if cls._source_cache is None:
+            downloads = tempfile.TemporaryDirectory(dir=cls.work)
+            cls.addClassCleanup(downloads.cleanup)
+            cache = Path(downloads.name)
+            b.source_files(cache, recover=lambda: b.snapshot.restore(
+                b.HERE / "bootstrap.lock.json", b.HERE / "profile.json", cache,
+                cls.work / "snapshot-archives"))
+            cls._source_cache = cache
+        return cls._source_cache
 
     def test_missing_first_alternative_version_and_architecture_fail_closed(self):
         cases = [
@@ -72,8 +76,9 @@ class BootstrapRunnerTests(unittest.TestCase):
                 cache = work / "cache"
                 cache.mkdir()
                 if corrupt:
-                    for name, source in self.sources.items():
-                        (cache / b.PROFILE["sources"][name]).write_bytes(source.read_bytes())
+                    sources = self.source_cache()
+                    for digest in b.PROFILE["sources"].values():
+                        (cache / digest).write_bytes((sources / digest).read_bytes())
                     digest = (b.PROFILE["sources"][corrupt] if corrupt != "apt" else
                               next(r for r in self.lock["packages"] if r["Package"] == "apt")["SHA256"])
                     (cache / digest).write_bytes(b"untrusted bytes")
@@ -96,7 +101,7 @@ class BootstrapRunnerTests(unittest.TestCase):
                 (work / "Packages").write_text("Package: injected\nVersion: 1\n")
                 lock = work / "lock.json"
                 lock.write_text("previous lock")
-                args = argparse.Namespace(metadata=work, cache=Path(self.downloads.name), lock=lock)
+                args = argparse.Namespace(metadata=work, cache=self.source_cache(), lock=lock)
                 if corrupt_release:
                     with self.assertRaises(subprocess.CalledProcessError) as error:
                         b.refresh(args)
@@ -143,7 +148,8 @@ class BootstrapRunnerTests(unittest.TestCase):
             (work / "host-data").write_text("not package data")
             with tarfile.open(work / "data.tar.gz", "w:gz"):
                 pass
-            subprocess.run(["ar", "rc", "fixture.deb", "debian-binary", "control.tar.gz", "data.tar.gz"],
+            # Omit the symbol table: dpkg-deb requires debian-binary to be the first member.
+            subprocess.run(["ar", "rcS", "fixture.deb", "debian-binary", "control.tar.gz", "data.tar.gz"],
                            cwd=work, check=True)
             with self.assertRaisesRegex(ValueError, "Unsafe control archive entry"):
                 b.check_debs([{"Package": "fixture", "Version": "1", "Architecture": "all"}], [work / "fixture.deb"])

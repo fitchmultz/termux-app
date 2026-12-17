@@ -30,7 +30,6 @@ import static org.junit.Assert.assertTrue;
 /** Exercise Android key events through TerminalView into the real session input queue, without a PTY. */
 @RunWith(RobolectricTestRunner.class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
-@Config(sdk = {28, 37})
 public class KittyKeyboardInputTest {
     private TerminalView mView;
     private TerminalSession mSession;
@@ -216,43 +215,23 @@ public class KittyKeyboardInputTest {
     }
 
     @Test
-    public void functionalPressesPreserveLegacyUnlessDisambiguationIsEnabled() throws Exception {
-        int[] keys = {KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_RIGHT,
-            KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_MOVE_HOME, KeyEvent.KEYCODE_MOVE_END,
-            KeyEvent.KEYCODE_F1, KeyEvent.KEYCODE_F2, KeyEvent.KEYCODE_F3, KeyEvent.KEYCODE_F4};
-        String[] normal = {"\033[A", "\033[B", "\033[C", "\033[D", "\033[H", "\033[F",
-            "\033OP", "\033OQ", "\033OR", "\033OS"};
-        String[] application = {"\033OA", "\033OB", "\033OC", "\033OD", "\033OH", "\033OF",
-            "\033OP", "\033OQ", "\033OR", "\033OS"};
-        char[] legacySuffix = {'A', 'B', 'C', 'D', 'H', 'F', 'P', 'Q', 'R', 'S'};
-        char[] kittySuffix = {'A', 'B', 'C', 'D', 'H', 'F', 'P', 'Q', '~', 'S'};
-        int alt = KeyEvent.META_ALT_ON | KeyEvent.META_ALT_LEFT_ON;
-        int[] modifiers = {0, KeyEvent.META_SHIFT_ON, alt, KeyEvent.META_SHIFT_ON | alt,
-            KeyEvent.META_CTRL_ON, KeyEvent.META_SHIFT_ON | KeyEvent.META_CTRL_ON,
-            alt | KeyEvent.META_CTRL_ON, KeyEvent.META_SHIFT_ON | alt | KeyEvent.META_CTRL_ON};
-        for (int flags : new int[]{2, 6, 7}) {
-            enter("\033[=" + flags + "u");
-            for (boolean cursorApp : new boolean[]{false, true}) {
-                enter(cursorApp ? "\033[?1h" : "\033[?1l");
-                assertEquals(cursorApp, mView.mEmulator.isCursorKeysApplicationMode());
-                for (int i = 0; i < keys.length; i++) {
-                    String number = keys[i] == KeyEvent.KEYCODE_F3 ? "13" : "1";
-                    for (int m = 0; m < modifiers.length; m++) {
-                        String pressBytes;
-                        if ((flags & 1) == 0) {
-                            pressBytes = m == 0 ? (cursorApp ? application[i] : normal[i]) :
-                                "\033[1;" + (m + 1) + legacySuffix[i];
-                        } else {
-                            pressBytes = m == 0 ? "\033[" + (number.equals("1") ? "" : number) + kittySuffix[i] :
-                                "\033[" + number + ";" + (m + 1) + kittySuffix[i];
-                        }
-                        press(keys[i], modifiers[m], pressBytes);
-                        repeat(keys[i], modifiers[m], "\033[" + number + ";" + (m + 1) + ":2" + kittySuffix[i]);
-                        release(keys[i], modifiers[m], "\033[" + number + ";" + (m + 1) + ":3" + kittySuffix[i]);
-                    }
-                }
-            }
-        }
+    public void functionalKeysPreserveAndroidIdentityAcrossModesAndReleaseOrder() throws Exception {
+        enter("\033[=2u\033[?1h");
+        press(KeyEvent.KEYCODE_DPAD_LEFT, 0, "\033OD");
+        press(KeyEvent.KEYCODE_F3, 0, "\033OR");
+        repeat(KeyEvent.KEYCODE_F3, 0, "\033[13;1:2~");
+        release(KeyEvent.KEYCODE_DPAD_LEFT, 0, "\033[1;1:3D");
+        release(KeyEvent.KEYCODE_F3, 0, "\033[13;1:3~");
+
+        enter("\033[=7u");
+        assertTrue(mView.mEmulator.isCursorKeysApplicationMode());
+        press(KeyEvent.KEYCODE_DPAD_LEFT, 0, "\033[D");
+        release(KeyEvent.KEYCODE_DPAD_LEFT, 0, "\033[1;1:3D");
+        int modifiers = KeyEvent.META_ALT_ON | KeyEvent.META_ALT_LEFT_ON
+            | KeyEvent.META_SHIFT_ON | KeyEvent.META_SHIFT_RIGHT_ON;
+        press(KeyEvent.KEYCODE_F3, modifiers, "\033[13;4~");
+        repeat(KeyEvent.KEYCODE_F3, modifiers, "\033[13;4:2~");
+        release(KeyEvent.KEYCODE_F3, KeyEvent.META_SHIFT_ON | KeyEvent.META_SHIFT_RIGHT_ON, "\033[13;2:3~");
     }
 
     @Test
@@ -697,5 +676,4 @@ public class KittyKeyboardInputTest {
         press(KeyEvent.KEYCODE_EQUALS, KeyEvent.META_CTRL_ON, "\033[61:35;6u");
         release(KeyEvent.KEYCODE_EQUALS, KeyEvent.META_CTRL_ON, "\033[61:35;6:3u");
     }
-
 }

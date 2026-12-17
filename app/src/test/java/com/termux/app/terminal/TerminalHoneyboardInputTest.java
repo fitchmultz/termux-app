@@ -2,8 +2,6 @@ package com.termux.app.terminal;
 
 import android.app.Activity;
 import android.app.Application;
-import android.graphics.Paint;
-import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
@@ -17,28 +15,24 @@ import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 
-import com.termux.shared.termux.terminal.TermuxTerminalSessionClientBase;
 import com.termux.shared.termux.terminal.TermuxTerminalViewClientBase;
-import com.termux.terminal.TerminalEmulator;
 import com.termux.terminal.TerminalSession;
 import com.termux.view.TerminalView;
 
+import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.Shadows;
+import org.robolectric.android.controller.ActivityController;
 import org.robolectric.annotation.Config;
 import org.robolectric.annotation.GraphicsMode;
 import org.robolectric.annotation.Implementation;
 import org.robolectric.annotation.Implements;
 import org.robolectric.shadows.ShadowInputMethodManager;
-import org.robolectric.shadows.ShadowPaint;
-import org.robolectric.util.ReflectionHelpers;
-import org.robolectric.util.ReflectionHelpers.ClassParameter;
 
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -47,8 +41,8 @@ import static org.junit.Assert.*;
 /** Real terminal connections and an independent native EditText, without a child PTY. */
 @RunWith(RobolectricTestRunner.class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
-@Config(sdk = {28, 37}, application = Application.class,
-    shadows = {TerminalImePasteTest.NoPty.class, TerminalHoneyboardInputTest.RecordingImm.class})
+@Config(application = Application.class,
+    shadows = {TestSessions.NoPty.class, TerminalHoneyboardInputTest.RecordingImm.class})
 public class TerminalHoneyboardInputTest {
     @Implements(InputMethodManager.class)
     public static class RecordingImm extends ShadowInputMethodManager {
@@ -80,23 +74,16 @@ public class TerminalHoneyboardInputTest {
         static void clear() { selections.clear(); extractedTokens.clear(); restarts.clear(); }
     }
 
-    /**
-     * Layout-only API24 geometry: Robolectric 4.17 ShadowPaint stores text size but has no
-     * getFontSpacing implementation. Use its inherited getter, not renderer-field forcing.
-     * This preserves the real attached/focused input graph without claiming pixel/font fidelity.
-     */
-    @Implements(value = Paint.class, minSdk = 24, maxSdk = 24)
-    public static class Api24LayoutPaint extends ShadowPaint {
-        @Implementation protected float getFontSpacing() { return getTextSize(); }
-    }
-
+    private ActivityController<Activity> controller;
     private Activity activity;
     private TerminalView terminal, other;
     private TerminalSession session, otherSession;
     private EditText editor;
 
     @Before public void setUp() {
-        activity = Robolectric.buildActivity(Activity.class).setup().get();
+        RecordingImm.clear();
+        controller = Robolectric.buildActivity(Activity.class).setup();
+        activity = controller.get();
         Settings.Secure.putString(activity.getContentResolver(), Settings.Secure.DEFAULT_INPUT_METHOD,
             "com.samsung.android.honeyboard/.service.HoneyBoardService");
         LinearLayout layout = new LinearLayout(activity);
@@ -104,8 +91,8 @@ public class TerminalHoneyboardInputTest {
         editor = new EditText(activity);
         terminal = terminal();
         other = terminal();
-        session = session();
-        otherSession = session();
+        session = TestSessions.create(null);
+        otherSession = TestSessions.create(null);
         layout.addView(terminal, new LinearLayout.LayoutParams(900, 300));
         layout.addView(other, new LinearLayout.LayoutParams(900, 300));
         layout.addView(editor, new LinearLayout.LayoutParams(900, 100));
@@ -120,6 +107,14 @@ public class TerminalHoneyboardInputTest {
         RecordingImm.clear();
     }
 
+    @After public void tearDown() {
+        try {
+            if (controller != null) controller.close();
+        } finally {
+            RecordingImm.clear();
+        }
+    }
+
     private TerminalView terminal() {
         TerminalView view = new TerminalView(activity, null);
         view.setFocusableInTouchMode(true);
@@ -131,20 +126,8 @@ public class TerminalHoneyboardInputTest {
         return view;
     }
 
-    private TerminalSession session() {
-        TermuxTerminalSessionClientBase client = new TermuxTerminalSessionClientBase();
-        TerminalSession result = new TerminalSession("/unused", "/", new String[0], new String[0], 100, client);
-        ReflectionHelpers.setField(result, "mEmulator", new TerminalEmulator(result, 80, 24, 8, 16, 100, client));
-        TestSessions.markShell(result, 1234);
-        return result;
-    }
-
     private String received(TerminalSession target) {
-        Object queue = ReflectionHelpers.getField(target, "mTerminalToProcessIOQueue");
-        byte[] bytes = new byte[4096];
-        int count = ReflectionHelpers.callInstanceMethod(queue, "read",
-            ClassParameter.from(byte[].class, bytes), ClassParameter.from(boolean.class, false));
-        return new String(bytes, 0, count, StandardCharsets.UTF_8);
+        return TestSessions.input(target);
     }
 
     private void idle() { Shadows.shadowOf(Looper.getMainLooper()).idle(); }
@@ -166,10 +149,8 @@ public class TerminalHoneyboardInputTest {
             android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS, attrs.inputType);
         assertEquals(1, attrs.initialSelStart);
         assertEquals(1, attrs.initialSelEnd);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            assertEquals("x", attrs.getInitialTextBeforeCursor(1, 0).toString());
-            assertEquals("x", attrs.getInitialTextAfterCursor(1, 0).toString());
-        }
+        assertEquals("x", attrs.getInitialTextBeforeCursor(1, 0).toString());
+        assertEquals("x", attrs.getInitialTextAfterCursor(1, 0).toString());
         assertEquals("x", input.getTextBeforeCursor(100, 0).toString());
         assertEquals("x", input.getTextAfterCursor(100, 0).toString());
         assertEquals("", input.getTextBeforeCursor(0, 0).toString());
@@ -188,21 +169,6 @@ public class TerminalHoneyboardInputTest {
         idle();
         assertEquals("\u007f\u007f", received(session));
         assertEquals("", received(otherSession));
-    }
-
-    @Test
-    @Config(sdk = 24, shadows = {TerminalImePasteTest.NoPty.class, RecordingImm.class, Api24LayoutPaint.class})
-    @GraphicsMode(GraphicsMode.Mode.LEGACY)
-    public void virtualBoundariesAlsoWorkAtTheMinimumSdkWithoutInitialSurroundingApi() {
-        InputConnection input = terminal.onCreateInputConnection(new EditorInfo());
-        assertEquals("x", input.getTextBeforeCursor(1, 0).toString());
-        assertEquals("x", input.getTextAfterCursor(1, 0).toString());
-        input.commitText("ok", 1);
-        assertEquals("ok", received(session));
-        input.deleteSurroundingText(1, 0);
-        assertEquals("", received(session));
-        idle();
-        assertEquals("\u007f", received(session));
     }
 
     @Test public void focusedSessionNavigationRestartsHoneyboardWithoutShowingTheKeyboard() {

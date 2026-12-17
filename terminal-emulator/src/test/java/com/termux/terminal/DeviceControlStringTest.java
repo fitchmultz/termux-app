@@ -55,15 +55,10 @@ public class DeviceControlStringTest extends TerminalTestCase {
 			.assertLinesAre("OK    ", "      ");
 	}
 
-	public void testReallyLongDeviceControlString() {
-		withTerminalSized(3, 3).enterString("\033P");
-		for (int i = 0; i < 10000; i++) {
-			enterString("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
-		}
-		// The terminal should ignore the overlong DCS sequence and continue printing "aaa." and fill at least the first two lines with
-		// them:
-		assertLineIs(0, "aaa");
-		assertLineIs(1, "aaa");
+	public void testNonSixelDcsOverflowDiscardsExcessByteAndResumesPrinting() {
+		withTerminalSized(3, 2).enterString("\033P" + "a".repeat(8_192)).assertLinesAre("   ", "   ");
+		enterString("!").assertLinesAre("   ", "   ");
+		enterString("abcdef").assertLinesAre("abc", "def");
 	}
 
 }

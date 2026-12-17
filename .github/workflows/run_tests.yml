@@ -2,6 +2,12 @@ name: Fold checks
 
 on:
   workflow_dispatch:
+    inputs:
+      upload_release_candidate:
+        description: Upload verified unsigned release candidate and qualification.json (fold/main only)
+        required: false
+        default: true
+        type: boolean
 
 permissions:
   contents: read
@@ -12,6 +18,9 @@ defaults:
 
 env:
   SHELL: /bin/bash
+  CONTAINER_IMAGE_DIGEST: sha256:68ee22004a9109b44973313b02ff7b1de250f1de0f5ecb628d73f579aaff33ac
+  JDK_VERSION: '21'
+  ANDROID_SDK_PACKAGES: 'platforms;android-37.2 build-tools;37.0.0 ndk;30.0.16248370'
 
 concurrency:
   group: fold-checks-${{ github.repository }}-${{ github.ref }}
@@ -25,86 +34,162 @@ jobs:
       image: ubuntu:24.04@sha256:68ee22004a9109b44973313b02ff7b1de250f1de0f5ecb628d73f579aaff33ac
     timeout-minutes: 75
     steps:
-      - name: Prepare job container
-        run: |
-          set -euo pipefail
-          work="$(mktemp -d "$RUNNER_TEMP/fold-ci.XXXXXXXX")"
-          printf 'FOLD_CI_WORK=%s\n' "$work" >> "$GITHUB_ENV"
-          apt-get update
-          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends gnupg ca-certificates git curl unzip binutils dpkg gpgv gzip xz-utils zip jq python3 make file libstdc++6 gcc g++ libc6-dev
+      # Stage 1: fail-fast checks before Android SDK, NDK, or Gradle.
       - name: Clone repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - name: Prepare job container
+        id: prepare
+        uses: ./.github/actions/prepare-fold-container
+        with:
+          packages: gnupg ca-certificates git curl unzip binutils dpkg gpgv gzip xz-utils zip jq python3 make file libstdc++6 gcc g++ libc6-dev
+
+      - name: Static profile, wrapper, and bootstrap runner checks
+        run: |
+          set -euo pipefail
+          env_out="$(bash tools/ci/check-static-profile.sh --print-env)"
+          value() { awk -F= -v key="$1" '$1 == key {print substr($0, index($0, "=") + 1); exit}' <<<"$env_out"; }
+          {
+            printf 'FOLD_VERSION_NAME=%s\n' "$(value versionName)"
+            printf 'FOLD_VERSION_CODE=%s\n' "$(value versionCode)"
+            printf 'FOLD_WRAPPER_SHA256=%s\n' "$(value wrapperSha256)"
+            printf 'FOLD_BOOTSTRAP_LOCK_SHA256=%s\n' "$(value bootstrapLockSha256)"
+          } >> "$GITHUB_ENV"
+
       - name: Setup Java 21
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
-          java-version: '21'
+          java-version: ${{ env.JDK_VERSION }}
           check-latest: true
+
       - name: Check native socket ownership and buffer boundaries on Linux
         run: python3 tools/ci/check-local-sockets.py
-      - name: Validate wrapper and restore Gradle state
-        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+
+      - name: Check JNI cleanup failure paths on host
+        run: python3 tools/ci/check-jni-cleanup.py
+
+      # Stage 2: Android qualification.
+      - name: Ensure git metadata is present for source provenance
+        if: ${{ steps.prepare.outputs.git_present_before != 'true' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
       - name: Install pinned Android SDK
         uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
         with:
           cmdline-tools-version: '16111833' # 23.0
           accept-android-sdk-licenses: false # CLT 23 removed the legacy --licenses handshake.
-          packages: 'platforms;android-37.2 build-tools;37.0.0 ndk;30.0.16248370'
-      - name: Check JNI cleanup failure paths on host
-        run: python3 tools/ci/check-jni-cleanup.py
-      - name: Prepare optional verified Robolectric test seed
-        run: bash tools/ci/restore-robolectric-seed.sh
+          packages: ${{ env.ANDROID_SDK_PACKAGES }}
+
+      - name: Validate wrapper and restore Gradle state
+        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+
+      - name: Restore cached verified bootstrap archive
+        id: bootstrap-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: app/build/bootstrap/bootstrap-aarch64.zip
+          key: fold-bootstrap-v1-${{ hashFiles('tools/bootstrap/bootstrap.lock.json', 'tools/bootstrap/profile.json', 'tools/bootstrap/lsof/backport.json', 'tools/bootstrap/bootstrap.py') }}
+
+      - name: Pre-restore verified bootstrap input snapshot on cache miss
+        if: ${{ steps.bootstrap-cache.outputs.cache-hit != 'true' }}
+        run: |
+          set -euo pipefail
+          python3 tools/bootstrap/snapshot.py restore \
+            --lock tools/bootstrap/bootstrap.lock.json \
+            --profile tools/bootstrap/profile.json \
+            --cache app/build/bootstrap/downloads \
+            --archives "$FOLD_CI_WORK/bootstrap-snapshots"
+
       - name: Verify no-clean native bootstrap replacement
         run: python3 tools/bootstrap/check_native_incremental.py "$ANDROID_HOME/ndk/30.0.16248370"
-      - name: Run tests and compile unsigned release APK
-        shell: bash
+
+      - name: Prepare optional verified Robolectric test seed
+        run: bash tools/ci/restore-robolectric-seed.sh
+
+      - name: Run unit tests and compile unsigned release APK
         run: |
           set -euo pipefail
           SOURCE_DATE_EPOCH="$(git -c safe.directory="$GITHUB_WORKSPACE" log -1 --format=%ct)"
           export SOURCE_DATE_EPOCH
           ./gradlew --no-daemon --build-cache --init-script tools/ci/robolectric-seed.init.gradle \
-            :app:foldReleaseMetadata test :app:assembleRelease | tee "$FOLD_CI_WORK/gradle.log"
-          version_name="$(awk -F= '$1 == "versionName" {print $2}' "$FOLD_CI_WORK/gradle.log")"
-          version_code="$(awk -F= '$1 == "versionCode" {print $2}' "$FOLD_CI_WORK/gradle.log")"
-          [[ "$version_name" =~ ^0[.]119[.]0-fold[.][1-9][0-9]*$ ]]
-          [[ "$version_code" =~ ^[1-9][0-9]*$ ]]
-          grep -Fx 'applicationLabel=Termux Fold' "$FOLD_CI_WORK/gradle.log"
-          grep -Fx 'packageVariant=apt-android-7' "$FOLD_CI_WORK/gradle.log"
-          grep -Fx 'supportedAbis=arm64-v8a' "$FOLD_CI_WORK/gradle.log"
-          grep -Fq "version \`$version_name\` with monotonic version code \`$version_code\`" FOLD_PROFILE.md
-          printf 'FOLD_VERSION_NAME=%s\nFOLD_VERSION_CODE=%s\n' "$version_name" "$version_code" >> "$GITHUB_ENV"
-      - name: Verify unsigned release APK
-        shell: bash
+            testDebugUnitTest :app:assembleRelease
+
+      - name: Verify unsigned release APK and record qualification manifest
         run: |
           set -euo pipefail
           mapfile -t apks < <(find app/build/outputs/apk/release -type f -name '*.apk' | sort)
           test "${#apks[@]}" -eq 1
           apk="${apks[0]}"
-          build_tools="$ANDROID_HOME/build-tools/37.0.0"
-          badging="$("$build_tools/aapt" dump badging "$apk")"
-          grep -F "package: name='com.termux' versionCode='$FOLD_VERSION_CODE' versionName='$FOLD_VERSION_NAME'" <<<"$badging"
-          grep -Fx "application-label:'Termux Fold'" <<<"$badging"
-          grep -Fx "sdkVersion:'24'" <<<"$badging"
-          grep -Fx "targetSdkVersion:'28'" <<<"$badging"
-          mapfile -t packaged_abis < <(unzip -Z1 "$apk" | awk -F/ '/^lib\// {print $2}' | sort -u)
-          test "${#packaged_abis[@]}" -eq 1
-          test "${packaged_abis[0]}" = 'arm64-v8a'
-          apksigner="$build_tools/apksigner"
-          if "$apksigner" verify "$apk" >/dev/null 2>&1; then
-            echo 'Release APK unexpectedly contains a signing certificate' >&2
-            exit 1
-          fi
-          sha256sum "$apk"
-      - name: Save verified main APK for release
-        if: ${{ github.ref == 'refs/heads/fold/main' }}
+          bash tools/ci/verify-release-apk.sh "$apk" "$FOLD_VERSION_NAME" "$FOLD_VERSION_CODE"
+
+          stage="$FOLD_CI_WORK/main-candidate"
+          mkdir -p "$stage"
+          cp "$apk" "$stage/$(basename "$apk")"
+          unsigned_apk_sha256="$(sha256sum "$apk" | cut -d' ' -f1)"
+          bootstrap_zip_sha256="$(sha256sum app/build/bootstrap/bootstrap-aarch64.zip | cut -d' ' -f1)"
+          source_commit="$(git -c safe.directory="$GITHUB_WORKSPACE" rev-parse HEAD)"
+          source_tree="$(git -c safe.directory="$GITHUB_WORKSPACE" rev-parse 'HEAD^{tree}')"
+          source_date_epoch="$(git -c safe.directory="$GITHUB_WORKSPACE" log -1 --format=%ct)"
+          jdk_release="$(awk -F= '$1 == "JAVA_VERSION" {gsub(/"/, "", $2); print $2; exit}' "$JAVA_HOME/release")"
+
+          python3 -I - "$stage/qualification.json" \
+            "$source_commit" "$source_tree" "$source_date_epoch" "$CONTAINER_IMAGE_DIGEST" "$JDK_VERSION" "$jdk_release" \
+            "$ANDROID_SDK_PACKAGES" "$FOLD_WRAPPER_SHA256" "$FOLD_BOOTSTRAP_LOCK_SHA256" \
+            "$bootstrap_zip_sha256" "$FOLD_VERSION_NAME" "$FOLD_VERSION_CODE" "$unsigned_apk_sha256" <<'PY'
+          import json
+          import pathlib
+          import sys
+
+          (
+              out_path,
+              source_commit,
+              source_tree,
+              source_date_epoch,
+              container_image_digest,
+              jdk_version,
+              jdk_release,
+              android_sdk_packages,
+              gradle_wrapper_sha256,
+              bootstrap_lock_sha256,
+              bootstrap_zip_sha256,
+              version_name,
+              version_code,
+              unsigned_apk_sha256,
+          ) = sys.argv[1:]
+          payload = {
+              "schema": 1,
+              "source_commit": source_commit,
+              "source_tree": source_tree,
+              "source_date_epoch": int(source_date_epoch),
+              "container_image_digest": container_image_digest,
+              "jdk_version": jdk_version,
+              "jdk_release": jdk_release,
+              "android_sdk_packages": android_sdk_packages,
+              "gradle_wrapper_sha256": gradle_wrapper_sha256,
+              "bootstrap_lock_sha256": bootstrap_lock_sha256,
+              "bootstrap_zip_sha256": bootstrap_zip_sha256,
+              "version_name": version_name,
+              "version_code": int(version_code),
+              "unsigned_apk_sha256": unsigned_apk_sha256,
+          }
+          pathlib.Path(out_path).write_text(json.dumps(payload, sort_keys=True, indent=2) + "\n")
+          PY
+          cat "$stage/qualification.json"
+
+      - name: Save verified main APK and qualification manifest for release
+        if: ${{ github.ref == 'refs/heads/fold/main' && inputs.upload_release_candidate != false }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: fold-main-unsigned-${{ github.run_id }}-${{ github.run_attempt }}
-          path: app/build/outputs/apk/release/*.apk
+          path: ${{ env.FOLD_CI_WORK }}/main-candidate
           if-no-files-found: error
           compression-level: 0
+
       - name: Save synthetic workbench renders and test reports
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

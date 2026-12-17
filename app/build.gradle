@@ -83,13 +83,17 @@ android {
     }
 
     lint {
-        disable 'ProtectedPermissions'
+        // Personal Fold 8 runs Android 17 (API 37); targetSdk 28 keeps prefix execve() working.
+        disable 'ProtectedPermissions', 'NewApi'
     }
 
     testOptions {
         unitTests {
             includeAndroidResources = true
             all {
+                def defaultForks = Math.max(1, Math.min(2, Runtime.runtime.availableProcessors().intdiv(2)))
+                maxParallelForks = providers.gradleProperty("foldTestForks").map { it.toInteger() }.orElse(defaultForks).get()
+                maxHeapSize = "1536m"
                 // Robolectric's Android 17 FileDescriptor bridge calls this JDK internal API.
                 jvmArgs("--add-exports=java.base/jdk.internal.access=ALL-UNNAMED")
                 testLogging.exceptionFormat = "full"
@@ -150,7 +154,14 @@ def generateBootstrap = tasks.register("generateBootstrap", Exec) {
         "--output", bootstrapDirectory.get().file("bootstrap-aarch64.zip").asFile.absolutePath
 }
 
-// Both native and Java compilation need the verified bootstrap archive.
-tasks.named("preBuild") {
-    dependsOn(generateBootstrap)
+// Only app/src/main/cpp/termux-bootstrap-zip.S consumes bootstrap-aarch64.zip.
+// Keep unit-test and clean graphs independent of bootstrap generation while
+// guaranteeing every native NDK build runs generateBootstrap first.
+tasks.configureEach { task ->
+    if ((task.name.startsWith("configureNdkBuild") ||
+         task.name.startsWith("buildNdkBuild") ||
+         task.name.startsWith("externalNativeBuild")) &&
+        !task.name.contains("Clean")) {
+        task.dependsOn(generateBootstrap)
+    }
 }

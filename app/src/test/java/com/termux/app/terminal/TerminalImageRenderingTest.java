@@ -12,6 +12,7 @@ import com.termux.terminal.TerminalOutput;
 import com.termux.terminal.TextStyle;
 import com.termux.view.TerminalRenderer;
 
+import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
@@ -20,22 +21,18 @@ import org.robolectric.annotation.GraphicsMode;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
-import java.io.FileOutputStream;
 import java.nio.charset.StandardCharsets;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 
-/**
- * The same fixture runs on Fold16 and on the image-capable candidate. Unsupported image
- * commands are ignored by Fold16; no candidate-only APIs or expected-image assertions
- * belong here. Every screenshot pixel comes from the actual terminal renderer (including
- * the PNGs, which reach it only through the emulator's DCS/OSC parser).
- */
+/** Render images received through the terminal DCS/OSC parser. */
 @RunWith(RobolectricTestRunner.class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
-@Config(sdk = {28, 37}, application = Application.class)
+@Config(application = Application.class)
 public class TerminalImageRenderingTest {
+    @Rule public final TestArtifacts artifacts = new TestArtifacts();
+
     private static final String ESC = "\033";
     private static final String ST = ESC + "\\";
     private static final int HEIGHT = 680;
@@ -46,12 +43,11 @@ public class TerminalImageRenderingTest {
     /** Native raster captures, not a manually composed mock of the terminal UI. */
     @Test
     public void renderInlineImageWorkbench() throws Exception {
-        capture(renderWorkbench(480), "inline-images-cover");
-        capture(renderWorkbench(900), "inline-images-wide");
+        artifacts.capture(renderWorkbench(480), "inline-images-cover");
+        artifacts.capture(renderWorkbench(900), "inline-images-wide");
     }
 
-    /** Package-visible so candidate-only tests may assert pixels without changing this fixture. */
-    static Bitmap renderWorkbench(int width) {
+    private Bitmap renderWorkbench(int width) {
         TerminalRenderer renderer = new TerminalRenderer(16, Typeface.MONOSPACE);
         int columns = (int) ((width - 2 * PADDING) / renderer.getFontWidth());
         int rows = (HEIGHT - 2 * PADDING) / renderer.getFontLineSpacing() - 1;
@@ -120,7 +116,7 @@ public class TerminalImageRenderingTest {
         assertText(terminal, 27, 2, "PASS text after FileEnd survives");
         assertText(terminal, 31, 2, "$ ready for the next command");
 
-        Bitmap bitmap = Bitmap.createBitmap(width, HEIGHT, Bitmap.Config.ARGB_8888);
+        Bitmap bitmap = artifacts.frame(width, HEIGHT);
         Canvas canvas = new Canvas(bitmap);
         canvas.drawColor(terminal.getPalette()[TextStyle.COLOR_INDEX_BACKGROUND]);
         canvas.save();
@@ -161,10 +157,13 @@ public class TerminalImageRenderingTest {
             }
         }
         Bitmap bitmap = Bitmap.createBitmap(pixels, IMAGE_WIDTH, IMAGE_HEIGHT, Bitmap.Config.ARGB_8888);
-        ByteArrayOutputStream encoded = new ByteArrayOutputStream();
-        assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, encoded));
-        bitmap.recycle();
-        return encoded.toByteArray();
+        try {
+            ByteArrayOutputStream encoded = new ByteArrayOutputStream();
+            assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, encoded));
+            return encoded.toByteArray();
+        } finally {
+            bitmap.recycle();
+        }
     }
 
     private static void position(TerminalEmulator terminal, int row, int column) {
@@ -190,19 +189,6 @@ public class TerminalImageRenderingTest {
     private static void assertText(TerminalEmulator terminal, int row, int column, String expected) {
         assertEquals(expected, terminal.getScreen().getSelectedText(column - 1, row - 1,
             column + expected.length() - 2, row - 1));
-    }
-
-    /** Same report location and PNG compression as TerminalPaneLayoutTest.capture. */
-    private static void capture(Bitmap bitmap, String name) throws Exception {
-        try {
-            File directory = new File("build/reports/tests/workbench");
-            assertTrue(directory.isDirectory() || directory.mkdirs());
-            try (FileOutputStream output = new FileOutputStream(new File(directory, name + ".png"))) {
-                assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output));
-            }
-        } finally {
-            bitmap.recycle();
-        }
     }
 
     private static final class DiscardOutput extends TerminalOutput {

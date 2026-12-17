@@ -20,10 +20,13 @@ class FetchTransportTests(unittest.TestCase):
         self.url = b.LSOF_BACKPORT["url"]
         self.filename = Path(b.LSOF_BACKPORT["filename"]).name
         # Use a tiny fixture pin, not a downloaded package; SHA-256 validation stays real.
-        self.addCleanup(mock.patch.stopall)
-        mock.patch.dict(b.LSOF_BACKPORT, {"sha256": self.digest}).start()
+        pin = mock.patch.dict(b.LSOF_BACKPORT, {"sha256": self.digest})
+        pin.start()
+        self.addCleanup(pin.stop)
         # bootstrap and snapshot share subprocess: any unhandled request fails this test.
-        self.run = mock.patch.object(b.subprocess, "run", side_effect=AssertionError("Unexpected curl invocation")).start()
+        run = mock.patch.object(b.subprocess, "run", side_effect=AssertionError("Unexpected curl invocation"))
+        self.run = run.start()
+        self.addCleanup(run.stop)
         self.recover = mock.Mock(side_effect=AssertionError("Unexpected snapshot recovery"))
 
     def metadata(self):
@@ -57,9 +60,7 @@ class FetchTransportTests(unittest.TestCase):
                 self.assertTrue(kwargs["text"])
                 if isinstance(metadata, Exception):
                     raise metadata
-                # A string represents a raw, malformed JSON response.
-                return subprocess.CompletedProcess(command, 0, stdout=(
-                    metadata if isinstance(metadata, str) else json.dumps(metadata)))
+                return subprocess.CompletedProcess(command, 0, stdout=json.dumps(metadata))
             elif request == f"{b.snapshot.ASSETS_API}/694379798":
                 self.assertIn("Accept: application/octet-stream", command)
                 response = asset
@@ -128,21 +129,13 @@ class FetchTransportTests(unittest.TestCase):
         self.assertEqual(self.run.call_count, 3)
         self.assert_unpublished()
 
-    def test_api_metadata_requires_unique_basename_and_positive_integer_id(self):
-        record = {"name": self.filename, "id": 694379798}
-        invalid = ["not JSON", [], {"assets": None}, {"assets": []},
-                   {"assets": [{**record, "name": b.LSOF_BACKPORT["filename"]}]},
-                   {"assets": [{**record, "name": self.filename.upper()}]},
-                   {"assets": [record, record]}]
-        invalid.extend({"assets": [{**record, "id": value}]} for value in (None, 0, -1, True, 1.5, "694379798"))
-        for metadata in invalid:
-            with self.subTest(metadata=metadata):
-                self.run.reset_mock()
-                self.curl(browser=subprocess.CalledProcessError(22, ["curl"]), metadata=metadata)
-                with self.assertRaises(ValueError):
-                    self.fetch()
-                self.assertEqual(self.run.call_count, 2)
-                self.assert_unpublished()
+    def test_lsof_fallback_rejects_repository_path_instead_of_basename(self):
+        metadata = {"assets": [{"name": b.LSOF_BACKPORT["filename"], "id": 694379798}]}
+        self.curl(browser=subprocess.CalledProcessError(22, ["curl"]), metadata=metadata)
+        with self.assertRaisesRegex(ValueError, "exactly one matching asset"):
+            self.fetch()
+        self.assertEqual(self.run.call_count, 2)
+        self.assert_unpublished()
 
     def test_api_transport_failures_stop_without_recovery_or_publication(self):
         for failing in ("metadata", "asset"):

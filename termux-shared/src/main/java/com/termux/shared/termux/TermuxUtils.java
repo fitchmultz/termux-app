@@ -15,7 +15,6 @@ import com.termux.shared.R;
 import com.termux.shared.android.AndroidUtils;
 import com.termux.shared.data.DataUtils;
 import com.termux.shared.file.FileUtils;
-import com.termux.shared.reflection.ReflectionUtils;
 import com.termux.shared.shell.command.runner.app.AppShell;
 import com.termux.shared.termux.file.TermuxFileUtils;
 import com.termux.shared.logger.Logger;
@@ -23,7 +22,6 @@ import com.termux.shared.markdown.MarkdownUtils;
 import com.termux.shared.shell.command.ExecutionCommand;
 import com.termux.shared.errors.Error;
 import com.termux.shared.android.PackageUtils;
-import com.termux.shared.termux.TermuxConstants.TERMUX_APP;
 import com.termux.shared.termux.shell.command.environment.TermuxShellEnvironment;
 
 import org.apache.commons.io.IOUtils;
@@ -65,17 +63,6 @@ public class TermuxUtils {
     }
 
     /**
-     * Get the {@link Context} for {@link TermuxConstants#TERMUX_PACKAGE_NAME} package with the
-     * {@link Context#CONTEXT_INCLUDE_CODE} flag.
-     *
-     * @param context The {@link Context} to use to get the {@link Context} of the package.
-     * @return Returns the {@link Context}. This will {@code null} if an exception is raised.
-     */
-    public static Context getTermuxPackageContextWithCode(@NonNull Context context) {
-        return PackageUtils.getContextForPackage(context, TermuxConstants.TERMUX_PACKAGE_NAME, Context.CONTEXT_INCLUDE_CODE);
-    }
-
-    /**
      * Get the {@link Context} for {@link TermuxConstants#TERMUX_API_PACKAGE_NAME} package.
      *
      * @param context The {@link Context} to use to get the {@link Context} of the package.
@@ -86,16 +73,6 @@ public class TermuxUtils {
     }
 
     /**
-     * Get the {@link Context} for {@link TermuxConstants#TERMUX_BOOT_PACKAGE_NAME} package.
-     *
-     * @param context The {@link Context} to use to get the {@link Context} of the package.
-     * @return Returns the {@link Context}. This will {@code null} if an exception is raised.
-     */
-    public static Context getTermuxBootPackageContext(@NonNull Context context) {
-        return PackageUtils.getContextForPackage(context, TermuxConstants.TERMUX_BOOT_PACKAGE_NAME);
-    }
-
-    /**
      * Get the {@link Context} for {@link TermuxConstants#TERMUX_FLOAT_PACKAGE_NAME} package.
      *
      * @param context The {@link Context} to use to get the {@link Context} of the package.
@@ -103,16 +80,6 @@ public class TermuxUtils {
      */
     public static Context getTermuxFloatPackageContext(@NonNull Context context) {
         return PackageUtils.getContextForPackage(context, TermuxConstants.TERMUX_FLOAT_PACKAGE_NAME);
-    }
-
-    /**
-     * Get the {@link Context} for {@link TermuxConstants#TERMUX_STYLING_PACKAGE_NAME} package.
-     *
-     * @param context The {@link Context} to use to get the {@link Context} of the package.
-     * @return Returns the {@link Context}. This will {@code null} if an exception is raised.
-     */
-    public static Context getTermuxStylingPackageContext(@NonNull Context context) {
-        return PackageUtils.getContextForPackage(context, TermuxConstants.TERMUX_STYLING_PACKAGE_NAME);
     }
 
     /**
@@ -218,59 +185,6 @@ public class TermuxUtils {
                 PackageUtils.getAppNameForPackage(currentPackageContext));
         else
             return null;
-    }
-
-
-
-    /**
-     * Get a field value from the {@link TERMUX_APP#BUILD_CONFIG_CLASS_NAME} class of the Termux app
-     * APK installed on the device.
-     * This can only be used by apps that share `sharedUserId` with the Termux app.
-     *
-     * This is a wrapper for {@link #getTermuxAppAPKClassField(Context, String, String)}.
-     *
-     * @param currentPackageContext The context of current package.
-     * @param fieldName The name of the field to get.
-     * @return Returns the field value, otherwise {@code null} if an exception was raised or failed
-     * to get termux app package context.
-     */
-    public static Object getTermuxAppAPKBuildConfigClassField(@NonNull Context currentPackageContext,
-                                                              @NonNull String fieldName) {
-        return getTermuxAppAPKClassField(currentPackageContext, TERMUX_APP.BUILD_CONFIG_CLASS_NAME, fieldName);
-    }
-
-    /**
-     * Get a field value from a class of the Termux app APK installed on the device.
-     * This can only be used by apps that share `sharedUserId` with the Termux app.
-     *
-     * This is done by getting first getting termux app package context and then getting in class
-     * loader (instead of current app's) that contains termux app class info, and then using that to
-     * load the required class and then getting required field from it.
-     *
-     * Note that the value returned is from the APK file and not the current value loaded in Termux
-     * app process, so only default values will be returned.
-     *
-     * Trying to access {@code null} fields will result in {@link NoSuchFieldException}.
-     *
-     * @param currentPackageContext The context of current package.
-     * @param clazzName The name of the class from which to get the field.
-     * @param fieldName The name of the field to get.
-     * @return Returns the field value, otherwise {@code null} if an exception was raised or failed
-     * to get termux app package context.
-     */
-    public static Object getTermuxAppAPKClassField(@NonNull Context currentPackageContext,
-                                                   @NonNull String clazzName, @NonNull String fieldName) {
-        try {
-            Context termuxPackageContext = TermuxUtils.getTermuxPackageContextWithCode(currentPackageContext);
-            if (termuxPackageContext == null)
-                return null;
-
-            Class<?> clazz = termuxPackageContext.getClassLoader().loadClass(clazzName);
-            return ReflectionUtils.invokeField(clazz, fieldName, null).value;
-        } catch (Exception e) {
-            Logger.logStackTraceWithMessage(LOG_TAG, "Failed to get \"" + fieldName + "\" value from \"" + clazzName + "\" class", e);
-            return null;
-        }
     }
 
 

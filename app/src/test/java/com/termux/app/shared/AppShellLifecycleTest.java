@@ -9,6 +9,7 @@ import com.termux.shared.shell.command.ExecutionCommand;
 import com.termux.shared.shell.command.environment.IShellEnvironment;
 import com.termux.shared.shell.command.runner.app.AppShell;
 
+import org.junit.After;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
@@ -34,10 +35,14 @@ import static org.junit.Assert.assertThrows;
 
 /** Exercises real host child processes, not Android's process implementation. */
 @RunWith(RobolectricTestRunner.class)
-@Config(sdk = {24, 37}, application = Application.class, shadows = {
+@Config(application = Application.class, shadows = {
     AppShellLifecycleTest.HostProcessIds.class, AppShellLifecycleTest.HostSignals.class
 })
 public class AppShellLifecycleTest {
+    @After public void clearProcessIds() {
+        HostProcessIds.processes.clear();
+    }
+
     @Test
     public void missingAndEmptyInputReachEofBeforeWaitingForExit() throws Exception {
         assertInputReachesEof(null, "");

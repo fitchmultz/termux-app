@@ -2,6 +2,8 @@ package com.termux.terminal;
 
 import junit.framework.TestCase;
 
+import java.util.concurrent.Callable;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -78,21 +80,31 @@ public class ByteQueueAdmissionTest extends TestCase {
         }
     }
 
+    private static <T> Future<T> submitAndAwaitQueueWait(ExecutorService workers, Callable<T> operation) throws Exception {
+        CompletableFuture<Thread> worker = new CompletableFuture<>();
+        Future<T> result = workers.submit(() -> {
+            worker.complete(Thread.currentThread());
+            return operation.call();
+        });
+        Thread thread = worker.get(5, TimeUnit.SECONDS);
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (thread.getState() != Thread.State.WAITING) {
+            assertFalse("Queue operation returned without blocking", result.isDone());
+            if (System.nanoTime() - deadline >= 0) fail("Worker did not enter ByteQueue.wait");
+            Thread.yield();
+        }
+        // A worker waiting for its next executor task would also report WAITING.
+        assertFalse("Queue operation already finished", result.isDone());
+        return result;
+    }
+
     public void testCloseWakesBlockingReaderAndLegacyWriter() throws Exception {
         ByteQueue empty = new ByteQueue(1), full = new ByteQueue(1);
         assertTrue(full.write(new byte[]{1}, 0, 1));
         ExecutorService workers = Executors.newFixedThreadPool(2);
-        CountDownLatch entered = new CountDownLatch(2);
         try {
-            Future<Integer> reader = workers.submit(() -> {
-                entered.countDown();
-                return empty.read(new byte[1], true);
-            });
-            Future<Boolean> writer = workers.submit(() -> {
-                entered.countDown();
-                return full.write(new byte[]{2}, 0, 1);
-            });
-            assertTrue(entered.await(5, TimeUnit.SECONDS));
+            Future<Integer> reader = submitAndAwaitQueueWait(workers, () -> empty.read(new byte[1], true));
+            Future<Boolean> writer = submitAndAwaitQueueWait(workers, () -> full.write(new byte[]{2}, 0, 1));
             empty.close();
             full.close();
             assertEquals(Integer.valueOf(-1), reader.get(5, TimeUnit.SECONDS));
@@ -198,24 +210,8 @@ public class ByteQueueAdmissionTest extends TestCase {
         ByteQueue.Reservation held = new ByteQueue.Reservation(q, 1);
         assertEquals(ByteQueue.WriteResult.ACCEPTED, q.tryWriteAndReserve(new byte[0], 0, 0, held));
         ExecutorService producer = Executors.newSingleThreadExecutor();
-        CountDownLatch entered = new CountDownLatch(1);
-        java.util.concurrent.atomic.AtomicReference<Thread> writingThread = new java.util.concurrent.atomic.AtomicReference<>();
         try {
-            Future<Boolean> done = producer.submit(() -> {
-                writingThread.set(Thread.currentThread());
-                entered.countDown();
-                return q.write(new byte[]{7}, 0, 1);
-            });
-            assertTrue(entered.await(5, TimeUnit.SECONDS));
-            // Observe the real ByteQueue.wait(), not merely a submitted or idle executor task.
-            // This watchdog is test-only; no timing target, sleep or production seam is added.
-            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-            while (writingThread.get().getState() != Thread.State.WAITING) {
-                assertFalse("Legacy writer bypassed the held capacity", done.isDone());
-                if (System.nanoTime() - deadline >= 0) fail("Writer did not enter ByteQueue.wait");
-                Thread.yield();
-            }
-            assertFalse("An idle executor is not a blocked writer", done.isDone());
+            Future<Boolean> done = submitAndAwaitQueueWait(producer, () -> q.write(new byte[]{7}, 0, 1));
             q.cancel(held);
             q.cancel(held);
             assertTrue(done.get(5, TimeUnit.SECONDS));

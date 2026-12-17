@@ -25,7 +25,7 @@ import static org.junit.Assert.*;
 
 /** Exercises the production queue and Handler, without starting a native subprocess. */
 @RunWith(RobolectricTestRunner.class)
-@Config(sdk = {28, 37}, application = Application.class)
+@Config(application = Application.class)
 @LooperMode(LooperMode.Mode.PAUSED)
 public class TerminalSessionInputTest {
     private TerminalSession session;
@@ -133,8 +133,6 @@ public class TerminalSessionInputTest {
         ReflectionHelpers.setField(session, "mInputReader", reader);
         ReflectionHelpers.setField(session, "mShellState", TerminalSession.ShellState.RUNNING);
         session.mShellPid = 1234;
-        reader.start();
-        assertTrue(readerReady.await(5, TimeUnit.SECONDS));
         Thread waiter = new Thread(() -> {
             try {
                 // Deliver the real native-waiter's result at its Java ownership boundary.
@@ -143,8 +141,11 @@ public class TerminalSessionInputTest {
                 failure.set(t);
             }
         });
-        waiter.start();
+        reader.start();
         try {
+            assertTrue(readerReady.await(5, TimeUnit.SECONDS));
+            waiter.start();
+            TestThreads.awaitWaiting(waiter);
             Shadows.shadowOf(Looper.getMainLooper()).idle();
             assertEquals("first", text());
             assertEquals(0, finished);

@@ -1,6 +1,6 @@
 # Android Target SDK Decision (`targetSdk 28`)
 
-Termux Fold compiles against modern Android APIs (`compileSdk 37.2`, `minSdk 24`) while deliberately retaining **`targetSdk 28`** (`untrusted_app_27` SELinux domain on Android 17).
+Termux Fold compiles against modern Android APIs (`compileSdk 37.2`, `minSdk 28`) for Android 17 (API 37) on Fold 8 while deliberately retaining **`targetSdk 28`** (`untrusted_app_27` SELinux domain on Android 17).
 
 ## Why `targetSdk 28` Is Required
 

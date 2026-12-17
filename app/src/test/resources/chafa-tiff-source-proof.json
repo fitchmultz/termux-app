@@ -16,6 +16,6 @@
   "acceptedEquivalentVariants": ["The same eleven tags in another order", "The same layout with a twelfth SHORT/count=1 Compression=1 tag"],
   "testFixture": "com.termux.terminal.ChafaTiffDecoderTest.tiff",
   "testFixtureKind": "Wire-layout reconstruction from the pinned production encoder; not an actual Chafa execution capture",
-  "testExecution": "Not executed in cloud; native-graphics cases authored for Robolectric API 28/37; one API 24 case is parser-only with explicit LEGACY graphics",
+  "testExecution": "Robolectric API 37 with native graphics",
   "actualProducerCapture": "Not supplied in this source-only handoff. An owner-authorized host with Chafa already present may add a captured OSC stream separately."
 }

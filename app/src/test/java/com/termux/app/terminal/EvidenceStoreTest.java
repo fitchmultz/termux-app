@@ -17,7 +17,7 @@ import java.util.ArrayList;
 import static org.junit.Assert.*;
 
 @RunWith(RobolectricTestRunner.class)
-@Config(sdk = 28, application = Application.class)
+@Config(application = Application.class)
 public class EvidenceStoreTest {
     @Test
     public void sessionDraftsRemainSeparateAndRecoverableAfterProcessRecreation() throws Exception {
@@ -67,7 +67,7 @@ public class EvidenceStoreTest {
         Context context = RuntimeEnvironment.getApplication();
         context.getSharedPreferences("evidence-drafts", 0).edit().clear().commit();
         java.io.File directory = new java.io.File(context.getCacheDir(), "evidence");
-        EvidenceStore store = new EvidenceStore(context, directory);
+        EvidenceStore store = new EvidenceStore(context, directory, Runnable::run);
         store.get("a").text = "original";
         store.save("a");
         Uri uri = Uri.parse("content://pictures/photo");
@@ -76,13 +76,11 @@ public class EvidenceStoreTest {
         ArrayList<Uri> files = new ArrayList<>();
         files.add(uri);
         store.importEvidence("a", "Agent", "shared note", files);
-        assertTrue(store.isImporting());
-        waitForImport(store);
+        publishImport(store);
         EvidenceStore restored = new EvidenceStore(context, directory);
         assertEquals("original\n\nshared note", restored.get("a").text);
         assertEquals(1, restored.get("a").files.size());
         assertArrayEquals(content, java.nio.file.Files.readAllBytes(new java.io.File(restored.get("a").files.get(0)).toPath()));
-        assertFalse(context.getSharedPreferences("evidence-drafts", 0).contains("import_pending"));
         assertNull(restored.takeNotice());
         assertNotNull(store.takeNotice());
     }
@@ -92,7 +90,7 @@ public class EvidenceStoreTest {
         Context context = RuntimeEnvironment.getApplication();
         context.getSharedPreferences("evidence-drafts", 0).edit().clear().commit();
         java.io.File directory = new java.io.File(context.getCacheDir(), "failed-evidence");
-        EvidenceStore store = new EvidenceStore(context, directory);
+        EvidenceStore store = new EvidenceStore(context, directory, Runnable::run);
         store.get("a").text = "original";
         Uri first = Uri.parse("content://pictures/first"), second = Uri.parse("content://pictures/second");
         org.robolectric.Shadows.shadowOf(context.getContentResolver()).registerInputStream(first, new java.io.ByteArrayInputStream(new byte[]{1}));
@@ -103,20 +101,22 @@ public class EvidenceStoreTest {
         files.add(first);
         files.add(second);
         store.importEvidence("a", "Agent", "shared note", files);
-        waitForImport(store);
+        publishImport(store);
         assertEquals("original", store.get("a").text);
         assertTrue(store.get("a").files.isEmpty());
         assertEquals(0, directory.list().length);
         assertNotNull(store.takeNotice());
     }
 
-    private void waitForImport(EvidenceStore store) throws Exception {
-        long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(10);
-        while (store.isImporting() && System.nanoTime() < deadline) {
-            Thread.sleep(10);
-            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
-        }
-        assertFalse("Import did not finish", store.isImporting());
+    private void publishImport(EvidenceStore store) {
+        var saved = RuntimeEnvironment.getApplication().getSharedPreferences("evidence-drafts", 0);
+        assertTrue(store.isImporting());
+        assertTrue(saved.getBoolean("import_pending", false));
+        assertEquals("original", store.get("a").text);
+        assertTrue(store.get("a").files.isEmpty());
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+        assertFalse(store.isImporting());
+        assertFalse(saved.contains("import_pending"));
     }
 
     @Test

@@ -7,23 +7,19 @@ import android.view.View;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
 
-import com.termux.shared.termux.terminal.TermuxTerminalSessionClientBase;
 import com.termux.shared.termux.terminal.TermuxTerminalViewClientBase;
-import com.termux.terminal.TerminalEmulator;
 import com.termux.terminal.TerminalSession;
 import com.termux.view.TerminalView;
 
+import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
+import org.robolectric.android.controller.ActivityController;
 import org.robolectric.annotation.Config;
 import org.robolectric.annotation.GraphicsMode;
-import org.robolectric.annotation.Implementation;
-import org.robolectric.annotation.Implements;
-import org.robolectric.util.ReflectionHelpers;
-import org.robolectric.util.ReflectionHelpers.ClassParameter;
 
 import java.nio.charset.StandardCharsets;
 
@@ -32,25 +28,18 @@ import static org.junit.Assert.assertTrue;
 
 @RunWith(RobolectricTestRunner.class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
-@Config(sdk = {28, 37}, application = Application.class, shadows = TerminalImePasteTest.NoPty.class)
+@Config(application = Application.class, shadows = TestSessions.NoPty.class)
 public class TerminalImePasteTest {
-    @Implements(className = "com.termux.terminal.JNI", isInAndroidSdk = false)
-    public static class NoPty {
-        @Implementation protected static void __staticInitializer__() {}
-        @Implementation protected static void setPtyWindowSize(int fd, int rows, int columns, int width, int height) {}
-    }
-
+    private ActivityController<Activity> controller;
     private TerminalSession session;
     private TerminalView terminal;
     private InputConnection input;
 
     @Before
     public void setUp() {
-        Activity activity = Robolectric.buildActivity(Activity.class).setup().get();
-        TermuxTerminalSessionClientBase sessionClient = new TermuxTerminalSessionClientBase();
-        session = new TerminalSession("/unused", "/", new String[0], new String[0], 100, sessionClient);
-        ReflectionHelpers.setField(session, "mEmulator", new TerminalEmulator(session, 80, 24, 8, 16, 100, sessionClient));
-        TestSessions.markShell(session, 1234);
+        controller = Robolectric.buildActivity(Activity.class).setup();
+        Activity activity = controller.get();
+        session = TestSessions.create(null);
         terminal = new TerminalView(activity, null);
         terminal.setTerminalViewClient(new TermuxTerminalViewClientBase() {
             @Override public boolean shouldEnforceCharBasedInput() { return true; }
@@ -64,17 +53,17 @@ public class TerminalImePasteTest {
         input = terminal.onCreateInputConnection(new EditorInfo());
     }
 
+    @After public void tearDown() {
+        if (controller != null) controller.close();
+    }
+
     private void output(String text) {
         byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
         session.getEmulator().append(bytes, bytes.length);
     }
 
     private String received() {
-        Object queue = ReflectionHelpers.getField(session, "mTerminalToProcessIOQueue");
-        byte[] bytes = new byte[4096];
-        int count = ReflectionHelpers.callInstanceMethod(queue, "read",
-            ClassParameter.from(byte[].class, bytes), ClassParameter.from(boolean.class, false));
-        return new String(bytes, 0, count, StandardCharsets.UTF_8);
+        return TestSessions.input(session);
     }
 
     @Test
