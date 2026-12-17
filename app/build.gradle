@@ -194,5 +194,9 @@ gradle.taskGraph.whenReady { graph ->
     }
     boolean directGenerateOnly = graph.allTasks.any { it.project.path == project.path && it.name == "generateBootstrap" } &&
         !graph.allTasks.any { it.project.path == project.path && it.name.startsWith("merge") && it.name.endsWith("Assets") }
-    generateBootstrap.get().enabled = hasAppPackagingTask || directGenerateOnly
+    boolean explicitlyRequested = gradle.startParameter.taskNames.any { String raw ->
+        String name = raw.contains(":") ? raw.substring(raw.lastIndexOf(":") + 1) : raw
+        name == "generateBootstrap"
+    }
+    generateBootstrap.get().enabled = hasAppPackagingTask || directGenerateOnly || explicitlyRequested
 }
