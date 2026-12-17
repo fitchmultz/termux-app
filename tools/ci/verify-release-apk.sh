@@ -87,6 +87,26 @@ if [ "$packaged_abis" != 'arm64-v8a' ]; then
   exit 1
 fi
 
+if ! grep -Fxq 'assets/bootstrap-aarch64.zip' <<<"$apk_entries"; then
+  echo "APK is missing assets/bootstrap-aarch64.zip" >&2
+  exit 1
+fi
+bootstrap_info="$(unzip -Zv "$APK" assets/bootstrap-aarch64.zip)"
+if ! grep -Eiq 'compression method:[[:space:]]+none \(stored\)' <<<"$bootstrap_info"; then
+  echo "APK assets/bootstrap-aarch64.zip must be stored uncompressed" >&2
+  exit 1
+fi
+if grep -Fxq 'lib/arm64-v8a/libtermux-bootstrap.so' <<<"$apk_entries"; then
+  echo "APK unexpectedly contains legacy lib/arm64-v8a/libtermux-bootstrap.so" >&2
+  exit 1
+fi
+for required_so in lib/arm64-v8a/libtermux.so lib/arm64-v8a/liblocal-socket.so; do
+  if ! grep -Fxq "$required_so" <<<"$apk_entries"; then
+    echo "APK is missing required native library: $required_so" >&2
+    exit 1
+  fi
+done
+
 if [ -n "$ZIPALIGN" ]; then
   "$ZIPALIGN" -c -P 16 4 "$APK" >/dev/null || {
     echo "APK failed 16 KiB zipalign check (-c -P 16 4)" >&2

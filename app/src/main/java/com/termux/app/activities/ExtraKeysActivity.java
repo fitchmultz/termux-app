@@ -14,6 +14,7 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import androidx.appcompat.app.AlertDialog;
+import androidx.activity.OnBackPressedCallback;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
@@ -62,6 +63,7 @@ public final class ExtraKeysActivity extends AppCompatActivity {
                 .setPositiveButton(android.R.string.ok, (d, w) -> finish()).setOnCancelListener(d -> finish()).show();
             return;
         }
+        getOnBackPressedDispatcher().addCallback(this, discardChanges);
         LinearLayout screen = column();
         setContentView(screen);
         final int baseLeft = screen.getPaddingLeft();
@@ -139,6 +141,7 @@ public final class ExtraKeysActivity extends AppCompatActivity {
     private void changed() { useFile = false; render(); }
 
     private void render() {
+        discardChanges.setEnabled(useFile || !layout.json().equals(initial));
         rows.removeAllViews();
         for (int r = 0; r < layout.rowCount(); r++) {
             final int row = r;
@@ -278,14 +281,13 @@ public final class ExtraKeysActivity extends AppCompatActivity {
         }
     }
 
-    @Override
-    public void onBackPressed() {
-        if (layout != null && (!layout.json().equals(initial) || useFile)) {
-            new AlertDialog.Builder(this).setMessage(R.string.controls_discard)
+    private final OnBackPressedCallback discardChanges = new OnBackPressedCallback(false) {
+        @Override public void handleOnBackPressed() {
+            new AlertDialog.Builder(ExtraKeysActivity.this).setMessage(R.string.controls_discard)
                 .setNegativeButton(android.R.string.cancel, null)
                 .setPositiveButton(R.string.controls_discard_action, (d, w) -> finish()).show();
-        } else super.onBackPressed();
-    }
+        }
+    };
 
     private void message(int text) { Toast.makeText(this, text, Toast.LENGTH_LONG).show(); }
 }

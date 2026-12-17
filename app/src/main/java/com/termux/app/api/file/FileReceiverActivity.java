@@ -84,7 +84,7 @@ public class FileReceiverActivity extends AppCompatActivity {
 
         if (Intent.ACTION_SEND.equals(action) && type != null) {
             final String sharedText = intent.getStringExtra(Intent.EXTRA_TEXT);
-            final Uri sharedUri = intent.getParcelableExtra(Intent.EXTRA_STREAM);
+            final Uri sharedUri = intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri.class);
 
             if (sharedUri != null) {
                 handleContentUri(sharedUri, sharedTitle);

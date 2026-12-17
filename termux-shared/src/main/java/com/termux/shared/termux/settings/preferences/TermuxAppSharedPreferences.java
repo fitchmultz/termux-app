@@ -157,17 +157,7 @@ public class TermuxAppSharedPreferences extends AppSharedPreferences {
             try {
                 return clampFontSizeSp(metrics, Float.parseFloat(storedSp));
             } catch (NumberFormatException ignored) {
-                // Fall back to legacy raw-pixel key or default.
-            }
-        }
-        if (mSharedPreferences != null && mSharedPreferences.contains(TERMUX_APP.KEY_FONTSIZE)) {
-            int legacyPx = SharedPreferenceUtils.getIntStoredAsString(mSharedPreferences, TERMUX_APP.KEY_FONTSIZE, 0);
-            if (legacyPx > 0) {
-                float migratedSp = pxToSp(metrics, legacyPx);
-                if (metrics != null) {
-                    SharedPreferenceUtils.setString(mSharedPreferences, TERMUX_APP.KEY_FONT_SIZE_SP, Float.toString(migratedSp), false);
-                }
-                return migratedSp;
+                // Ignore malformed values and use the default.
             }
         }
         return DEFAULT_FONT_SIZE_SP;

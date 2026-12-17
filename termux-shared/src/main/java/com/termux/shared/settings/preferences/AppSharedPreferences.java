@@ -41,9 +41,4 @@ public class AppSharedPreferences {
         return mSharedPreferences;
     }
 
-    /** Get {@link #mMultiProcessSharedPreferences}. */
-    public SharedPreferences getMultiProcessSharedPreferences() {
-        return mMultiProcessSharedPreferences;
-    }
-
 }

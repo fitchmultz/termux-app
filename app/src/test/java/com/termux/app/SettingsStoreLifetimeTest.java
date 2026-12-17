@@ -6,6 +6,8 @@ import androidx.appcompat.app.AppCompatActivity;
 import androidx.preference.PreferenceDataStore;
 import androidx.preference.PreferenceFragmentCompat;
 
+import com.termux.R;
+import com.termux.app.activities.SettingsActivity;
 import com.termux.app.fragments.settings.TermuxPreferencesFragment;
 import com.termux.app.fragments.settings.termux.DebuggingPreferencesFragment;
 import com.termux.app.fragments.settings.termux.TerminalIOPreferencesFragment;
@@ -17,6 +19,7 @@ import org.robolectric.RobolectricTestRunner;
 import org.robolectric.android.controller.ActivityController;
 import org.robolectric.annotation.Config;
 
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNotSame;
 import static org.junit.Assert.assertTrue;
 
@@ -35,6 +38,22 @@ public class SettingsStoreLifetimeTest {
         host.getSupportFragmentManager().beginTransaction()
             .replace(android.R.id.content, fragment).commitNow();
         return fragment.getPreferenceManager().getPreferenceDataStore();
+    }
+
+    @Test
+    public void rootListenersAreReadyOnCreationAndToolbarUpReturnsToSettings() {
+        try (ActivityController<SettingsActivity> controller = Robolectric.buildActivity(SettingsActivity.class).setup()) {
+            SettingsActivity activity = controller.get();
+            var fragments = activity.getSupportFragmentManager();
+            var root = (SettingsActivity.RootPreferencesFragment) fragments.findFragmentById(R.id.settings);
+            assertNotNull(root.findPreference("about").getOnPreferenceClickListener());
+            root.findPreference("termux").performClick();
+            fragments.executePendingTransactions();
+            assertTrue(fragments.findFragmentById(R.id.settings) instanceof TermuxPreferencesFragment);
+            assertTrue(activity.onSupportNavigateUp());
+            fragments.executePendingTransactions();
+            assertTrue(fragments.findFragmentById(R.id.settings) instanceof SettingsActivity.RootPreferencesFragment);
+        }
     }
 
     @Test

@@ -122,6 +122,7 @@ public class TermuxTerminalSessionActivityClient extends TermuxTerminalSessionCl
     public void onTextChanged(@NonNull TerminalSession changedSession) {
         if (!mActivity.isVisible()) return;
 
+        // Hidden panes still consume scroll counters. Only a drawn view builds accessibility text.
         for (TerminalView view : mActivity.getTerminalViews()) {
             if (view.getCurrentSession() == changedSession) view.onScreenUpdated();
         }

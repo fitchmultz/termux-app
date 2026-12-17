@@ -1,7 +1,13 @@
 package com.termux.app.shared;
 
+import android.Manifest;
+import android.app.Activity;
+import android.app.AppOpsManager;
 import android.app.Application;
 import android.content.Context;
+import android.content.Intent;
+import android.os.Environment;
+import android.provider.Settings;
 
 import androidx.recyclerview.widget.RecyclerView;
 
@@ -17,7 +23,10 @@ import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.android.controller.ActivityController;
 import org.robolectric.annotation.Config;
+import org.robolectric.annotation.Implementation;
+import org.robolectric.annotation.Implements;
 import org.robolectric.fakes.RoboMenuItem;
+import org.robolectric.shadows.ShadowEnvironment;
 import org.robolectric.shadows.ShadowLog;
 
 import java.io.File;
@@ -27,10 +36,55 @@ import java.nio.file.Files;
 import java.util.Arrays;
 
 import static org.junit.Assert.*;
+import static org.robolectric.Shadows.shadowOf;
 
 @RunWith(RobolectricTestRunner.class)
 @Config(application = Application.class)
 public class ReportActivityTest {
+
+    @Implements(Environment.class)
+    public static class ExternalStorage extends ShadowEnvironment {
+        @Implementation
+        protected static boolean isExternalStorageManager() {
+            // Robolectric's primary volume list is empty; use the platform's path-specific check.
+            return Environment.isExternalStorageManager(Environment.getExternalStorageDirectory());
+        }
+    }
+
+    @Test
+    @Config(shadows = ExternalStorage.class)
+    public void externalSaveRechecksAllFilesAccessWhenReturningFromSettings() throws IOException {
+        Context app = RuntimeEnvironment.getApplication();
+        File storage = Environment.getExternalStorageDirectory().getCanonicalFile();
+        ShadowEnvironment.setExternalStorageDirectory(storage.toPath());
+        AppOpsManager ops = app.getSystemService(AppOpsManager.class);
+        String op = AppOpsManager.permissionToOp(Manifest.permission.MANAGE_EXTERNAL_STORAGE);
+        int uid = app.getApplicationInfo().uid;
+        shadowOf(ops).setMode(op, uid, app.getPackageName(), AppOpsManager.MODE_IGNORED);
+        File destination = new File(storage, "report.md");
+        Files.writeString(destination.toPath(), "Before");
+        ReportInfo report = new ReportInfo("test", "ReportActivityTest", "Export");
+        report.setReportString("After");
+        report.setReportSaveFileLabelAndPath("Report", destination.getAbsolutePath());
+        Intent intent = ReportActivity.newInstance(app, report).contentIntent;
+        try (ActivityController<ReportActivity> controller = Robolectric.buildActivity(ReportActivity.class, intent).setup()) {
+            ReportActivity activity = controller.get();
+            activity.onOptionsItemSelected(new RoboMenuItem(R.id.menu_item_save_report_to_file));
+            Intent settings = shadowOf(activity).getNextStartedActivityForResult().intent;
+            assertEquals(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, settings.getAction());
+            shadowOf(activity).receiveResult(settings, Activity.RESULT_CANCELED, null);
+            assertEquals("Before", Files.readString(destination.toPath()));
+            assertNull(shadowOf(activity).getNextStartedActivityForResult());
+
+            activity.onOptionsItemSelected(new RoboMenuItem(R.id.menu_item_save_report_to_file));
+            settings = shadowOf(activity).getNextStartedActivityForResult().intent;
+            shadowOf(ops).setMode(op, uid, app.getPackageName(), AppOpsManager.MODE_ALLOWED);
+            shadowOf(activity).receiveResult(settings, Activity.RESULT_CANCELED, null);
+            assertEquals("After", Files.readString(destination.toPath()));
+        } finally {
+            Files.deleteIfExists(destination.toPath());
+        }
+    }
 
     @Test
     public void fileBackedReportSurvivesRecreationAndIsDeletedOnFinalDismissal() throws IOException {
@@ -68,7 +122,7 @@ public class ReportActivityTest {
             assertNotSame(original, replacement);
             assertTrue("Recreation must retain the report for its replacement", backingFile.isFile());
             assertReportContents(replacement, contents, savedReport);
-            replacement.onBackPressed();
+            replacement.getOnBackPressedDispatcher().onBackPressed();
             assertTrue(replacement.isFinishing());
         } finally {
             controller.pause().stop().destroy();

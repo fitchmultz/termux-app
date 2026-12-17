@@ -92,27 +92,6 @@ public class TerminalPaneSizingTest extends TerminalPaneLayoutFixture {
         assertEquals(24, (int) ReflectionHelpers.getField(restored.getTerminals()[0].mRenderer, "mTextSize"));
         assertEquals(36, (int) ReflectionHelpers.getField(restored.getTerminals()[1].mRenderer, "mTextSize"));
 
-        // Legacy raw-pixel KEY_FONTSIZE preference migrates once and persists KEY_FONT_SIZE_SP so
-        // subsequent cold starts at a different density/font scale preserve the migrated logical sp.
-        com.termux.shared.termux.settings.preferences.TermuxAppSharedPreferences prefs =
-            com.termux.shared.termux.settings.preferences.TermuxAppSharedPreferences.build(secondActivity);
-        assertNotNull(prefs);
-        prefs.getSharedPreferences().edit()
-            .remove(com.termux.shared.termux.settings.preferences.TermuxPreferenceConstants.TERMUX_APP.KEY_FONT_SIZE_SP)
-            .putString(com.termux.shared.termux.settings.preferences.TermuxPreferenceConstants.TERMUX_APP.KEY_FONTSIZE, "32")
-            .apply();
-        assertEquals(16f, prefs.getFontSizeSp(secondActivity), 0.1f);
-        assertTrue("Migration persists KEY_FONT_SIZE_SP on read",
-            prefs.getSharedPreferences().contains(com.termux.shared.termux.settings.preferences.TermuxPreferenceConstants.TERMUX_APP.KEY_FONT_SIZE_SP));
-        secondActivity.getResources().getDisplayMetrics().density = 2.5f;
-        secondActivity.getResources().getDisplayMetrics().scaledDensity = 3.0f;
-        assertEquals("Migrated sp stays stable across later fontScale/density change without zooming",
-            16f, prefs.getFontSizeSp(secondActivity), 0.1f);
-        assertEquals(48, prefs.getFontSize(secondActivity));
-        prefs.changeFontSize(secondActivity, true);
-        assertEquals(17f, prefs.getFontSizeSp(secondActivity), 0.01f);
-        assertEquals(51, prefs.getFontSize(secondActivity));
-
         activity.finish();
         secondActivity.finish();
     }

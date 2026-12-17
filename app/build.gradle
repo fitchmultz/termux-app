@@ -1,3 +1,6 @@
+import javax.inject.Inject
+import org.gradle.process.ExecOperations
+
 plugins {
     id "com.android.application"
 }
@@ -10,7 +13,22 @@ java {
 
 def profile = rootProject.ext.foldProfile
 ext.packageVariant = profile.packageVariant
-def bootstrapDirectory = layout.buildDirectory.dir("bootstrap")
+def bootstrapCacheDirectory = layout.buildDirectory.dir("bootstrap/downloads")
+def bootstrapAssetsDirectory = layout.buildDirectory.dir("generated/bootstrap-assets")
+def requestedTaskNames = gradle.startParameter.taskNames
+boolean includeDebugBootstrapAssets = requestedTaskNames.any { String raw ->
+    String name = raw.contains(":") ? raw.substring(raw.lastIndexOf(":") + 1) : raw
+    name == "build" ||
+        name == "assemble" ||
+        name.startsWith("assembleDebug") ||
+        (name.startsWith("packageDebug") && !name.contains("UnitTest") && !name.contains("Resources")) ||
+        name.startsWith("installDebug") ||
+        name.startsWith("bundleDebug") ||
+        name.startsWith("connectedDebug") ||
+        name == "compressDebugAssets" ||
+        name == "mergeDebugAssets" ||
+        name == "createDebugApkListingFileRedirect"
+}
 
 android {
     namespace = "com.termux"
@@ -34,19 +52,9 @@ android {
         manifestPlaceholders.TERMUX_APP_NAME = profile.applicationLabel
         manifestPlaceholders.TERMUX_API_APP_NAME = "Termux:API"
         manifestPlaceholders.TERMUX_BOOT_APP_NAME = "Termux:Boot"
-        manifestPlaceholders.TERMUX_FLOAT_APP_NAME = "Termux:Float"
-        manifestPlaceholders.TERMUX_STYLING_APP_NAME = "Termux:Styling"
-        manifestPlaceholders.TERMUX_TASKER_APP_NAME = "Termux:Tasker"
-        manifestPlaceholders.TERMUX_WIDGET_APP_NAME = "Termux:Widget"
 
         ndk {
             abiFilters.addAll(profile.supportedAbis)
-        }
-        externalNativeBuild {
-            ndkBuild {
-                arguments.add("FOLD_BOOTSTRAP_DIR=${bootstrapDirectory.get().asFile}")
-                cFlags.addAll(["-std=c11", "-Wall", "-Wextra", "-Werror", "-Os", "-fno-stack-protector", "-Wl,--gc-sections"])
-            }
         }
     }
 
@@ -71,15 +79,12 @@ android {
     }
 
     compileOptions {
-        coreLibraryDesugaringEnabled = true
-        sourceCompatibility = JavaVersion.VERSION_17
-        targetCompatibility = JavaVersion.VERSION_17
+        sourceCompatibility = JavaVersion.VERSION_21
+        targetCompatibility = JavaVersion.VERSION_21
     }
 
-    externalNativeBuild {
-        ndkBuild {
-            path = file("src/main/cpp/Android.mk")
-        }
+    androidResources {
+        noCompress += "zip"
     }
 
     lint {
@@ -101,12 +106,6 @@ android {
         }
     }
 
-    packaging {
-        jniLibs {
-            useLegacyPackaging = true
-        }
-    }
-
     buildFeatures {
         buildConfig = true
         resValues = true
@@ -124,44 +123,79 @@ dependencies {
     implementation project(":termux-shared")
 
     testImplementation "junit:junit:4.13.2"
-    testImplementation "org.robolectric:robolectric:4.18"
-    coreLibraryDesugaring "com.android.tools:desugar_jdk_libs:$desugarVersion"
+    testImplementation "org.robolectric:robolectric:4.18.1"
 }
+
+def releaseVersionName = profile.versionName
+def releaseVersionCode = profile.versionCode
+def releaseApplicationLabel = profile.applicationLabel
+def releasePackageVariant = profile.packageVariant
+def releaseSupportedAbis = profile.supportedAbis.join(',')
 
 tasks.register("versionName") {
     doLast {
-        print android.defaultConfig.versionName
+        print releaseVersionName
     }
 }
 
 tasks.register("foldReleaseMetadata") {
     doLast {
-        println "versionName=${android.defaultConfig.versionName}"
-        println "versionCode=${android.defaultConfig.versionCode}"
-        println "applicationLabel=${android.defaultConfig.manifestPlaceholders.TERMUX_APP_NAME}"
-        println "packageVariant=${profile.packageVariant}"
-        println "supportedAbis=${profile.supportedAbis.join(',')}"
+        println "versionName=${releaseVersionName}"
+        println "versionCode=${releaseVersionCode}"
+        println "applicationLabel=${releaseApplicationLabel}"
+        println "packageVariant=${releasePackageVariant}"
+        println "supportedAbis=${releaseSupportedAbis}"
     }
 }
 
 // Always revalidate cached inputs and the generated payload, including on incremental builds.
 // No mutable apt index or first-launch package download participates in APK builds.
-def generateBootstrap = tasks.register("generateBootstrap", Exec) {
-    workingDir rootProject.projectDir
-    commandLine "python3", rootProject.file("tools/bootstrap/bootstrap.py").absolutePath,
-        "build", "--reuse-verified",
-        "--cache", bootstrapDirectory.get().dir("downloads").asFile.absolutePath,
-        "--output", bootstrapDirectory.get().file("bootstrap-aarch64.zip").asFile.absolutePath
+abstract class GenerateBootstrapTask extends DefaultTask {
+    @Internal
+    abstract DirectoryProperty getWorkingDirectory()
+
+    @Internal
+    abstract Property<String> getBootstrapScript()
+
+    @Internal
+    abstract DirectoryProperty getCacheDirectory()
+
+    @OutputDirectory
+    abstract DirectoryProperty getOutputDirectory()
+
+    @Inject
+    abstract ExecOperations getExecOperations()
+
+    @TaskAction
+    void generate() {
+        def outputZip = outputDirectory.file("bootstrap-aarch64.zip").get().asFile
+        execOperations.exec {
+            workingDir workingDirectory.get().asFile
+            commandLine "python3", bootstrapScript.get(),
+                "build", "--reuse-verified",
+                "--cache", cacheDirectory.get().asFile.absolutePath,
+                "--output", outputZip.absolutePath
+        }
+    }
 }
 
-// Only app/src/main/cpp/termux-bootstrap-zip.S consumes bootstrap-aarch64.zip.
-// Keep unit-test and clean graphs independent of bootstrap generation while
-// guaranteeing every native NDK build runs generateBootstrap first.
-tasks.configureEach { task ->
-    if ((task.name.startsWith("configureNdkBuild") ||
-         task.name.startsWith("buildNdkBuild") ||
-         task.name.startsWith("externalNativeBuild")) &&
-        !task.name.contains("Clean")) {
-        task.dependsOn(generateBootstrap)
+def generateBootstrap = tasks.register("generateBootstrap", GenerateBootstrapTask) {
+    workingDirectory.set(rootProject.layout.projectDirectory)
+    bootstrapScript.set(rootProject.file("tools/bootstrap/bootstrap.py").absolutePath)
+    cacheDirectory.set(bootstrapCacheDirectory)
+    outputDirectory.set(bootstrapAssetsDirectory)
+    outputs.upToDateWhen { false }
+}
+
+// Keep clean and unit-test graphs independent of bootstrap generation while guaranteeing
+// APK asset merges run generateBootstrap first.
+androidComponents {
+    onVariants(selector().withBuildType("release")) { variant ->
+        variant.sources.assets.addGeneratedSourceDirectory(generateBootstrap) { it.outputDirectory }
+    }
+    if (includeDebugBootstrapAssets) {
+        onVariants(selector().withBuildType("debug")) { variant ->
+            variant.sources.assets.addGeneratedSourceDirectory(generateBootstrap) { it.outputDirectory }
+        }
     }
 }

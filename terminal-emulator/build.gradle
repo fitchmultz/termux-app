@@ -30,7 +30,7 @@ android {
         }
         externalNativeBuild {
             ndkBuild {
-                cFlags.addAll(["-std=c11", "-Wall", "-Wextra", "-Werror", "-Os", "-fno-stack-protector", "-Wl,--gc-sections"])
+                cFlags.addAll(["-std=c23", "-Wall", "-Wextra", "-Werror", "-Os", "-ffunction-sections", "-fdata-sections"])
             }
         }
     }
@@ -42,8 +42,8 @@ android {
     }
 
     compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_17
-        targetCompatibility = JavaVersion.VERSION_17
+        sourceCompatibility = JavaVersion.VERSION_21
+        targetCompatibility = JavaVersion.VERSION_21
     }
 
     testOptions {

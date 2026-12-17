@@ -8,6 +8,7 @@ import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.content.pm.Signature;
 import android.os.UserHandle;
 import android.os.UserManager;
 
@@ -90,7 +91,7 @@ public class PackageUtils {
      * Get the {@link PackageInfo} for the package associated with the {@code context}.
      *
      * @param context The {@link Context} for the package.
-     * @param flags The flags to pass to {@link PackageManager#getPackageInfo(String, int)}.
+     * @param flags The flags to pass to {@link PackageManager#getPackageInfo(String, PackageManager.PackageInfoFlags)}.
      * @return Returns the {@link PackageInfo}. This will be {@code null} if an exception is raised.
      */
     @Nullable
@@ -117,13 +118,13 @@ public class PackageUtils {
      *
      * @param context The {@link Context} for operations.
      * @param packageName The package name of the package.
-     * @param flags The flags to pass to {@link PackageManager#getPackageInfo(String, int)}.
+     * @param flags The flags to pass to {@link PackageManager#getPackageInfo(String, PackageManager.PackageInfoFlags)}.
      * @return Returns the {@link PackageInfo}. This will be {@code null} if an exception is raised.
      */
     @Nullable
     public static PackageInfo getPackageInfoForPackage(@NonNull final Context context, @NonNull final String packageName, final int flags) {
         try {
-            return context.getPackageManager().getPackageInfo(packageName, flags);
+            return context.getPackageManager().getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(flags));
         } catch (final Exception e) {
             return null;
         }
@@ -151,13 +152,13 @@ public class PackageUtils {
      *
      * @param context The {@link Context} for operations.
      * @param packageName The package name of the package.
-     * @param flags The flags to pass to {@link PackageManager#getApplicationInfo(String, int)}.
+     * @param flags The flags to pass to {@link PackageManager#getApplicationInfo(String, PackageManager.ApplicationInfoFlags)}.
      * @return Returns the {@link ApplicationInfo}. This will be {@code null} if an exception is raised.
      */
     @Nullable
     public static ApplicationInfo getApplicationInfoForPackage(@NonNull final Context context, @NonNull final String packageName, final int flags) {
         try {
-            return context.getPackageManager().getApplicationInfo(packageName, flags);
+            return context.getPackageManager().getApplicationInfo(packageName, PackageManager.ApplicationInfoFlags.of(flags));
         } catch (final Exception e) {
             return null;
         }
@@ -369,7 +370,7 @@ public class PackageUtils {
      * @return Returns the {@code versionCode}. This will be {@code null} if an exception is raised.
      */
     @Nullable
-    public static Integer getVersionCodeForPackage(@NonNull final Context context) {
+    public static Long getVersionCodeForPackage(@NonNull final Context context) {
         return getVersionCodeForPackage(context, context.getPackageName());
     }
 
@@ -381,7 +382,7 @@ public class PackageUtils {
      * @return Returns the {@code versionCode}. This will be {@code null} if an exception is raised.
      */
     @Nullable
-    public static Integer getVersionCodeForPackage(@NonNull final Context context, @NonNull final String packageName) {
+    public static Long getVersionCodeForPackage(@NonNull final Context context, @NonNull final String packageName) {
         return getVersionCodeForPackage(getPackageInfoForPackage(context, packageName));
     }
 
@@ -392,8 +393,8 @@ public class PackageUtils {
      * @return Returns the {@code versionCode}. This will be {@code null} if an exception is raised.
      */
     @Nullable
-    public static Integer getVersionCodeForPackage(@Nullable final PackageInfo packageInfo) {
-        return packageInfo != null ? packageInfo.versionCode : null;
+    public static Long getVersionCodeForPackage(@Nullable final PackageInfo packageInfo) {
+        return packageInfo != null ? packageInfo.getLongVersionCode() : null;
     }
 
 
@@ -456,17 +457,13 @@ public class PackageUtils {
     @Nullable
     public static String getSigningCertificateSHA256DigestForPackage(@NonNull final Context context, @NonNull final String packageName) {
         try {
-            /*
-             * Todo: We may need AndroidManifest queries entries if package is installed but with a different signature on android 11
-             * https://developer.android.com/training/package-visibility
-             * Need a device that allows (manual) installation of apk with mismatched signature of
-             * sharedUserId apps to test. Currently, if its done, PackageManager just doesn't load
-             * the package and removes its apk automatically if its installed as a user app instead of system app
-             * W/PackageManager: Failed to parse /path/to/com.termux.tasker.apk: Signature mismatch for shared user: SharedUserSetting{xxxxxxx com.termux/10xxx}
-             */
-            PackageInfo packageInfo = getPackageInfoForPackage(context, packageName, PackageManager.GET_SIGNATURES);
-            if (packageInfo == null) return null;
-            return DataUtils.bytesToHex(MessageDigest.getInstance("SHA-256").digest(packageInfo.signatures[0].toByteArray()));
+            PackageInfo packageInfo = getPackageInfoForPackage(context, packageName, PackageManager.GET_SIGNING_CERTIFICATES);
+            if (packageInfo == null || packageInfo.signingInfo == null) return null;
+            // Preserve GET_SIGNATURES identity across key rotation: the oldest certificate in the lineage.
+            Signature[] certificates = packageInfo.signingInfo.hasMultipleSigners()
+                ? packageInfo.signingInfo.getApkContentsSigners() : packageInfo.signingInfo.getSigningCertificateHistory();
+            if (certificates == null || certificates.length == 0) return null;
+            return DataUtils.bytesToHex(MessageDigest.getInstance("SHA-256").digest(certificates[0].toByteArray()));
         } catch (final Exception e) {
             return null;
         }
@@ -703,7 +700,7 @@ public class PackageUtils {
             if (packageManager != null) {
                 Intent intent = new Intent();
                 intent.setClassName(packageName, className);
-                return packageManager.queryIntentActivities(intent, flags).size() > 0;
+                return packageManager.queryIntentActivities(intent, PackageManager.ResolveInfoFlags.of(flags)).size() > 0;
             }
         } catch (final Exception e) {
             // ignore

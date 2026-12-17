@@ -47,7 +47,7 @@ public class TermuxAppShellEnvironment {
     public static final String ENV_TERMUX_APP__TARGET_SDK = TERMUX_APP_ENV_PREFIX + "TARGET_SDK";
     /** Environment variable for the Termux app is debuggable apk build. */
     public static final String ENV_TERMUX_APP__IS_DEBUGGABLE_BUILD = TERMUX_APP_ENV_PREFIX + "IS_DEBUGGABLE_BUILD";
-    /** Environment variable for the Termux app {@link TermuxConstants} APK_RELEASE_*. */
+    /** Release identified by the Termux app signing certificate. */
     public static final String ENV_TERMUX_APP__APK_RELEASE = TERMUX_APP_ENV_PREFIX + "APK_RELEASE";
     /** Environment variable for the Termux app install path. */
     public static final String ENV_TERMUX_APP__APK_PATH = TERMUX_APP_ENV_PREFIX + "APK_PATH";
@@ -151,7 +151,7 @@ public class TermuxAppShellEnvironment {
             TermuxConstants.TERMUX_PACKAGE_NAME);
         if (signingCertificateSHA256Digest != null) {
             ShellEnvironmentUtils.putToEnvIfSet(environment, ENV_TERMUX_APP__APK_RELEASE,
-                TermuxUtils.getAPKRelease(signingCertificateSHA256Digest).replaceAll("[^a-zA-Z]", "_").toUpperCase(Locale.ROOT));
+                TermuxUtils.getAPKRelease(signingCertificateSHA256Digest).toUpperCase(Locale.ROOT));
         }
     }
 

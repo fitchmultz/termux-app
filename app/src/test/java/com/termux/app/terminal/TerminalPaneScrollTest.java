@@ -26,6 +26,21 @@ public class TerminalPaneScrollTest extends TerminalPaneLayoutFixture {
     }
 
     @Test
+    public void alternateBufferReportsOneArrowPerScrolledRow() {
+        TerminalPaneLayout panes = layout(activities.build(Activity.class).setup().get());
+        TerminalSession session = session("Pager");
+        panes.showSession(session);
+        byte[] alternate = "\033[?1049h".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        session.getEmulator().append(alternate, alternate.length);
+        TerminalView terminal = panes.getActiveTerminal();
+        int rows = session.getEmulator().mRows;
+        terminal.handleKeyCodeAction(android.view.KeyEvent.KEYCODE_PAGE_UP, KeyHandler.KEYMOD_SHIFT);
+        terminal.handleKeyCodeAction(android.view.KeyEvent.KEYCODE_PAGE_DOWN, KeyHandler.KEYMOD_SHIFT);
+        assertEquals("\033[A".repeat(rows) + "\033[B".repeat(rows), input(session));
+        assertEquals(0, terminal.getTopRow());
+    }
+
+    @Test
     public void sessionSwitchAndPaneReopeningRestoreIndependentScrollOffsets() {
         Activity activity = activities.build(Activity.class).setup().get();
         TerminalPaneLayout panes = layout(activity);

@@ -252,7 +252,7 @@ string setStringField(JNIEnv *env, jobject obj, jclass clazz, const string field
 
 extern "C"
 JNIEXPORT jobject JNICALL
-Java_com_termux_shared_net_socket_local_LocalSocketManager_createServerSocketNative(JNIEnv *env, jclass clazz,
+Java_com_termux_shared_net_socket_local_LocalSocketManager_createServerSocketNative(JNIEnv *env, jclass,
                                                                                     jstring logTitle,
                                                                                     jbyteArray pathArray,
                                                                                     jint backlog) {
@@ -277,14 +277,15 @@ Java_com_termux_shared_net_socket_local_LocalSocketManager_createServerSocketNat
     // On Linux, sun_path is 108 bytes (UNIX_PATH_MAX) in size
     int chars = env->GetArrayLength(pathArray);
     if (checkJniException(env)) return NULL;
-    if (chars >= 108 || chars >= sizeof(struct sockaddr_un) - sizeof(sa_family_t)) {
+    if (chars < 0 || chars >= 108 || static_cast<size_t>(chars) >= sizeof(struct sockaddr_un) - sizeof(sa_family_t)) {
         env->ReleaseByteArrayElements(pathArray, path, JNI_ABORT);
         if (checkJniException(env)) return NULL;
         close(fd);
         return getJniResult(env, logTitle, -1, "createServerSocketNative(): Path passed is too long");
     }
 
-    struct sockaddr_un adr = {.sun_family = AF_UNIX};
+    struct sockaddr_un adr = {};
+    adr.sun_family = AF_UNIX;
     memcpy(&adr.sun_path, path, chars);
 
     // Bind path to server socket
@@ -316,7 +317,7 @@ Java_com_termux_shared_net_socket_local_LocalSocketManager_createServerSocketNat
 
 extern "C"
 JNIEXPORT jobject JNICALL
-Java_com_termux_shared_net_socket_local_LocalSocketManager_closeSocketNative(JNIEnv *env, jclass clazz,
+Java_com_termux_shared_net_socket_local_LocalSocketManager_closeSocketNative(JNIEnv *env, jclass,
                                                                              jstring logTitle, jint fd) {
     if (fd < 0) {
         return getJniResult(env, logTitle, -1, "closeSocketNative(): Invalid fd \"" + to_string(fd) + "\" passed");
@@ -334,7 +335,7 @@ Java_com_termux_shared_net_socket_local_LocalSocketManager_closeSocketNative(JNI
 
 extern "C"
 JNIEXPORT jobject JNICALL
-Java_com_termux_shared_net_socket_local_LocalSocketManager_shutdownSocketNative(JNIEnv *env, jclass clazz,
+Java_com_termux_shared_net_socket_local_LocalSocketManager_shutdownSocketNative(JNIEnv *env, jclass,
                                                                                 jstring logTitle, jint fd) {
     if (shutdown(fd, SHUT_RDWR) == -1) {
         return getJniResult(env, logTitle, -1, errno, "shutdownSocketNative(): Failed to shut down socket fd " + to_string(fd));
@@ -344,7 +345,7 @@ Java_com_termux_shared_net_socket_local_LocalSocketManager_shutdownSocketNative(
 
 extern "C"
 JNIEXPORT jobject JNICALL
-Java_com_termux_shared_net_socket_local_LocalSocketManager_acceptNative(JNIEnv *env, jclass clazz,
+Java_com_termux_shared_net_socket_local_LocalSocketManager_acceptNative(JNIEnv *env, jclass,
                                                                         jstring logTitle, jint fd) {
     if (fd < 0) {
         return getJniResult(env, logTitle, -1, "acceptNative(): Invalid fd \"" + to_string(fd) + "\" passed");
@@ -362,7 +363,7 @@ Java_com_termux_shared_net_socket_local_LocalSocketManager_acceptNative(JNIEnv *
 
 extern "C"
 JNIEXPORT jobject JNICALL
-Java_com_termux_shared_net_socket_local_LocalSocketManager_readNative(JNIEnv *env, jclass clazz,
+Java_com_termux_shared_net_socket_local_LocalSocketManager_readNative(JNIEnv *env, jclass,
                                                                       jstring logTitle,
                                                                       jint fd, jbyteArray dataArray,
                                                                       jlong deadline) {
@@ -425,7 +426,7 @@ Java_com_termux_shared_net_socket_local_LocalSocketManager_readNative(JNIEnv *en
 
 extern "C"
 JNIEXPORT jobject JNICALL
-Java_com_termux_shared_net_socket_local_LocalSocketManager_sendNative(JNIEnv *env, jclass clazz,
+Java_com_termux_shared_net_socket_local_LocalSocketManager_sendNative(JNIEnv *env, jclass,
                                                                       jstring logTitle,
                                                                       jint fd, jbyteArray dataArray,
                                                                       jlong deadline) {
@@ -482,7 +483,7 @@ Java_com_termux_shared_net_socket_local_LocalSocketManager_sendNative(JNIEnv *en
 
 extern "C"
 JNIEXPORT jobject JNICALL
-Java_com_termux_shared_net_socket_local_LocalSocketManager_availableNative(JNIEnv *env, jclass clazz,
+Java_com_termux_shared_net_socket_local_LocalSocketManager_availableNative(JNIEnv *env, jclass,
                                                                            jstring logTitle, jint fd) {
     if (fd < 0) {
         return getJniResult(env, logTitle, -1, "availableNative(): Invalid fd \"" + to_string(fd) + "\" passed");
@@ -507,7 +508,7 @@ int set_socket_timeout(int fd, int option, int timeout) {
 
 extern "C"
 JNIEXPORT jobject JNICALL
-Java_com_termux_shared_net_socket_local_LocalSocketManager_setSocketReadTimeoutNative(JNIEnv *env, jclass clazz,
+Java_com_termux_shared_net_socket_local_LocalSocketManager_setSocketReadTimeoutNative(JNIEnv *env, jclass,
                                                                                       jstring logTitle,
                                                                                       jint fd, jint timeout) {
     if (fd < 0) {
@@ -525,7 +526,7 @@ Java_com_termux_shared_net_socket_local_LocalSocketManager_setSocketReadTimeoutN
 
 extern "C"
 JNIEXPORT jobject JNICALL
-Java_com_termux_shared_net_socket_local_LocalSocketManager_setSocketSendTimeoutNative(JNIEnv *env, jclass clazz,
+Java_com_termux_shared_net_socket_local_LocalSocketManager_setSocketSendTimeoutNative(JNIEnv *env, jclass,
                                                                                       jstring logTitle,
                                                                                       jint fd, jint timeout) {
     if (fd < 0) {
@@ -544,7 +545,7 @@ Java_com_termux_shared_net_socket_local_LocalSocketManager_setSocketSendTimeoutN
 
 extern "C"
 JNIEXPORT jobject JNICALL
-Java_com_termux_shared_net_socket_local_LocalSocketManager_getPeerCredNative(JNIEnv *env, jclass clazz,
+Java_com_termux_shared_net_socket_local_LocalSocketManager_getPeerCredNative(JNIEnv *env, jclass,
                                                                              jstring logTitle,
                                                                              jint fd, jobject peerCred) {
     if (fd < 0) {

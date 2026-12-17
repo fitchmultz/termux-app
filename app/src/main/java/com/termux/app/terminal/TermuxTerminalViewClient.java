@@ -31,7 +31,6 @@ import com.termux.shared.markdown.MarkdownUtils;
 import com.termux.shared.termux.TermuxUtils;
 import com.termux.shared.termux.data.TermuxUrlUtils;
 import com.termux.shared.view.KeyboardUtils;
-import com.termux.shared.view.ViewUtils;
 import com.termux.terminal.KeyHandler;
 import com.termux.terminal.TerminalEmulator;
 import com.termux.terminal.TerminalBuffer;
@@ -166,7 +165,6 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
         // Also required if user changed the preference from {@link TermuxSettings} activity and returns
         boolean isTerminalViewKeyLoggingEnabled = mActivity.getPreferences().isTerminalViewKeyLoggingEnabled();
         for (TerminalView terminal : mActivity.getTerminalViews()) terminal.setIsTerminalViewKeyLoggingEnabled(isTerminalViewKeyLoggingEnabled);
-        ViewUtils.setIsViewUtilsLoggingEnabled(isTerminalViewKeyLoggingEnabled);
     }
 
     /**
@@ -207,7 +205,7 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
         // Clear a carried-over IME request after Android binds this window, then restore its normal mode.
         mActivity.getWindow().getDecorView().post(() -> {
             if (!mActivity.hasWindowFocus() || !mKeyboard.hideOnReturn) return;
-            KeyboardUtils.hideSoftKeyboard(mActivity, mActivity.getTerminalView());
+            KeyboardUtils.hideSoftKeyboard(mActivity, mActivity.getTerminalInputView());
             mKeyboard.finishReturn();
             if (!mActivity.getProperties().shouldSoftKeyboardBeHiddenOnStartup())
                 KeyboardUtils.setSoftInputModeAdjustResize(mActivity);
@@ -330,6 +328,7 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
 
     @Override
     public void copyModeChanged(boolean copyMode) {
+        mActivity.updateBackCallback();
         // Disable drawer while copying.
         mActivity.getDrawer().setDrawerLockMode(copyMode ? DrawerLayout.LOCK_MODE_LOCKED_CLOSED : DrawerLayout.LOCK_MODE_UNLOCKED);
     }
@@ -647,7 +646,7 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
             if (!KeyboardUtils.areDisableSoftKeyboardFlagsSet(mActivity)) {
                 Logger.logVerbose(LOG_TAG, "Disabling soft keyboard on toggle");
                 mActivity.getPreferences().setSoftKeyboardEnabled(false);
-                KeyboardUtils.disableSoftKeyboard(mActivity, mActivity.getTerminalView());
+                KeyboardUtils.disableSoftKeyboard(mActivity, mActivity.getTerminalInputView());
             } else {
                 // Show with a delay, otherwise pressing keyboard toggle won't show the keyboard after
                 // switching back from another app if keyboard was previously disabled by user.
@@ -658,7 +657,7 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
                 KeyboardUtils.clearDisableSoftKeyboardFlags(mActivity);
                 if (mKeyboard.consumeDelayNextShow()) {
                     mActivity.getTerminalView().postDelayed(mKeyboard.showRunnable(), 500);
-                    mActivity.getTerminalView().requestFocus();
+                    mActivity.getTerminalInputView().requestFocus();
                 } else
                     KeyboardUtils.showSoftKeyboard(mActivity, mActivity.getTerminalInputView());
             }
@@ -668,11 +667,11 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
             // If soft keyboard is disabled by user for Termux
             if (!mActivity.getPreferences().isSoftKeyboardEnabled()) {
                 Logger.logVerbose(LOG_TAG, "Maintaining disabled soft keyboard on toggle");
-                KeyboardUtils.disableSoftKeyboard(mActivity, mActivity.getTerminalView());
+                KeyboardUtils.disableSoftKeyboard(mActivity, mActivity.getTerminalInputView());
             } else {
                 Logger.logVerbose(LOG_TAG, "Showing/Hiding soft keyboard on toggle");
                 KeyboardUtils.clearDisableSoftKeyboardFlags(mActivity);
-                KeyboardUtils.toggleSoftKeyboard(mActivity);
+                KeyboardUtils.toggleSoftKeyboard(mActivity, mActivity.getTerminalInputView());
             }
         }
     }
@@ -692,7 +691,7 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
             mActivity.getPreferences().isSoftKeyboardEnabled(),
             mActivity.getPreferences().isSoftKeyboardEnabledOnlyIfNoHardware())) {
             Logger.logVerbose(LOG_TAG, "Maintaining disabled soft keyboard");
-            KeyboardUtils.disableSoftKeyboard(mActivity, mActivity.getTerminalView());
+            KeyboardUtils.disableSoftKeyboard(mActivity, mActivity.getTerminalInputView());
             mActivity.getTerminalView().requestFocus();
             noShowKeyboard = true;
             // Delay is only required if onCreate() is called like when Termux app is exited with
@@ -713,7 +712,7 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
                 // Required to keep keyboard hidden when Termux app is switched back from another app
                 KeyboardUtils.setSoftKeyboardAlwaysHiddenFlags(mActivity);
 
-                KeyboardUtils.hideSoftKeyboard(mActivity, mActivity.getTerminalView());
+                KeyboardUtils.hideSoftKeyboard(mActivity, mActivity.getTerminalInputView());
                 mActivity.getTerminalView().requestFocus();
                 noShowKeyboard = true;
                 // Required to keep keyboard hidden on app startup
@@ -886,7 +885,6 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
                 ReportInfo reportInfo = new ReportInfo(userActionName,
                     TermuxConstants.TERMUX_APP.TERMUX_ACTIVITY_NAME, title);
                 reportInfo.setReportString(reportString.toString());
-                reportInfo.setReportStringSuffix("\n\n" + TermuxUtils.getReportIssueMarkdownString(mActivity));
                 reportInfo.setReportSaveFileLabelAndPath(userActionName,
                     Environment.getExternalStorageDirectory() + "/" +
                         FileUtils.sanitizeFileName(TermuxConstants.TERMUX_APP_NAME + "-" + userActionName + ".log", true, true));

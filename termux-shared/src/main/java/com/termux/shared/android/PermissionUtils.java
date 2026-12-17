@@ -13,7 +13,9 @@ import android.os.Environment;
 import android.os.PowerManager;
 import android.provider.Settings;
 
+import androidx.activity.result.ActivityResultLauncher;
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.content.ContextCompat;
 
@@ -21,7 +23,6 @@ import com.google.common.base.Joiner;
 import com.termux.shared.R;
 import com.termux.shared.logger.Logger;
 import com.termux.shared.errors.Error;
-import com.termux.shared.errors.FunctionErrno;
 import com.termux.shared.activity.ActivityUtils;
 
 import java.util.ArrayList;
@@ -31,24 +32,11 @@ import java.util.List;
 
 public class PermissionUtils {
 
-    public static final int REQUEST_GRANT_STORAGE_PERMISSION = 1000;
-
     public static final int REQUEST_DISABLE_BATTERY_OPTIMIZATIONS = 2000;
     public static final int REQUEST_GRANT_DISPLAY_OVER_OTHER_APPS_PERMISSION = 2001;
 
     private static final String LOG_TAG = "PermissionUtils";
 
-
-    /**
-     * Check if app has been granted the required permission.
-     *
-     * @param context The context for operations.
-     * @param permission The {@link String} name for permission to check.
-     * @return Returns {@code true} if permission is granted, otherwise {@code false}.
-     */
-    public static boolean checkPermission(@NonNull Context context, @NonNull String permission) {
-        return checkPermissions(context, new String[]{permission});
-    }
 
     /**
      * Check if app has been granted the required permissions.
@@ -76,95 +64,6 @@ public class PermissionUtils {
         }
 
         return true;
-    }
-
-
-
-    /**
-     * Request user to grant required permissions to the app.
-     *
-     * @param context The context for operations. It must be an instance of {@link Activity} or
-     * {@link AppCompatActivity}.
-     * @param permission The {@link String} name for permission to request.
-     * @param requestCode The request code to use while asking for permission. It must be `>=0` or
-     *                    will fail silently and will log an exception.
-     * @return Returns {@code true} if requesting the permission was successful, otherwise {@code false}.
-     */
-    public static boolean requestPermission(@NonNull Context context, @NonNull String permission,
-                                            int requestCode) {
-        return requestPermissions(context, new String[]{permission}, requestCode);
-    }
-
-    /**
-     * Request user to grant required permissions to the app.
-     *
-     * On sdk 30 (android 11), Activity.onRequestPermissionsResult() will pass
-     * {@link PackageManager#PERMISSION_DENIED} (-1) without asking the user for the permission
-     * if user previously denied the permission prompt. On sdk 29 (android 10),
-     * Activity.onRequestPermissionsResult() will pass {@link PackageManager#PERMISSION_DENIED} (-1)
-     * without asking the user for the permission if user previously selected "Deny & don't ask again"
-     * option in prompt. The user will have to manually enable permission in app info in Android
-     * settings. If user grants and then denies in settings, then next time prompt will shown.
-     *
-     * @param context The context for operations. It must be an instance of {@link Activity} or
-     * {@link AppCompatActivity}.
-     * @param permissions The {@link String[]} names for permissions to request.
-     * @param requestCode The request code to use while asking for permissions. It must be `>=0` or
-     *                    will fail silently and will log an exception.
-     * @return Returns {@code true} if requesting the permissions was successful, otherwise {@code false}.
-     */
-    public static boolean requestPermissions(@NonNull Context context, @NonNull String[] permissions,
-                                             int requestCode) {
-        List<String> permissionsNotRequested = getPermissionsNotRequested(context, permissions);
-        if (permissionsNotRequested.size() > 0) {
-            Logger.logErrorAndShowToast(context, LOG_TAG,
-                context.getString(R.string.error_attempted_to_ask_for_permissions_not_requested,
-                    Joiner.on(", ").join(permissionsNotRequested)));
-            return false;
-        }
-
-        for (String permission : permissions) {
-            int result = ContextCompat.checkSelfPermission(context, permission);
-            // If at least one permission not granted
-            if (result != PackageManager.PERMISSION_GRANTED) {
-                Logger.logInfo(LOG_TAG, "Requesting Permissions: " + Arrays.toString(permissions));
-
-                try {
-                    if (context instanceof AppCompatActivity)
-                        ((AppCompatActivity) context).requestPermissions(permissions, requestCode);
-                    else if (context instanceof Activity)
-                        ((Activity) context).requestPermissions(permissions, requestCode);
-                    else {
-                        Error.logErrorAndShowToast(context, LOG_TAG,
-                            FunctionErrno.ERRNO_PARAMETER_NOT_INSTANCE_OF.getError("context", "requestPermissions", "Activity or AppCompatActivity"));
-                        return false;
-                    }
-                } catch (Exception e) {
-                    String errmsg = context.getString(R.string.error_failed_to_request_permissions, requestCode, Arrays.toString(permissions));
-                    Logger.logStackTraceWithMessage(LOG_TAG, errmsg, e);
-                    Logger.showToast(context, errmsg + "\n" + e.getMessage(), true);
-                    return false;
-                }
-
-                break;
-            }
-        }
-
-        return true;
-    }
-
-
-
-
-    /**
-     * Check if app has requested the required permission in the manifest.
-     *
-     * @param context The context for operations.
-     * @param permission The {@link String} name for permission to check.
-     * @return Returns {@code true} if permission has been requested, otherwise {@code false}.
-     */
-    public static boolean isPermissionRequested(@NonNull Context context, @NonNull String permission) {
-        return getPermissionsNotRequested(context, new String[]{permission}).size() == 0;
     }
 
     /**
@@ -199,60 +98,25 @@ public class PermissionUtils {
         return permissionsNotRequested;
     }
 
-    /** Pass a negative request code to recheck storage access without prompting again. */
-    public static boolean checkAndRequestStoragePermission(@NonNull Context context, int requestCode,
-                                                           boolean showErrorMessage) {
-        if (Environment.isExternalStorageManager()) return true;
-
-        String errmsg = context.getString(R.string.msg_storage_permission_not_granted);
-        Logger.logError(LOG_TAG, errmsg);
-        if (showErrorMessage)
-            Logger.showToast(context, errmsg, false);
-
-        if (requestCode >= 0) requestManageStorageExternalPermission(context, requestCode);
-        return false;
+    public static boolean checkStoragePermission() {
+        return Environment.isExternalStorageManager();
     }
 
-    /**
-     * Request user to grant {@link Manifest.permission#MANAGE_EXTERNAL_STORAGE} permission to the app.
-     *
-     * @param context The context for operations, like an {@link Activity} or {@link Service} context.
-     *                It must be an instance of {@link Activity} or {@link AppCompatActivity} if
-     *                result is required via the Activity#onActivityResult() callback and
-     *                {@code requestCode} is `>=0`.
-     * @param requestCode The request code to use while asking for permission. It must be `>=0` if
-     *                    result it required.
-     * @return Returns the {@code error} if requesting the permission was not successful, otherwise {@code null}.
-     */
-    public static Error requestManageStorageExternalPermission(@NonNull Context context, int requestCode) {
-        Logger.logInfo(LOG_TAG, "Requesting manage external storage permission");
+    /** A null launcher rechecks all-files access after returning from Settings without prompting again. */
+    public static boolean checkAndRequestStoragePermission(@NonNull Activity activity,
+                                                           @Nullable ActivityResultLauncher<Intent> launcher) {
+        if (checkStoragePermission()) return true;
+        if (launcher == null) return false;
 
-        Intent intent = new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION);
-        intent.addCategory("android.intent.category.DEFAULT");
-        intent.setData(Uri.parse("package:" + context.getPackageName()));
-
-        // Flag must not be passed for activity contexts, otherwise onActivityResult() will not be called with permission grant result.
-        // Flag must be passed for non-activity contexts like services, otherwise "Calling startActivity() from outside of an Activity context requires the FLAG_ACTIVITY_NEW_TASK flag" exception will be raised.
-        if (!(context instanceof Activity))
-            intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-
-        Error error;
-        if (requestCode >=0)
-            error = ActivityUtils.startActivityForResult(context, requestCode, intent, true, false);
-        else
-            error = ActivityUtils.startActivity(context, intent, true, false);
-
-        // Use fallback if matching Activity did not exist for ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION.
-        if (error != null) {
-            intent = new Intent();
-            intent.setAction(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION);
-            if (requestCode >=0)
-                return ActivityUtils.startActivityForResult(context, requestCode, intent);
-            else
-                return ActivityUtils.startActivity(context, intent);
+        Logger.logErrorAndShowToast(activity, LOG_TAG, activity.getString(R.string.msg_storage_permission_not_granted));
+        Intent intent = new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION)
+            .addCategory(Intent.CATEGORY_DEFAULT)
+            .setData(Uri.fromParts("package", activity.getPackageName(), null));
+        if (ActivityUtils.startActivityForResult(activity, -1, intent, true, false, launcher) != null) {
+            ActivityUtils.startActivityForResult(activity, -1, new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION),
+                true, true, launcher);
         }
-
-        return null;
+        return false;
     }
 
 

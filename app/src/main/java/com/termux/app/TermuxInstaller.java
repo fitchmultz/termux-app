@@ -21,8 +21,8 @@ import com.termux.shared.termux.TermuxConstants;
 import com.termux.shared.termux.TermuxUtils;
 import com.termux.shared.termux.shell.command.environment.TermuxShellEnvironment;
 
-import java.io.ByteArrayInputStream;
 import java.io.File;
+import java.io.InputStream;
 import java.util.Map;
 
 import static com.termux.shared.termux.TermuxConstants.TERMUX_PREFIX_DIR;
@@ -40,7 +40,7 @@ import static com.termux.shared.termux.TermuxConstants.TERMUX_STAGING_PREFIX_DIR
  * <p/>
  * (3) A staging directory, $STAGING_PREFIX, is cleared if left over from broken installation below.
  * <p/>
- * (4) The zip file is loaded from a shared library.
+ * (4) The zip file is streamed directly from the uncompressed APK asset.
  * <p/>
  * (5) The embedded zip, containing entries relative to the $PREFIX, is extracted to staging:
  * <p/>
@@ -218,8 +218,10 @@ final class TermuxInstaller {
                 if (error != null) { fail(Error.getErrorMarkdownString(error)); return; }
 
                 Logger.logInfo(LOG_TAG, "Extracting bootstrap zip to prefix staging directory \"" + TERMUX_STAGING_PREFIX_DIR_PATH + "\".");
-                Map<File, String> symlinks = BootstrapArchive.extract(
-                    new ByteArrayInputStream(loadZipBytes()), TERMUX_STAGING_PREFIX_DIR);
+                Map<File, String> symlinks;
+                try (InputStream bootstrapStream = mContext.getAssets().open("bootstrap-aarch64.zip")) {
+                    symlinks = BootstrapArchive.extract(bootstrapStream, TERMUX_STAGING_PREFIX_DIR);
+                }
                 for (Map.Entry<File, String> symlink : symlinks.entrySet())
                     Os.symlink(symlink.getValue(), symlink.getKey().getAbsolutePath());
 
@@ -370,13 +372,5 @@ final class TermuxInstaller {
             }
         }.start();
     }
-
-    public static byte[] loadZipBytes() {
-        // Only load the shared library when necessary to save memory usage.
-        System.loadLibrary("termux-bootstrap");
-        return getZip();
-    }
-
-    public static native byte[] getZip();
 
 }

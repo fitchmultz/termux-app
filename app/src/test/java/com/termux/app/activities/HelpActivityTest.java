@@ -20,6 +20,26 @@ import static org.robolectric.Shadows.shadowOf;
 @Config(application = android.app.Application.class)
 public class HelpActivityTest {
     @Test
+    public void backIsConsumedOnlyWhileThereIsWebHistory() {
+        try (ActivityController<HelpActivity> controller = Robolectric.buildActivity(HelpActivity.class).setup()) {
+            HelpActivity activity = controller.get();
+            WebView view = activity.mWebView;
+            ShadowWebView shadow = shadowOf(view);
+            WebViewClient client = shadow.getWebViewClient();
+            assertFalse(activity.getOnBackPressedDispatcher().hasEnabledCallbacks());
+            shadow.setCanGoBack(true);
+            client.doUpdateVisitedHistory(view, TermuxConstants.TERMUX_WIKI_URL + "/Help", false);
+            assertTrue(activity.getOnBackPressedDispatcher().hasEnabledCallbacks());
+            activity.getOnBackPressedDispatcher().onBackPressed();
+            assertEquals(1, shadow.getGoBackInvocations());
+            assertFalse(activity.isFinishing());
+            shadow.setCanGoBack(false);
+            client.onPageFinished(view, TermuxConstants.TERMUX_WIKI_URL);
+            assertFalse(activity.getOnBackPressedDispatcher().hasEnabledCallbacks());
+        }
+    }
+
+    @Test
     public void destroyReleasesBothLoadingAndDisplayedWebViews() {
         for (boolean loaded : new boolean[]{false, true}) {
             ActivityController<HelpActivity> controller = Robolectric.buildActivity(HelpActivity.class).setup();

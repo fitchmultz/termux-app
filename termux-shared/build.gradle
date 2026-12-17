@@ -28,12 +28,16 @@ android {
         ndk {
             abiFilters.addAll(rootProject.ext.foldProfile.supportedAbis)
         }
+        externalNativeBuild {
+            ndkBuild {
+                cppFlags.addAll(["-std=c++20", "-Wall", "-Wextra", "-Werror", "-Os", "-ffunction-sections", "-fdata-sections"])
+            }
+        }
     }
 
     compileOptions {
-        coreLibraryDesugaringEnabled = true
-        sourceCompatibility = JavaVersion.VERSION_17
-        targetCompatibility = JavaVersion.VERSION_17
+        sourceCompatibility = JavaVersion.VERSION_21
+        targetCompatibility = JavaVersion.VERSION_21
     }
 
     externalNativeBuild {
@@ -55,11 +59,9 @@ dependencies {
     implementation "io.noties.markwon:linkify:$markwonVersion"
     implementation "io.noties.markwon:recycler:$markwonVersion"
     implementation "org.lsposed.hiddenapibypass:hiddenapibypass:6.2"
-    implementation "androidx.window:window:1.5.1"
     implementation "commons-io:commons-io:2.22.0"
     implementation "com.termux:termux-am-library:v2.0.0"
     implementation project(":terminal-view")
 
     testImplementation "junit:junit:4.13.2"
-    coreLibraryDesugaring "com.android.tools:desugar_jdk_libs:$desugarVersion"
 }

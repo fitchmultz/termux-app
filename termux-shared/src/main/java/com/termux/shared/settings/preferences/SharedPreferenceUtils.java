@@ -6,8 +6,6 @@ import android.content.SharedPreferences;
 
 import com.termux.shared.logger.Logger;
 
-import java.util.Set;
-
 public class SharedPreferenceUtils {
 
     private static final String LOG_TAG = "SharedPreferenceUtils";
@@ -88,55 +86,6 @@ public class SharedPreferenceUtils {
         else
             sharedPreferences.edit().putBoolean(key, value).apply();
 
-    }
-
-
-
-    /**
-     * Get a {@code float} from {@link SharedPreferences}.
-     *
-     * @param sharedPreferences The {@link SharedPreferences} to get the value from.
-     * @param key The key for the value.
-     * @param def The default value if failed to read a valid value.
-     * @return Returns the {@code float} value stored in {@link SharedPreferences}, otherwise returns
-     * default if failed to read a valid value, like in case of an exception.
-     */
-    public static float getFloat(SharedPreferences sharedPreferences, String key, float def) {
-        if (sharedPreferences == null) {
-            Logger.logError(LOG_TAG, "Error getting float value for the \"" + key + "\" key from null shared preferences. Returning default value \"" + def + "\".");
-            return def;
-        }
-
-        try {
-            return sharedPreferences.getFloat(key, def);
-        }
-        catch (ClassCastException e) {
-            Logger.logStackTraceWithMessage(LOG_TAG, "Error getting float value for the \"" + key + "\" key from shared preferences. Returning default value \"" + def + "\".", e);
-            return def;
-        }
-    }
-
-    /**
-     * Set a {@code float} in {@link SharedPreferences}.
-     *
-     * @param sharedPreferences The {@link SharedPreferences} to set the value in.
-     * @param key The key for the value.
-     * @param value The value to store.
-     * @param commitToFile If set to {@code true}, then value will be set to shared preferences
-     *                     in-memory cache and the file synchronously. Ideally, only to be used for
-     *                     multi-process use-cases.
-     */
-    @SuppressLint("ApplySharedPref")
-    public static void setFloat(SharedPreferences sharedPreferences, String key, float value, boolean commitToFile) {
-        if (sharedPreferences == null) {
-            Logger.logError(LOG_TAG, "Ignoring setting float value \"" + value + "\" for the \"" + key + "\" key into null shared preferences.");
-            return;
-        }
-
-        if (commitToFile)
-            sharedPreferences.edit().putFloat(key, value).commit();
-        else
-            sharedPreferences.edit().putFloat(key, value).apply();
     }
 
 
@@ -223,55 +172,6 @@ public class SharedPreferenceUtils {
 
 
     /**
-     * Get a {@code long} from {@link SharedPreferences}.
-     *
-     * @param sharedPreferences The {@link SharedPreferences} to get the value from.
-     * @param key The key for the value.
-     * @param def The default value if failed to read a valid value.
-     * @return Returns the {@code long} value stored in {@link SharedPreferences}, otherwise returns
-     * default if failed to read a valid value, like in case of an exception.
-     */
-    public static long getLong(SharedPreferences sharedPreferences, String key, long def) {
-        if (sharedPreferences == null) {
-            Logger.logError(LOG_TAG, "Error getting long value for the \"" + key + "\" key from null shared preferences. Returning default value \"" + def + "\".");
-            return def;
-        }
-
-        try {
-            return sharedPreferences.getLong(key, def);
-        }
-        catch (ClassCastException e) {
-            Logger.logStackTraceWithMessage(LOG_TAG, "Error getting long value for the \"" + key + "\" key from shared preferences. Returning default value \"" + def + "\".", e);
-            return def;
-        }
-    }
-
-    /**
-     * Set a {@code long} in {@link SharedPreferences}.
-     *
-     * @param sharedPreferences The {@link SharedPreferences} to set the value in.
-     * @param key The key for the value.
-     * @param value The value to store.
-     * @param commitToFile If set to {@code true}, then value will be set to shared preferences
-     *                     in-memory cache and the file synchronously. Ideally, only to be used for
-     *                     multi-process use-cases.
-     */
-    @SuppressLint("ApplySharedPref")
-    public static void setLong(SharedPreferences sharedPreferences, String key, long value, boolean commitToFile) {
-        if (sharedPreferences == null) {
-            Logger.logError(LOG_TAG, "Ignoring setting long value \"" + value + "\" for the \"" + key + "\" key into null shared preferences.");
-            return;
-        }
-
-        if (commitToFile)
-            sharedPreferences.edit().putLong(key, value).commit();
-        else
-            sharedPreferences.edit().putLong(key, value).apply();
-    }
-
-
-
-    /**
      * Get a {@code String} from {@link SharedPreferences}.
      *
      * @param sharedPreferences The {@link SharedPreferences} to get the value from.
@@ -321,99 +221,6 @@ public class SharedPreferenceUtils {
             sharedPreferences.edit().putString(key, value).commit();
         else
             sharedPreferences.edit().putString(key, value).apply();
-    }
-
-
-
-    /**
-     * Get a {@code Set<String>} from {@link SharedPreferences}.
-     *
-     * <p>This preserves Android's borrowing contract and makes no defensive copy. The result must
-     * not be modified. It may be the supplied {@code def} itself. Copy a non-null result before
-     * editing it or retaining an independent snapshot. SharedPreferences thread safety does not
-     * make mutation of a returned set safe.</p>
-     *
-     * @param sharedPreferences The {@link SharedPreferences} to get the value from.
-     * @param key The key for the value.
-     * @param def The default value if failed to read a valid value.
-     * @return Returns the {@code Set<String>} value stored in {@link SharedPreferences}, otherwise returns
-     * default if failed to read a valid value, like in case of an exception.
-     */
-    public static Set<String> getStringSet(SharedPreferences sharedPreferences, String key, Set<String> def) {
-        if (sharedPreferences == null) {
-            Logger.logError(LOG_TAG, "Error getting Set<String> value for the \"" + key + "\" key from null shared preferences. Returning default value \"" + def + "\".");
-            return def;
-        }
-
-        try {
-            return sharedPreferences.getStringSet(key, def);
-        }
-        catch (ClassCastException e) {
-            Logger.logStackTraceWithMessage(LOG_TAG, "Error getting Set<String> value for the \"" + key + "\" key from shared preferences. Returning default value \"" + def + "\".", e);
-            return def;
-        }
-    }
-
-    /**
-     * Set a {@code Set<String>} in {@link SharedPreferences}.
-     *
-     * <p>Passes {@code value} directly to {@link SharedPreferences.Editor#putStringSet(String, Set)}.
-     * Android requires that the caller not modify the set after this call. Pass a separate set
-     * if the caller needs to keep editing its original. Neither commit nor apply transfers a
-     * writable set back to the caller.</p>
-     *
-     * @param sharedPreferences The {@link SharedPreferences} to set the value in.
-     * @param key The key for the value.
-     * @param value The value to store.
-     * @param commitToFile If set to {@code true}, then value will be set to shared preferences
-     *                     in-memory cache and the file synchronously. Ideally, only to be used for
-     *                     multi-process use-cases.
-     */
-    @SuppressLint("ApplySharedPref")
-    public static void setStringSet(SharedPreferences sharedPreferences, String key, Set<String> value, boolean commitToFile) {
-        if (sharedPreferences == null) {
-            Logger.logError(LOG_TAG, "Ignoring setting Set<String> value \"" + value + "\" for the \"" + key + "\" key into null shared preferences.");
-            return;
-        }
-
-        if (commitToFile)
-            sharedPreferences.edit().putStringSet(key, value).commit();
-        else
-            sharedPreferences.edit().putStringSet(key, value).apply();
-    }
-
-
-
-    /**
-     * Get an {@code int} from {@link SharedPreferences} that is stored as a {@link String}.
-     *
-     * @param sharedPreferences The {@link SharedPreferences} to get the value from.
-     * @param key The key for the value.
-     * @param def The default value if failed to read a valid value.
-     * @return Returns the {@code int} value after parsing the {@link String} value stored in
-     * {@link SharedPreferences}, otherwise returns default if failed to read a valid value,
-     * like in case of an exception.
-     */
-    public static int getIntStoredAsString(SharedPreferences sharedPreferences, String key, int def) {
-        if (sharedPreferences == null) {
-            Logger.logError(LOG_TAG, "Error getting int value for the \"" + key + "\" key from null shared preferences. Returning default value \"" + def + "\".");
-            return def;
-        }
-
-        String stringValue;
-        int intValue;
-
-        try {
-            stringValue = sharedPreferences.getString(key, Integer.toString(def));
-            if (stringValue != null)
-                intValue =  Integer.parseInt(stringValue);
-            else
-                intValue = def;
-        } catch (NumberFormatException | ClassCastException e) {
-            intValue = def;
-        }
-
-        return intValue;
     }
 
 }

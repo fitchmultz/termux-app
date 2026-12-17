@@ -1,6 +1,13 @@
 package com.termux.app.terminal;
 
+import android.app.Activity;
+import android.app.Application;
+import android.content.ClipData;
+import android.content.ComponentName;
 import android.content.Context;
+import android.content.Intent;
+import android.net.Uri;
+import android.os.Looper;
 import android.content.DialogInterface;
 import android.os.Bundle;
 import android.widget.EditText;
@@ -12,6 +19,7 @@ import com.termux.app.TermuxApplication;
 import com.termux.app.TermuxService;
 import com.termux.shared.shell.command.ExecutionCommand;
 import com.termux.shared.termux.TermuxConstants;
+import com.termux.shared.termux.settings.properties.TermuxAppSharedProperties;
 import com.termux.shared.termux.shell.TermuxShellManager;
 import com.termux.shared.termux.shell.command.runner.terminal.TermuxSession;
 import com.termux.shared.termux.settings.preferences.TermuxPreferenceConstants;
@@ -24,13 +32,23 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
+import org.robolectric.RuntimeEnvironment;
+import org.robolectric.Shadows;
+import org.robolectric.android.controller.ActivityController;
 import org.robolectric.annotation.Config;
 import org.robolectric.annotation.GraphicsMode;
+import org.robolectric.shadows.ShadowActivity;
 import org.robolectric.shadows.ShadowAlertDialog;
+import org.robolectric.shadows.ShadowToast;
 import org.robolectric.util.ReflectionHelpers;
 import org.robolectric.util.ReflectionHelpers.ClassParameter;
 
+import java.io.ByteArrayInputStream;
+import java.io.File;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.concurrent.Executor;
+import java.util.concurrent.RejectedExecutionException;
 
 import static org.junit.Assert.*;
 
@@ -41,6 +59,65 @@ public class EvidenceDockTest {
     @Rule public final TestActivities activities = new TestActivities();
 
     @Rule public final TestArtifacts artifacts = new TestArtifacts();
+
+    @Test
+    public void pickerStagesBothDocumentsForTheOriginalSessionAfterRecreation() throws Exception {
+        ActivityController<TermuxActivity> controller = startPicker(Runnable::run);
+        TerminalSession target = controller.get().getCurrentSession();
+        ShadowActivity.IntentForResult picker = Shadows.shadowOf(controller.get()).getNextStartedActivityForResult();
+        assertEquals(Intent.ACTION_OPEN_DOCUMENT, picker.intent.getAction());
+        assertTrue(picker.intent.getBooleanExtra(Intent.EXTRA_ALLOW_MULTIPLE, false));
+        controller.recreate();
+        TermuxActivity activity = controller.get();
+        TerminalSession other = TestSessions.create("Other");
+        activity.getTerminalPanes().showSession(other);
+        Uri first = Uri.parse("content://files/first"), second = Uri.parse("content://files/second");
+        Shadows.shadowOf(activity.getContentResolver()).registerInputStream(first, new ByteArrayInputStream(new byte[]{1}));
+        Shadows.shadowOf(activity.getContentResolver()).registerInputStream(second, new ByteArrayInputStream(new byte[]{2}));
+        ClipData files = ClipData.newRawUri("first", first);
+        files.addItem(new ClipData.Item(second));
+        Intent data = new Intent();
+        data.setClipData(files);
+        assertTrue(activity.getActivityResultRegistry().dispatchResult(picker.requestCode, Activity.RESULT_OK, data));
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+        EvidenceStore store = ((TermuxApplication) activity.getApplication()).getEvidenceStore();
+        assertTrue(store.get(other.mHandle).files.isEmpty());
+        assertEquals(2, store.get(target.mHandle).files.size());
+        for (int i = 0; i < 2; i++) {
+            File file = new File(store.get(target.mHandle).files.get(i));
+            assertArrayEquals(new byte[]{(byte) (i + 1)}, Files.readAllBytes(file.toPath()));
+        }
+    }
+
+    @Test
+    public void pickerReportsImportFailureWhenTheWorkerCannotStart() {
+        TermuxActivity activity = startPicker(task -> {
+            throw new RejectedExecutionException();
+        }).get();
+        ShadowActivity.IntentForResult picker = Shadows.shadowOf(activity).getNextStartedActivityForResult();
+        Intent data = new Intent().setData(Uri.parse("content://files/first"));
+        assertTrue(activity.getActivityResultRegistry().dispatchResult(picker.requestCode, Activity.RESULT_OK, data));
+        assertEquals(activity.getString(R.string.evidence_import_failed), ShadowToast.getTextOfLatestToast());
+        assertFalse(((TermuxApplication) activity.getApplication()).getEvidenceStore().isImporting());
+    }
+
+    private ActivityController<TermuxActivity> startPicker(Executor imports) {
+        Application app = RuntimeEnvironment.getApplication();
+        TermuxAppSharedProperties.init(app);
+        EvidenceStore store = new EvidenceStore(app, new File(app.getCacheDir(), "evidence"), imports);
+        ReflectionHelpers.setField(app, "mEvidenceStore", store);
+        TermuxShellManager manager = new TermuxShellManager(app);
+        TestSessions.register("Original", manager);
+        TermuxService service = Robolectric.buildService(TermuxService.class).get();
+        ReflectionHelpers.setField(service, "mShellManager", manager);
+        Shadows.shadowOf(app).setComponentNameAndServiceForBindService(
+            new ComponentName(app, TermuxService.class), service.onBind(new Intent(app, TermuxService.class)));
+        ActivityController<TermuxActivity> controller = activities.build(TermuxActivity.class).setup();
+        TermuxActivity activity = controller.get();
+        activity.showEvidenceDock();
+        activity.findViewById(R.id.evidence_add_files).performClick();
+        return controller;
+    }
 
     @Test
     public void draftsRoutePerSessionAndOnlyExplicitControlsWriteBracketedInput() throws Exception {

@@ -14,8 +14,6 @@ import com.termux.shared.errors.Errno;
 import com.termux.shared.errors.Error;
 import com.termux.shared.errors.FunctionErrno;
 
-import org.apache.commons.io.filefilter.AgeFileFilter;
-import org.apache.commons.io.filefilter.IOFileFilter;
 
 import java.io.BufferedReader;
 import java.io.BufferedWriter;
@@ -30,13 +28,23 @@ import java.io.ObjectOutputStream;
 import java.io.OutputStreamWriter;
 import java.io.Serializable;
 import java.nio.charset.Charset;
+import java.nio.file.DirectoryNotEmptyException;
+import java.nio.file.FileVisitOption;
+import java.nio.file.FileVisitResult;
+import java.nio.file.Files;
 import java.nio.file.LinkOption;
+import java.nio.file.NoSuchFileException;
+import java.nio.file.Path;
+import java.nio.file.SimpleFileVisitor;
 import java.nio.file.StandardCopyOption;
-import java.util.Calendar;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.time.Instant;
 import java.util.Collections;
-import java.util.Iterator;
+import java.util.EnumSet;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 public class FileUtils {
@@ -1375,80 +1383,45 @@ public class FileUtils {
         return null;
     }
 
-    /**
-     * Delete files under a directory older than x days.
-     *
-     * The {@code filePath} must be the canonical path to a directory since symlinks will not be followed.
-     * Any symlink files found under the directory will be deleted, but not their targets.
-     *
-     * @param label The optional label for directory to clear. This can optionally be {@code null}.
-     * @param filePath The {@code path} for directory to clear.
-     * @param dirFilter  The optional filter to apply when finding subdirectories.
-     *                   If this parameter is {@code null}, subdirectories will not be included in the
-     *                   search. Use TrueFileFilter.INSTANCE to match all directories.
-     * @param days The x amount of days before which files should be deleted. This must be `>=0`.
-     * @param ignoreNonExistentFile The {@code boolean} that decides if it should be considered an
-     *                              error if file to deleted doesn't exist.
-     * @param allowedFileTypeFlags The flags that are matched against the file's {@link FileType} to
-     *                             see if it should be deleted or not. This is a safety measure to
-     *                             prevent accidental deletion of the wrong type of file, like a
-     *                             directory instead of a regular file. You can pass
-     *                             {@link FileTypes#FILE_TYPE_ANY_FLAGS} to allow deletion of any file type.
-     * @return Returns the {@code error} if deleting was not successful, otherwise {@code null}.
-     */
-    public static Error deleteFilesOlderThanXDays(String label, final String filePath, final IOFileFilter dirFilter, int days, final boolean ignoreNonExistentFile, int allowedFileTypeFlags) {
-        label = (label == null || label.isEmpty() ? "" : label + " ");
-        if (filePath == null || filePath.isEmpty()) return FunctionErrno.ERRNO_NULL_OR_EMPTY_PARAMETER.getError(label + "file path", "deleteFilesOlderThanXDays");
-        if (days < 0) return FunctionErrno.ERRNO_INVALID_PARAMETER.getError(label + "days", "deleteFilesOlderThanXDays", " It must be >= 0.");
+    /** Delete stale entries, including links themselves, but never the root or a link target. */
+    public static void deleteDirectoryContentsBefore(Path root, Instant cutoff) throws IOException {
+        Files.walkFileTree(root, EnumSet.noneOf(FileVisitOption.class), Integer.MAX_VALUE,
+            new SimpleFileVisitor<Path>() {
+                // Only prune stale directories or ones emptied by this walk. A restarted
+                // service may already be creating new, still-empty working directories.
+                private final Set<Path> prune = new HashSet<>();
 
-        Error error;
-
-        try {
-            Logger.logVerbose(LOG_TAG, "Deleting files under " + label + "directory at path \"" + filePath + "\" older than " + days + " days");
-
-            File file = new File(filePath);
-            FileType fileType = getFileType(filePath, false);
-
-            // If file exists but not a directory file
-            if (fileType != FileType.NO_EXIST && fileType != FileType.DIRECTORY) {
-                return FileUtilsErrno.ERRNO_NON_DIRECTORY_FILE_FOUND.getError(label + "directory", filePath).setLabel(label + "directory");
-            }
-
-            // If file does not exist
-            if (fileType == FileType.NO_EXIST) {
-                // If delete is to be ignored if file does not exist
-                if (ignoreNonExistentFile)
-                    return null;
-                    // Else return with error
-                else {
-                    label += "directory under which files had to be deleted";
-                    return FileUtilsErrno.ERRNO_FILE_NOT_FOUND_AT_PATH.getError(label, filePath).setLabel(label);
+                @Override public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) {
+                    if (attrs.lastModifiedTime().toInstant().isBefore(cutoff)) prune.add(dir);
+                    return FileVisitResult.CONTINUE;
                 }
-            }
 
-            // TODO: Use FileAttributes with support for atime (default), mtime, ctime. Add regex for ignoring file and dir absolute paths.
-            // FIXME: iterateFiles() does not return subdirectories even with TrueFileFilter for file and dir.
-            // FIXME: Empty directories remain
+                @Override public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
+                    if (!file.equals(root) && attrs.lastModifiedTime().toInstant().isBefore(cutoff)
+                        && Files.deleteIfExists(file)) prune.add(file.getParent());
+                    return FileVisitResult.CONTINUE;
+                }
 
-            // If directory exists, delete its contents
-            Calendar calendar = Calendar.getInstance();
-            calendar.add(Calendar.DATE, -(days));
-            // AgeFileFilter seems to apply to symlink destination timestamp instead of symlink file itself
-            Iterator<File> filesToDelete =
-                org.apache.commons.io.FileUtils.iterateFiles(file, new AgeFileFilter(calendar.getTime()), dirFilter);
-            while (filesToDelete.hasNext()) {
-                File subFile = filesToDelete.next();
-                error = deleteFile(label + " directory sub", subFile.getAbsolutePath(), true, true, allowedFileTypeFlags);
-                if (error != null)
-                    return error;
-            }
-        } catch (Exception e) {
-            return FileUtilsErrno.ERRNO_DELETING_FILES_OLDER_THAN_X_DAYS_FAILED_WITH_EXCEPTION.getError(e, label + "directory", filePath, days, e.getMessage());
-        }
+                @Override public FileVisitResult postVisitDirectory(Path dir, IOException error) throws IOException {
+                    if (error != null) throw error;
+                    if (!dir.equals(root) && prune.remove(dir)) {
+                        try {
+                            if (Files.deleteIfExists(dir)) prune.add(dir.getParent());
+                        } catch (DirectoryNotEmptyException ignored) {
+                            // A fresh entry remains.
+                        }
+                    }
+                    return FileVisitResult.CONTINUE;
+                }
 
-        return null;
-
+                @Override public FileVisitResult visitFileFailed(Path file, IOException error) throws IOException {
+                    if (error instanceof NoSuchFileException) return FileVisitResult.CONTINUE;
+                    throw error;
+                }
+            });
     }
+
+
 
 
 

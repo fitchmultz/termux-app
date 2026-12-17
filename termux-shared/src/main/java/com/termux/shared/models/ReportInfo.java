@@ -40,12 +40,8 @@ public class ReportInfo implements Serializable {
     /** The timestamp for the report. */
     public final String reportTimestamp;
 
-    /** The markdown report text prefix. Will not be part of copy and share operations, etc. */
-    public String reportStringPrefix;
     /** The markdown report text. */
     public String reportString;
-    /** The markdown report text suffix. Will not be part of copy and share operations, etc. */
-    public String reportStringSuffix;
 
     /** If set to {@code true}, then report header info will be added to the report when markdown is
      * generated. */
@@ -63,16 +59,8 @@ public class ReportInfo implements Serializable {
         this.reportTimestamp = AndroidUtils.getCurrentMilliSecondUTCTimeStamp();
     }
 
-    public void setReportStringPrefix(String reportStringPrefix) {
-        this.reportStringPrefix = reportStringPrefix;
-    }
-
     public void setReportString(String reportString) {
         this.reportString = reportString;
-    }
-
-    public void setReportStringSuffix(String reportStringSuffix) {
-        this.reportStringSuffix = reportStringSuffix;
     }
 
     public void setAddReportInfoHeaderToMarkdown(boolean addReportInfoHeaderToMarkdown) {

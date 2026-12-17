@@ -5,12 +5,14 @@ import android.content.Context;
 import android.content.res.Configuration;
 import android.inputmethodservice.InputMethodService;
 import android.view.View;
-import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.view.inputmethod.InputMethodManager;
 
 import androidx.annotation.NonNull;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
+import androidx.core.view.WindowInsetsControllerCompat;
 
 import com.termux.shared.logger.Logger;
 
@@ -29,51 +31,35 @@ public class KeyboardUtils {
         }
     }
 
-    /**
-     * Toggle the soft keyboard. The {@link InputMethodManager#SHOW_FORCED} is passed as
-     * {@code showFlags} so that keyboard is forcefully shown if it needs to be enabled.
-     *
-     * This is also important for soft keyboard to be shown when a hardware keyboard is connected, and
-     * user has disabled the {@code Show on-screen keyboard while hardware keyboard is connected} toggle
-     * in Android "Language and Input" settings but the current soft keyboard app overrides the
-     * default implementation of {@link InputMethodService#onEvaluateInputViewShown()} and returns
-     * {@code true}.
-     */
-    public static void toggleSoftKeyboard(final Context context) {
-        if (context == null) return;
-        InputMethodManager inputMethodManager = (InputMethodManager) context.getSystemService(Context.INPUT_METHOD_SERVICE);
-        if (inputMethodManager != null)
-            inputMethodManager.toggleSoftInput(InputMethodManager.SHOW_FORCED, 0);
+    public static void toggleSoftKeyboard(Activity activity, View view) {
+        WindowInsetsCompat insets = ViewCompat.getRootWindowInsets(view);
+        if (insets != null && insets.isVisible(WindowInsetsCompat.Type.ime())) {
+            hideSoftKeyboard(activity, view);
+        } else {
+            showSoftKeyboard(activity, view);
+        }
     }
 
-    /**
-     * Show the soft keyboard. The {@code 0} value is passed as {@code flags} so that keyboard is
-     * forcefully shown.
-     *
-     * This is also important for soft keyboard to be shown on app startup when a hardware keyboard
-     * is connected, and user has disabled the {@code Show on-screen keyboard while hardware keyboard
-     * is connected} toggle in Android "Language and Input" settings but the current soft keyboard app
-     * overrides the default implementation of {@link InputMethodService#onEvaluateInputViewShown()}
-     * and returns {@code true}.
-     * https://cs.android.com/android/platform/superproject/+/android-11.0.0_r3:frameworks/base/core/java/android/inputmethodservice/InputMethodService.java;l=1751
-     *
-     * Also check {@link InputMethodService#onShowInputRequested(int, boolean)} which must return
-     * {@code true}, which can be done by failing its {@code ((flags&InputMethod.SHOW_EXPLICIT) == 0)}
-     * check by passing {@code 0} as {@code flags}.
-     * https://cs.android.com/android/platform/superproject/+/android-11.0.0_r3:frameworks/base/core/java/android/inputmethodservice/InputMethodService.java;l=2022
-     */
-    public static void showSoftKeyboard(final Context context, final View view) {
-        if (context == null || view == null) return;
-        InputMethodManager inputMethodManager = (InputMethodManager) context.getSystemService(Context.INPUT_METHOD_SERVICE);
-        if (inputMethodManager != null)
-            inputMethodManager.showSoftInput(view, 0);
+    public static void showSoftKeyboard(Activity activity, View view) {
+        if (view == null || activity == null) return;
+        if (!view.hasFocus()) view.requestFocus();
+        if (view.getWindowInsetsController() != null) {
+            WindowInsetsControllerCompat controller = WindowCompat.getInsetsController(activity.getWindow(), view);
+            controller.show(WindowInsetsCompat.Type.ime());
+        } else {
+            InputMethodManager imm = activity.getSystemService(InputMethodManager.class);
+            if (imm != null) imm.showSoftInput(view, InputMethodManager.SHOW_IMPLICIT);
+        }
     }
 
-    public static void hideSoftKeyboard(final Context context, final View view) {
-        if (context == null || view == null) return;
-        InputMethodManager inputMethodManager = (InputMethodManager) context.getSystemService(Context.INPUT_METHOD_SERVICE);
-        if (inputMethodManager != null)
-            inputMethodManager.hideSoftInputFromWindow(view.getWindowToken(), 0);
+    public static void hideSoftKeyboard(Activity activity, View view) {
+        if (view == null || activity == null) return;
+        if (view.getWindowInsetsController() != null) {
+            WindowCompat.getInsetsController(activity.getWindow(), view).hide(WindowInsetsCompat.Type.ime());
+        } else {
+            InputMethodManager imm = activity.getSystemService(InputMethodManager.class);
+            if (imm != null) imm.hideSoftInputFromWindow(view.getWindowToken(), 0);
+        }
     }
 
     public static void disableSoftKeyboard(final Activity activity, final View view) {
@@ -107,35 +93,8 @@ public class KeyboardUtils {
     }
 
     public static void setSoftInputModeAdjustResize(final Activity activity) {
-        // TODO: The flag is deprecated for API 30 and WindowInset API should be used
-        // https://developer.android.com/reference/android/view/WindowManager.LayoutParams#SOFT_INPUT_ADJUST_RESIZE
-        // https://medium.com/androiddevelopers/animating-your-keyboard-fb776a8fb66d
-        // https://stackoverflow.com/a/65194077/14686958
         if (activity != null && activity.getWindow() != null)
             activity.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
-    }
-
-    /**
-     * Check if soft keyboard is visible.
-     * Does not work on android 7 but does on android 11 avd.
-     *
-     * @param activity The Activity of the root view for which the visibility should be checked.
-     * @return Returns {@code true} if soft keyboard is visible, otherwise {@code false}.
-     */
-    public static boolean isSoftKeyboardVisible(final Activity activity) {
-        if (activity != null && activity.getWindow() != null) {
-            WindowInsets insets = activity.getWindow().getDecorView().getRootWindowInsets();
-            if (insets != null) {
-                WindowInsetsCompat insetsCompat = WindowInsetsCompat.toWindowInsetsCompat(insets);
-                if (insetsCompat.isVisible(WindowInsetsCompat.Type.ime())) {
-                    Logger.logVerbose(LOG_TAG, "Soft keyboard visible");
-                    return true;
-                }
-            }
-        }
-
-        Logger.logVerbose(LOG_TAG, "Soft keyboard not visible");
-        return false;
     }
 
     /**

@@ -71,6 +71,23 @@ public class ExtraKeysEditorTest {
     }
 
     @Test
+    public void onlyUnsavedChangesInterceptBack() {
+        try (ActivityController<ExtraKeysActivity> controller = Robolectric.buildActivity(ExtraKeysActivity.class).setup()) {
+            ExtraKeysActivity activity = controller.get();
+            assertFalse(activity.getOnBackPressedDispatcher().hasEnabledCallbacks());
+            tap(activity, "CTRL");
+            choose("Move right");
+            assertTrue(activity.getOnBackPressedDispatcher().hasEnabledCallbacks());
+            activity.getOnBackPressedDispatcher().onBackPressed();
+            assertFalse(activity.isFinishing());
+            dialog().getButton(AlertDialog.BUTTON_NEGATIVE).performClick();
+            tap(activity, "CTRL");
+            choose("Move left");
+            assertFalse(activity.getOnBackPressedDispatcher().hasEnabledCallbacks());
+        }
+    }
+
+    @Test
     public void editsSurviveRecreationAndSaveWithoutLosingPopupActions() throws Exception {
         ActivityController<ExtraKeysActivity> controller = Robolectric.buildActivity(ExtraKeysActivity.class).setup();
         ExtraKeysActivity activity = controller.get();
