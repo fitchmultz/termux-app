@@ -20,6 +20,7 @@ import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.io.OutputStream;
 import java.util.List;
 import java.util.Locale;
 
@@ -77,8 +78,6 @@ public class StreamGobbler extends Thread {
     private final String shell;
     @NonNull
     private final InputStream inputStream;
-    @NonNull
-    private final BufferedReader reader;
     @Nullable
     private final List<String> listWriter;
     @Nullable
@@ -117,7 +116,6 @@ public class StreamGobbler extends Thread {
         super("Gobbler#" + incThreadCounter());
         this.shell = shell;
         this.inputStream = inputStream;
-        reader = new BufferedReader(new InputStreamReader(inputStream));
         streamClosedListener = null;
 
         listWriter = outputList;
@@ -149,7 +147,6 @@ public class StreamGobbler extends Thread {
         super("Gobbler#" + incThreadCounter());
         this.shell = shell;
         this.inputStream = inputStream;
-        reader = new BufferedReader(new InputStreamReader(inputStream));
         streamClosedListener = null;
 
         listWriter = null;
@@ -181,7 +178,6 @@ public class StreamGobbler extends Thread {
         super("Gobbler#" + incThreadCounter());
         this.shell = shell;
         this.inputStream = inputStream;
-        reader = new BufferedReader(new InputStreamReader(inputStream));
         streamClosedListener = onStreamClosedListener;
 
         listWriter = null;
@@ -198,9 +194,21 @@ public class StreamGobbler extends Thread {
         if (loggingEnabled)
             Logger.logVerbose(LOG_TAG, "Using custom log level: " + mLogLevel + ", current log level: " + Logger.getLogLevel());
 
+        if (!loggingEnabled && stringWriter == null && listWriter == null && lineListener == null) {
+            // readLine() would still accumulate an entire unterminated line.
+            try (InputStream stream = inputStream) {
+                stream.transferTo(OutputStream.nullOutputStream());
+            } catch (IOException ignored) {
+                // Cancellation closes the process pipes.
+            } finally {
+                notifyStreamClosed();
+            }
+            return;
+        }
+
         // keep reading the InputStream until it ends (or an error occurs)
         // optionally pausing when a command is executed that consumes the InputStream itself
-        try {
+        try (BufferedReader reader = new BufferedReader(new InputStreamReader(inputStream))) {
             String line;
             while ((line = reader.readLine()) != null) {
                 if (loggingEnabled)
@@ -224,12 +232,6 @@ public class StreamGobbler extends Thread {
             notifyStreamClosed();
         }
 
-        // make sure our stream is closed and resources will be freed
-        try {
-            reader.close();
-        } catch (IOException e) {
-            // read already closed
-        }
 
         notifyStreamClosed();
     }

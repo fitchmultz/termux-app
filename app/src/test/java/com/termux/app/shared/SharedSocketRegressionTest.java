@@ -31,6 +31,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 /** Real Java socket wrappers and AM response framing, with no native sockets or AM execution. */
@@ -72,6 +73,45 @@ public class SharedSocketRegressionTest {
         config.setFD(SERVER_FD);
         manager = new LocalSocketManager(RuntimeEnvironment.getApplication(), config);
         // Construct only: never start the manager, load JNI, or allocate an OS socket.
+    }
+
+    @Test
+    public void bulkStreamsRespectSlicesShortReadsAndDeadlines() throws Exception {
+        config.setDeadline(5000L);
+        LocalClientSocket client = client(CLIENT_FD);
+        var in = client.getInputStream();
+        var out = client.getOutputStream();
+        byte[] buffer = {1, 2, 3, 4, 5, 6};
+        assertEquals(0, in.read(buffer, 6, 0));
+        out.write(buffer, 6, 0);
+        assertThrows(IndexOutOfBoundsException.class, () -> in.read(buffer, -1, 1));
+        assertThrows(IndexOutOfBoundsException.class, () -> out.write(buffer, 2, Integer.MAX_VALUE));
+        assertEquals(0, NativeAvailability.calls);
+
+        NativeAvailability.fragments = new java.util.ArrayDeque<>();
+        NativeAvailability.fragments.add(new byte[]{'A', 0});
+        NativeAvailability.fragments.add(new byte[]{(byte) 0xff});
+        assertEquals(2, in.read(buffer, 1, 4));
+        assertArrayEquals(new byte[]{1, 'A', 0, 4, 5, 6}, buffer);
+        assertEquals(1, NativeAvailability.calls);
+        assertEquals(client.getCreationTime() + 5000L, NativeAvailability.deadline);
+        assertEquals(255, in.read());
+        assertEquals(-1, in.read(buffer));
+        out.write(buffer, 1, 3);
+        assertArrayEquals(new byte[]{'A', 0, 4}, NativeAvailability.sent);
+        assertEquals(4, NativeAvailability.calls);
+        assertEquals(client.getCreationTime() + 5000L, NativeAvailability.deadline);
+    }
+
+    @Test
+    public void readerDecodesSplitUtf8AndStopsAtNulWithoutEof() {
+        NativeAvailability.fragments = new java.util.ArrayDeque<>();
+        NativeAvailability.fragments.add(new byte[]{'a', (byte) 0xc3});
+        NativeAvailability.fragments.add(new byte[]{(byte) 0xa9, 0});
+        StringBuilder text = new StringBuilder();
+        assertNull(client(CLIENT_FD).readDataOnInputStream(text, true));
+        assertEquals("aé", text.toString());
+        assertTrue(NativeAvailability.fragments.isEmpty());
     }
 
     @Test
@@ -350,6 +390,33 @@ public class SharedSocketRegressionTest {
         static int createCalls;
         static volatile int shutdownFD;
         static volatile int closedFD;
+        static java.util.Queue<byte[]> fragments;
+        static long deadline;
+        static byte[] sent;
+
+        @Implementation
+        protected static JniResult readNative(String title, int socket, byte[] data, int offset,
+                                            int length, long timeout, boolean readAll) {
+            calls++;
+            assertEquals(CLIENT_FD, socket);
+            assertTrue(!readAll);
+            deadline = timeout;
+            byte[] next = fragments.poll();
+            if (next == null) return new JniResult(0, 0, null, 0);
+            assertTrue(next.length <= length);
+            System.arraycopy(next, 0, data, offset, next.length);
+            return new JniResult(0, 0, null, next.length);
+        }
+
+        @Implementation
+        protected static JniResult sendNative(String title, int socket, byte[] data, int offset,
+                                            int length, long timeout) {
+            calls++;
+            assertEquals(CLIENT_FD, socket);
+            deadline = timeout;
+            sent = java.util.Arrays.copyOfRange(data, offset, offset + length);
+            return new JniResult(0, 0, null, 0);
+        }
 
         @Implementation
         protected static JniResult createServerSocketNative(String title, byte[] path, int backlog) {

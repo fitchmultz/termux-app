@@ -47,20 +47,18 @@ public final class TerminalRow {
     boolean mLineWrap;
     /** The style bits of each cell in the row. See {@link TextStyle}. */
     final long[] mStyle;
-    /** If this row might contain chars with width != 1, used for deactivating fast path */
-    boolean mHasNonOneWidthOrSurrogateChars;
-    /** If this row has a {@link TerminalBitmap}. Used for performance only. */
+    /** Only complex rows need an index. Both columns of a wide glyph point at its first char. */
+    private int[] mColToChar;
+    /** Count glyphs (not UTF-16 units) so removing the last complex glyph restores the fast path. */
+    private int mComplexGlyphs;
+    private long mVersion;
+    boolean mShared;
+    /** Conservative: the row may contain an image slice. */
     public boolean mHasTerminalBitmap;
 
-    /**
-     * the OSC 8 hyperlink id each cell was printed under, 0 for none (see
-     * {@link TerminalEmulator#getHyperlinkUri(int)}). It is written wherever the cell's style is, so it moves, reflows
-     * and clears exactly as the style does; a wide character carries it on both of its cells. Null while no cell in
-     * this row has one.
-     */
+    /** OSC 8 ids travel with the cells, including both halves of a wide character. */
     int[] mLinks;
 
-    /** Construct a blank row (containing only whitespace, ' ') with a specified style. */
     public TerminalRow(int columns, long style) {
         mColumns = columns;
         mText = new char[(int) (SPARE_CAPACITY_FACTOR * columns)];
@@ -68,119 +66,239 @@ public final class TerminalRow {
         clear(style);
     }
 
-    /** Deep-copy a row for an immutable presentation snapshot. */
+    /** Detach a live row from its completed frame before the first write. */
     TerminalRow(TerminalRow source) {
         mColumns = source.mColumns;
-        mText = Arrays.copyOf(source.mText, source.mText.length);
+        mText = source.mText.clone();
         mSpaceUsed = source.mSpaceUsed;
         mLineWrap = source.mLineWrap;
         mHasTerminalBitmap = source.mHasTerminalBitmap;
-        mStyle = Arrays.copyOf(source.mStyle, source.mStyle.length);
-        mHasNonOneWidthOrSurrogateChars = source.mHasNonOneWidthOrSurrogateChars;
+        mStyle = source.mStyle.clone();
+        mColToChar = source.mColToChar == null ? null : source.mColToChar.clone();
+        mComplexGlyphs = source.mComplexGlyphs;
         mLinks = source.mLinks == null ? null : source.mLinks.clone();
+        mVersion = source.mVersion;
     }
 
-    /** NOTE: The sourceX2 is exclusive. */
-    public void copyInterval(TerminalRow line, int sourceX1, int sourceX2, int destinationX) {
-        mHasNonOneWidthOrSurrogateChars |= line.mHasNonOneWidthOrSurrogateChars;
-        mHasTerminalBitmap |= line.mHasTerminalBitmap;
-        final int x1 = line.findStartOfColumn(sourceX1);
-        final int x2 = line.findStartOfColumn(sourceX2);
-        boolean startingFromSecondHalfOfWideChar = (sourceX1 > 0 && line.wideDisplayCharacterStartingAt(sourceX1 - 1));
-        final char[] sourceChars = (this == line) ? Arrays.copyOf(line.mText, line.mText.length) : line.mText;
-        // Copy styles too when copying within the same row, or cells overwritten earlier in the loop leak their style.
-        final long[] sourceStyles = (this == line) ? Arrays.copyOf(line.mStyle, line.mStyle.length) : line.mStyle;
-        final int[] sourceLinks = (this == line && line.mLinks != null) ? line.mLinks.clone() : line.mLinks;
-        int latestNonCombiningWidth = 0;
-        for (int i = x1; i < x2; i++) {
-            int startOfChar = i;
-            char sourceChar = sourceChars[i];
-            int codePoint = (Character.isHighSurrogate(sourceChar) && i + 1 < x2 && Character.isLowSurrogate(sourceChars[i + 1]))
-                ? Character.toCodePoint(sourceChar, sourceChars[++i]) : sourceChar;
-            int w;
-            if (startingFromSecondHalfOfWideChar) {
-                // Just treat copying second half of wide char as copying whitespace.
-                codePoint = ' ';
-                startingFromSecondHalfOfWideChar = false;
-                w = 1;
-            } else {
-                w = WcWidth.width(sourceChars, startOfChar, x2);
-            }
-            if (w > 0) {
-                destinationX += latestNonCombiningWidth;
-                sourceX1 += latestNonCombiningWidth;
-                latestNonCombiningWidth = w;
-            }
-            setChar(destinationX, codePoint, sourceStyles[sourceX1], sourceLinks == null ? 0 : sourceLinks[sourceX1]);
-        }
+    public long getVersion() {
+        return mVersion;
+    }
+
+    public boolean hasNonSimpleChars() {
+        return mComplexGlyphs != 0;
     }
 
     public int getSpaceUsed() {
         return mSpaceUsed;
     }
 
-    /** Note that the column may end of second half of wide character. */
     public int findStartOfColumn(int column) {
-        if (column == mColumns) return getSpaceUsed();
-
-        int currentColumn = 0;
-        int currentCharIndex = 0;
-        while (true) { // 0<2 1 < 2
-            int newCharIndex = currentCharIndex;
-            char c = mText[newCharIndex++]; // cci=1, cci=2
-            boolean isHigh = Character.isHighSurrogate(c);
-            if (isHigh) newCharIndex++;
-            int wcwidth = WcWidth.width(mText, currentCharIndex, mSpaceUsed); // 1, 2
-            if (wcwidth > 0) {
-                currentColumn += wcwidth;
-                if (currentColumn == column) {
-                    while (newCharIndex < mSpaceUsed) {
-                        // Skip combining chars.
-                        if (Character.isHighSurrogate(mText[newCharIndex])) {
-                            if (WcWidth.width(Character.toCodePoint(mText[newCharIndex], mText[newCharIndex + 1])) <= 0) {
-                                newCharIndex += 2;
-                            } else {
-                                break;
-                            }
-                        } else if (WcWidth.width(mText[newCharIndex]) <= 0) {
-                            newCharIndex++;
-                        } else {
-                            break;
-                        }
-                    }
-                    return newCharIndex;
-                } else if (currentColumn > column) {
-                    // Wide column going past end.
-                    return currentCharIndex;
-                }
-            }
-            currentCharIndex = newCharIndex;
-        }
+        return mColToChar == null ? column : mColToChar[column];
     }
 
-    private boolean wideDisplayCharacterStartingAt(int column) {
-        for (int currentCharIndex = 0, currentColumn = 0; currentCharIndex < mSpaceUsed; ) {
-            int startOfCharIndex = currentCharIndex;
-            char c = mText[currentCharIndex++];
-            if (Character.isHighSurrogate(c)) currentCharIndex++;
-            int wcwidth = WcWidth.width(mText, startOfCharIndex, mSpaceUsed);
-            if (wcwidth > 0) {
-                if (currentColumn == column && wcwidth == 2) return true;
-                currentColumn += wcwidth;
-                if (currentColumn > column) return false;
-            }
-        }
-        return false;
+    boolean isWideTrail(int column) {
+        return mColToChar != null && column > 0 && mColToChar[column] == mColToChar[column - 1];
+    }
+
+    void setLineWrap(boolean wrap) {
+        mLineWrap = wrap;
+        mVersion++;
+    }
+
+    void setStyle(int column, long style) {
+        mStyle[column] = style;
+        mHasTerminalBitmap |= TextStyle.isTerminalBitmap(style);
+        mVersion++;
+    }
+
+    void setHasTerminalBitmap(boolean hasBitmap) {
+        mHasTerminalBitmap = hasBitmap;
+        mVersion++;
     }
 
     public void clear(long style) {
-        Arrays.fill(mText, ' ');
+        Arrays.fill(mText, 0, mColumns, ' ');
         Arrays.fill(mStyle, style);
         mSpaceUsed = mColumns;
         mLineWrap = false;
-        mHasNonOneWidthOrSurrogateChars = false;
+        mColToChar = null;
+        mComplexGlyphs = 0;
         mLinks = null;
-        mHasTerminalBitmap = false;
+        mHasTerminalBitmap = TextStyle.isTerminalBitmap(style);
+        mVersion++;
+    }
+
+    /** Count indexed glyphs in a range bounded by whole cells. No code point decoding. */
+    private int complexGlyphs(int start, int end) {
+        int count = 0;
+        for (int col = start; col < end; col++) {
+            int units = mColToChar[col + 1] - mColToChar[col];
+            if (units != 1) count++;
+            if (units == 0) col++; // Wide: skip the second cell, even if the glyph uses one char.
+        }
+        return count;
+    }
+
+    /**
+     * Open a gap for a replacement spanning [start, end). Blank any severed halves outside
+     * the interval. Only the suffix moves, once, even when both edges intersect wide glyphs.
+     * The caller writes the new text and (for complex glyphs) its interior column offsets.
+     */
+    private int replaceRange(int start, int end, int units, int complex, long firstStyle, long lastStyle) {
+        if (mColToChar == null) {
+            if (complex == 0) return start;
+            mColToChar = new int[mColumns + 1];
+            for (int col = 0; col <= mColumns; col++) mColToChar[col] = col;
+        }
+        int left = isWideTrail(start) ? 1 : 0;
+        int right = isWideTrail(end) ? 1 : 0;
+        int from = start - left;
+        int to = end + right;
+        int offset = mColToChar[from] + left;
+        int oldEnd = mColToChar[to];
+        int newEnd = offset + units + right;
+        int delta = newEnd - oldEnd;
+        int removed = complexGlyphs(from, to);
+        if (removed == 0 && complex == 0) return offset;
+        mComplexGlyphs += complex - removed;
+
+        if (delta != 0) {
+            char[] old = mText;
+            if (mSpaceUsed + delta > old.length) {
+                mText = new char[Math.max(mSpaceUsed + delta, old.length + mColumns)];
+                // Keep the base glyph as well: a combining mark appends to it.
+                System.arraycopy(old, 0, mText, 0, oldEnd);
+            }
+            System.arraycopy(old, oldEnd, mText, newEnd, mSpaceUsed - oldEnd);
+            mSpaceUsed += delta;
+            for (int col = to; col <= mColumns; col++) mColToChar[col] += delta;
+        }
+        if (left != 0) {
+            mText[offset - 1] = ' ';
+            mStyle[from] = wideCharCleanupStyle(from, firstStyle);
+            setHyperlink(from, 0);
+        }
+        if (right != 0) {
+            mText[newEnd - 1] = ' ';
+            mStyle[end] = wideCharTrailingStyle(end, lastStyle);
+            setHyperlink(end, 0);
+            mColToChar[end] = newEnd - 1;
+        }
+        if (mComplexGlyphs == 0) {
+            mColToChar = null;
+        } else if (complex == 0) {
+            for (int col = start; col < end; col++) mColToChar[col] = offset + col - start;
+        } else {
+            mColToChar[start] = offset;
+        }
+        return offset;
+    }
+
+    /** Copy the half-open interval; arraycopy handles both directions of in-row overlap. */
+    public void copyInterval(TerminalRow line, int start, int end, int dest) {
+        mVersion++;
+        if (line.isWideTrail(end)) end--; // Exclude a wide glyph cut off at the right edge.
+        int length = end - start;
+        if (length <= 0) return;
+        mHasTerminalBitmap |= line.mHasTerminalBitmap;
+        if (!line.hasNonSimpleChars() && !hasNonSimpleChars()) {
+            System.arraycopy(line.mText, start, mText, dest, length);
+            System.arraycopy(line.mStyle, start, mStyle, dest, length);
+        } else {
+            if (line == this) {
+                // Moving the suffix can change source offsets. Stage only this complex interval.
+                TerminalRow slice = new TerminalRow(length, TextStyle.NORMAL);
+                slice.copyInterval(line, start, end, 0);
+                copyInterval(slice, 0, length, dest);
+                return;
+            }
+            boolean clipped = line.isWideTrail(start);
+            int first = line.findStartOfColumn(start);
+            if (clipped) {
+                // Copy the orphaned second cell as a space, retaining any combining marks.
+                first += Character.charCount(Character.codePointAt(line.mText, first, line.mSpaceUsed)) - 1;
+            }
+            int units = line.findStartOfColumn(end) - first;
+            int complex = 0;
+            if (line.hasNonSimpleChars()) {
+                complex = line.complexGlyphs(clipped ? start + 1 : start, end);
+                if (clipped && line.findStartOfColumn(start + 1) - first > 1) complex++;
+            }
+            long firstStyle = line.mStyle[start];
+            long lastStyle = line.mStyle[line.isWideTrail(end - 1) ? end - 2 : end - 1];
+            if (complex == 0) {
+                System.arraycopy(line.mStyle, start, mStyle, dest, length);
+            } else {
+                for (int i = 0; i < length; i++) {
+                    int col = dest + i;
+                    if (i > 0 && line.isWideTrail(start + i)) {
+                        // As in setChar, a wide glyph keeps its destination's trailing attributes.
+                        long style = line.mStyle[start + i - 1];
+                        mStyle[col] = isWideTrail(col + 1)
+                            ? wideCharCleanupStyle(col, style) : wideCharTrailingStyle(col, style);
+                    } else {
+                        mStyle[col] = line.mStyle[start + i];
+                    }
+                }
+            }
+            int offset = replaceRange(dest, dest + length, units, complex, firstStyle, lastStyle);
+            System.arraycopy(line.mText, first, mText, offset, units);
+            if (clipped) mText[offset] = ' ';
+            if (complex != 0) {
+                for (int i = 1; i < length; i++) mColToChar[dest + i] = offset + line.mColToChar[start + i] - first;
+            }
+        }
+        if (line.mLinks != null) {
+            if (mLinks == null) mLinks = new int[mColumns];
+            System.arraycopy(line.mLinks, start, mLinks, dest, length);
+        } else if (mLinks != null) {
+            Arrays.fill(mLinks, dest, dest + length, 0);
+        }
+    }
+
+    /** Reflow uses the same spans as block copy, with the cursor stopping on its base glyph. */
+    void copyForReflow(TerminalRow source, int start, int end, int dest, int cursor) {
+        copyInterval(source, start, end, dest);
+        for (int col = start; col < end; col++) {
+            int index = source.findStartOfColumn(col);
+            char first = source.mText[index];
+            if (!source.hasNonSimpleChars() && !Character.isHighSurrogate(first)) continue;
+            int target = dest + col - start;
+            int point = Character.codePointAt(source.mText, index, source.mSpaceUsed);
+            if (Character.isHighSurrogate(first) && point == first) {
+                setChar(target, TerminalEmulator.UNICODE_REPLACEMENT_CHAR, source.mStyle[col], source.getHyperlink(col));
+                continue;
+            }
+            boolean wide = source.isWideTrail(col + 1);
+            int after = index + Character.charCount(point);
+            boolean selector = wide && after < source.mSpaceUsed && source.mText[after] == WcWidth.VARIATION_SELECTOR_16
+                && WcWidth.width(point) == 1;
+            if (selector) after++;
+            if (after < source.findStartOfColumn(col + (wide ? 2 : 1))) {
+                if (col == cursor) {
+                    // The scalar reflow stops immediately after the cursor base (including VS16).
+                    setChar(target, point, source.mStyle[col], source.getHyperlink(col));
+                    if (selector) setChar(target, WcWidth.VARIATION_SELECTOR_16, source.mStyle[col]);
+                } else if (wide) {
+                    // A subsequent mark is emitted on the trailing cell with the base's style.
+                    setStyle(target + 1, source.mStyle[col]);
+                }
+            }
+            if (wide) col++;
+        }
+    }
+
+    void fill(int start, int end, int value, long style) {
+        if (value == ' ' && start == 0 && end == mColumns) {
+            clear(style);
+        } else if (Character.isBmpCodePoint(value) && WcWidth.width(value) == 1) {
+            int offset = replaceRange(start, end, end - start, 0, style, style);
+            Arrays.fill(mText, offset, offset + end - start, (char) value);
+            fillAttributes(start, end, style, 0);
+            if (value == ' ' && end == mColumns) mLineWrap = false;
+        } else {
+            for (int col = start; col < end; col++) setChar(col, value, style);
+        }
     }
 
     void setAscii(int column, byte[] text, int offset, int length, long style) {
@@ -188,220 +306,90 @@ public final class TerminalRow {
     }
 
     void setAscii(int column, byte[] text, int offset, int length, long style, int link) {
-        if (mHasNonOneWidthOrSurrogateChars) {
-            for (int i = 0; i < length; i++) setChar(column + i, text[offset + i], style, link);
-        } else {
-            for (int i = 0; i < length; i++) mText[column + i] = (char) text[offset + i];
-            Arrays.fill(mStyle, column, column + length, style);
-            if (link != 0 && mLinks == null) mLinks = new int[mColumns];
-            if (mLinks != null) Arrays.fill(mLinks, column, column + length, link);
-        }
+        if (length == 0) return;
+        int index = replaceRange(column, column + length, length, 0, style, style);
+        for (int i = 0; i < length; i++) mText[index + i] = (char) text[offset + i];
+        fillAttributes(column, column + length, style, link);
     }
 
-    // https://github.com/steven676/Android-Terminal-Emulator/commit/9a47042620bec87617f0b4f5d50568535668fe26
-    public void setChar(int columnToSet, int codePoint, long style) {
-        setChar(columnToSet, codePoint, style, 0);
+    private void fillAttributes(int start, int end, long style, int link) {
+        Arrays.fill(mStyle, start, end, style);
+        if (link != 0 && mLinks == null) mLinks = new int[mColumns];
+        if (mLinks != null) Arrays.fill(mLinks, start, end, link);
+        mHasTerminalBitmap |= TextStyle.isTerminalBitmap(style);
+        mVersion++;
+    }
+
+    public void setChar(int column, int codePoint, long style) {
+        setChar(column, codePoint, style, 0);
     }
 
     /** Write a cell carrying an OSC 8 hyperlink id (0 for none). */
-    public void setChar(int columnToSet, int codePoint, long style, int link) {
-        setChar(columnToSet, codePoint, style, link, true);
+    public void setChar(int column, int codePoint, long style, int link) {
+        setChar(column, codePoint, style, link, true);
     }
 
-    /**
-     * Whether {@code columnToSet} currently holds the exact 1-column unmodified emoji variation
-     * sequence base {@code expectedBaseCodePoint} (or any eligible base when {@code expectedBaseCodePoint < 0}).
-     */
-    boolean hasWidenableEmojiVariationBaseAt(int columnToSet, int expectedBaseCodePoint) {
-        if (columnToSet < 0 || columnToSet >= mColumns || (columnToSet > 0 && wideDisplayCharacterStartingAt(columnToSet - 1)))
-            return false;
-        int startIndex = findStartOfColumn(columnToSet);
-        int baseCodePoint = Character.codePointAt(mText, startIndex, mSpaceUsed);
-        if ((expectedBaseCodePoint >= 0 && baseCodePoint != expectedBaseCodePoint)
-            || !WcWidth.isEmojiVariationSequenceBase(baseCodePoint)) {
-            return false;
-        }
-        int width = WcWidth.width(mText, startIndex, mSpaceUsed);
-        int charsUsed = (columnToSet + width < mColumns)
-            ? findStartOfColumn(columnToSet + width) - startIndex
-            : mSpaceUsed - startIndex;
-        return width == 1 && charsUsed == Character.charCount(baseCodePoint);
+    boolean hasWidenableEmojiVariationBaseAt(int column, int expected) {
+        if (column < 0 || column >= mColumns || isWideTrail(column) || isWideTrail(column + 1)) return false;
+        int start = findStartOfColumn(column);
+        int base = Character.codePointAt(mText, start, mSpaceUsed);
+        return (expected < 0 || expected == base)
+            && findStartOfColumn(column + 1) - start == Character.charCount(base)
+            && WcWidth.isEmojiVariationSequenceBase(base);
     }
 
-    /**
-     * Write a cell carrying an OSC 8 hyperlink id (0 for none), optionally allowing immediate
-     * {@code U+FE0F} variation-selector widening of a 1-column emoji base.
-     */
-    public void setChar(int columnToSet, int codePoint, long style, int link, boolean allowVariationWidening) {
-        if (columnToSet  < 0 || columnToSet >= mStyle.length)
-            throw new IllegalArgumentException("TerminalRow.setChar(): columnToSet=" + columnToSet + ", codePoint=" + codePoint + ", style=" + style);
+    /** Combining marks attach to the existing glyph; only an immediate VS16 may widen it. */
+    public void setChar(int column, int codePoint, long style, int link, boolean allowVariationWidening) {
+        if (column < 0 || column >= mColumns)
+            throw new IllegalArgumentException("TerminalRow.setChar(): column=" + column + ", codePoint=" + codePoint);
 
-        final long previousStyle = mStyle[columnToSet];
-        mStyle[columnToSet] = style;
-
-        if (!mHasTerminalBitmap && TextStyle.isTerminalBitmap(style)) {
-            mHasTerminalBitmap = true;
-        }
-
-        final int newCodePointDisplayWidth = WcWidth.width(codePoint);
-        if (newCodePointDisplayWidth > 0) setHyperlink(columnToSet, link);
-
-        // Fast path when we don't have any chars with width != 1
-        if (!mHasNonOneWidthOrSurrogateChars) {
-            if (codePoint >= Character.MIN_SUPPLEMENTARY_CODE_POINT || newCodePointDisplayWidth != 1) {
-                mHasNonOneWidthOrSurrogateChars = true;
-            } else {
-                mText[columnToSet] = (char) codePoint;
-                return;
-            }
-        }
-
-        final boolean newIsCombining = newCodePointDisplayWidth <= 0;
-
-        boolean wasExtraColForWideChar = (columnToSet > 0) && wideDisplayCharacterStartingAt(columnToSet - 1);
-
-        if (newIsCombining) {
-            // When standing at second half of wide character and inserting combining:
-            if (wasExtraColForWideChar) columnToSet--;
-            // A combining mark belongs to the existing glyph, including its hyperlink.
-            link = getHyperlink(columnToSet);
-        } else {
-            // Check if we are overwriting the second half of a wide character starting at the previous column:
-            if (wasExtraColForWideChar)
-                setChar(columnToSet - 1, ' ', wideCharCleanupStyle(columnToSet - 1, style));
-            // Check if we are overwriting the first half of a wide character starting at the next column:
-            boolean overwritingWideCharInNextColumn = newCodePointDisplayWidth == 2 && wideDisplayCharacterStartingAt(columnToSet + 1);
-            if (overwritingWideCharInNextColumn) {
-                // Snapshot the collateral blank's attributes before recursive cleanup changes them.
-                long trailingStyle = wideCharTrailingStyle(columnToSet + 2, style);
-                setChar(columnToSet + 1, ' ', wideCharCleanupStyle(columnToSet + 1, style));
-                mStyle[columnToSet + 2] = trailingStyle;
-            }
-            // The left recursive clear can normalize this already-assigned target as a trailing
-            // blank. Restore the actual image slice, not the incidental cleanup's text attributes.
-            if (TextStyle.isTerminalBitmap(style)) mStyle[columnToSet] = style;
-        }
-
-        char[] text = mText;
-        final boolean wouldWidenEmojiBase = newIsCombining
-            && codePoint == WcWidth.VARIATION_SELECTOR_16
-            && hasWidenableEmojiVariationBaseAt(columnToSet, -1);
-        if (wouldWidenEmojiBase && (!allowVariationWidening || columnToSet >= mColumns - 1)) {
-            // Drop the selector when widening is disallowed (e.g. at DECSLRM right margin or after
-            // cursor movement) or when no second cell exists, so stored chars always match cell width.
-            mStyle[columnToSet] = previousStyle;
+        int width = WcWidth.width(codePoint);
+        int units = Character.charCount(codePoint);
+        if (width == 1 && units == 1 && !hasNonSimpleChars()) {
+            mText[column] = (char) codePoint;
+            setStyle(column, style);
+            setHyperlink(column, link);
             return;
         }
-        final boolean wideningWithVariationSelector = wouldWidenEmojiBase;
-        if (wideningWithVariationSelector && wideDisplayCharacterStartingAt(columnToSet + 1)) {
-            long trailingStyle = wideCharTrailingStyle(columnToSet + 2, style);
-            setChar(columnToSet + 1, ' ', wideCharCleanupStyle(columnToSet + 1, style));
-            mStyle[columnToSet + 2] = trailingStyle;
-            text = mText;
-        }
-
-        final int oldStartOfColumnIndex = findStartOfColumn(columnToSet);
-        final int oldCodePointDisplayWidth = WcWidth.width(text, oldStartOfColumnIndex, mSpaceUsed);
-        final int effectiveNewCodePointDisplayWidth = wideningWithVariationSelector ? 2 : newCodePointDisplayWidth;
-
-        // Get the number of elements in the mText array this column uses now
-        int oldCharactersUsedForColumn;
-        if (columnToSet + oldCodePointDisplayWidth < mColumns) {
-            int oldEndOfColumnIndex = findStartOfColumn(columnToSet + oldCodePointDisplayWidth);
-            oldCharactersUsedForColumn = oldEndOfColumnIndex - oldStartOfColumnIndex;
-        } else {
-            // Last character.
-            oldCharactersUsedForColumn = mSpaceUsed - oldStartOfColumnIndex;
-        }
-
-        // If MAX_COMBINING_CHARACTERS_PER_COLUMN already exist in column, then ignore adding additional combining characters.
-        if (newIsCombining) {
-            int combiningCharsCount = WcWidth.zeroWidthCharsCount(mText, oldStartOfColumnIndex, oldStartOfColumnIndex + oldCharactersUsedForColumn);
-            if (combiningCharsCount >= MAX_COMBINING_CHARACTERS_PER_COLUMN)
+        int target = column;
+        boolean combining = width == 0;
+        int prefix = 0;
+        if (combining) {
+            if (isWideTrail(column)) column--;
+            width = isWideTrail(column + 1) ? 2 : 1;
+            int start = findStartOfColumn(column);
+            prefix = findStartOfColumn(column + width) - start;
+            if (prefix > MAX_COMBINING_CHARACTERS_PER_COLUMN &&
+                Character.codePointCount(mText, start, prefix) > MAX_COMBINING_CHARACTERS_PER_COLUMN) {
+                setStyle(target, style);
                 return;
-        }
-
-        // Find how many chars this column will need
-        int newCharactersUsedForColumn = Character.charCount(codePoint);
-        if (newIsCombining) {
-            // Combining characters are added to the contents of the column instead of overwriting them, so that they
-            // modify the existing contents.
-            // FIXME: Unassigned characters also get width=0.
-            newCharactersUsedForColumn += oldCharactersUsedForColumn;
-        }
-
-        int oldNextColumnIndex = oldStartOfColumnIndex + oldCharactersUsedForColumn;
-        int newNextColumnIndex = oldStartOfColumnIndex + newCharactersUsedForColumn;
-
-        final int javaCharDifference = newCharactersUsedForColumn - oldCharactersUsedForColumn;
-        if (javaCharDifference > 0) {
-            // Shift the rest of the line right.
-            int oldCharactersAfterColumn = mSpaceUsed - oldNextColumnIndex;
-            if (mSpaceUsed + javaCharDifference > text.length) {
-                // We need to grow the array
-                char[] newText = new char[text.length + mColumns];
-                System.arraycopy(text, 0, newText, 0, oldNextColumnIndex);
-                System.arraycopy(text, oldNextColumnIndex, newText, newNextColumnIndex, oldCharactersAfterColumn);
-                mText = text = newText;
-            } else {
-                System.arraycopy(text, oldNextColumnIndex, text, newNextColumnIndex, oldCharactersAfterColumn);
             }
-        } else if (javaCharDifference < 0) {
-            // Shift the rest of the line left.
-            System.arraycopy(text, oldNextColumnIndex, text, newNextColumnIndex, mSpaceUsed - oldNextColumnIndex);
-        }
-        mSpaceUsed += javaCharDifference;
-
-        // Store char. A combining character is stored at the end of the existing contents so that it modifies them:
-        //noinspection ResultOfMethodCallIgnored - since we already now how many java chars is used.
-        Character.toChars(codePoint, text, oldStartOfColumnIndex + (newIsCombining ? oldCharactersUsedForColumn : 0));
-
-        if (oldCodePointDisplayWidth == 2 && effectiveNewCodePointDisplayWidth == 1) {
-            // Replace second half of wide char with a space. Which mean that we actually add a ' ' java character.
-            if (mSpaceUsed + 1 > text.length) {
-                char[] newText = new char[text.length + mColumns];
-                System.arraycopy(text, 0, newText, 0, newNextColumnIndex);
-                System.arraycopy(text, newNextColumnIndex, newText, newNextColumnIndex + 1, mSpaceUsed - newNextColumnIndex);
-                mText = text = newText;
-            } else {
-                System.arraycopy(text, newNextColumnIndex, text, newNextColumnIndex + 1, mSpaceUsed - newNextColumnIndex);
+            if (codePoint == WcWidth.VARIATION_SELECTOR_16 && hasWidenableEmojiVariationBaseAt(column, -1)) {
+                if (!allowVariationWidening || column + 1 == mColumns) return;
+                width = 2;
             }
-            text[newNextColumnIndex] = ' ';
-            mStyle[columnToSet + 1] = wideCharTrailingStyle(columnToSet + 1, style);
-
-            ++mSpaceUsed;
-        } else if (oldCodePointDisplayWidth == 1 && effectiveNewCodePointDisplayWidth == 2) {
-            if (columnToSet == mColumns - 1) {
-                throw new IllegalArgumentException("Cannot put wide character in last column");
-            } else if (columnToSet == mColumns - 2) {
-                // Truncate the line to the second part of this wide char:
-                mSpaceUsed = newNextColumnIndex;
-            } else {
-                // Overwrite the contents of the next column, including any attached combining marks.
-                int newNextNextColumnIndex = newNextColumnIndex + (Character.isHighSurrogate(mText[newNextColumnIndex]) ? 2 : 1);
-                while (newNextNextColumnIndex < mSpaceUsed && WcWidth.width(mText, newNextNextColumnIndex, mSpaceUsed) <= 0) {
-                    newNextNextColumnIndex += Character.isHighSurrogate(mText[newNextNextColumnIndex]) ? 2 : 1;
-                }
-                int nextLen = newNextNextColumnIndex - newNextColumnIndex;
-
-                // Shift the array leftwards.
-                System.arraycopy(text, newNextNextColumnIndex, text, newNextColumnIndex, mSpaceUsed - newNextNextColumnIndex);
-                mSpaceUsed -= nextLen;
-            }
+            units += prefix;
+            link = getHyperlink(column);
+        } else if (column + width > mColumns) {
+            throw new IllegalArgumentException("Cannot put wide character in last column");
         }
-        // A wide text glyph covers its second cell too. An old image payload there must not
-        // survive to render again or make geometry invalidation erase the new wide glyph.
-        if (effectiveNewCodePointDisplayWidth == 2)
-            mStyle[columnToSet + 1] = wideCharTrailingStyle(columnToSet + 1, style);
 
-        // Written again last, because blanking a wide character's other half above rewrites this cell too. A
-        // wide character's second cell is part of it, and the space left where one stood is part of nothing.
-        setHyperlink(columnToSet, link);
-        if (columnToSet + 1 < mColumns) {
-            if (effectiveNewCodePointDisplayWidth == 2 || (newIsCombining && oldCodePointDisplayWidth == 2))
-                setHyperlink(columnToSet + 1, link);
-            else if (oldCodePointDisplayWidth == 2 && effectiveNewCodePointDisplayWidth == 1) setHyperlink(columnToSet + 1, 0);
+        int offset = findStartOfColumn(column);
+        boolean sameShape = !isWideTrail(column) && (width == 2) == isWideTrail(column + 1)
+            && findStartOfColumn(column + width) - offset == units;
+        if (width == 2 && (!combining || !isWideTrail(column + 1))) {
+            mStyle[column + 1] = isWideTrail(column + 2)
+                ? wideCharCleanupStyle(column + 1, style) : wideCharTrailingStyle(column + 1, style);
         }
+        if (!sameShape) {
+            int complex = width == 1 && units == 1 ? 0 : 1;
+            offset = replaceRange(column, column + width, units, complex, style, style);
+            if (width == 2) mColToChar[column + 1] = offset;
+        }
+        Character.toChars(codePoint, mText, offset + prefix);
+        setStyle(target, style);
+        setHyperlink(column, link);
+        if (width == 2) setHyperlink(column + 1, link);
     }
 
     private void setHyperlink(int column, int link) {

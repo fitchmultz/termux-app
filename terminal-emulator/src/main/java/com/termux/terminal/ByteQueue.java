@@ -3,7 +3,8 @@ package com.termux.terminal;
 /** A circular byte buffer allowing one producer and one consumer thread. */
 final class ByteQueue {
 
-    private final byte[] mBuffer;
+    private byte[] mBuffer;
+    private final int mMaxCapacity;
     private int mHead;
     private int mStoredBytes;
     /** Capacity promised to admitted DOWN events, not a second byte queue. */
@@ -11,7 +12,13 @@ final class ByteQueue {
     private boolean mOpen = true;
 
     public ByteQueue(int size) {
-        mBuffer = new byte[size];
+        this(size, size);
+    }
+
+    ByteQueue(int initialCapacity, int maxCapacity) {
+        if (initialCapacity <= 0 || maxCapacity < initialCapacity) throw new IllegalArgumentException();
+        mBuffer = new byte[initialCapacity];
+        mMaxCapacity = maxCapacity;
     }
 
     public synchronized void close() {
@@ -36,7 +43,7 @@ final class ByteQueue {
 
         int totalRead = 0;
         int bufferLength = mBuffer.length;
-        boolean wasFull = bufferLength == mStoredBytes + mReservedBytes;
+        boolean wasFull = mMaxCapacity == mStoredBytes + mReservedBytes;
         int length = buffer.length;
         int offset = 0;
         while (length > 0 && mStoredBytes > 0) {
@@ -64,8 +71,8 @@ final class ByteQueue {
         checkRange(buffer, offset, length);
         if (length == 0) return WriteResult.ACCEPTED;
         if (!mOpen) return WriteResult.CLOSED;
-        if (length > mBuffer.length - mStoredBytes - mReservedBytes) return WriteResult.FULL;
-        append(buffer, offset, length);
+        if (length > mMaxCapacity - mStoredBytes - mReservedBytes) return WriteResult.FULL;
+        append(buffer, offset, length, 0);
         return WriteResult.ACCEPTED;
     }
 
@@ -99,11 +106,10 @@ final class ByteQueue {
         checkOwner(reservation);
         if (reservation.state != Reservation.State.AVAILABLE) throw new IllegalArgumentException("Reservation already used");
         if (!mOpen) return WriteResult.CLOSED;
-        int available = mBuffer.length - mStoredBytes - mReservedBytes;
+        int available = mMaxCapacity - mStoredBytes - mReservedBytes;
         if (reservation.capacity > available || length > available - reservation.capacity) return WriteResult.FULL;
-        mReservedBytes += reservation.capacity;
+        append(buffer, offset, length, reservation.capacity);
         reservation.state = Reservation.State.HELD;
-        append(buffer, offset, length);
         return WriteResult.ACCEPTED;
     }
 
@@ -113,9 +119,8 @@ final class ByteQueue {
         checkOwner(reservation);
         if (!mOpen || !reservation.isHeld()) return WriteResult.CLOSED;
         if (length > reservation.capacity) throw new IllegalArgumentException("Release exceeds reservation");
-        mReservedBytes -= reservation.capacity;
+        append(buffer, offset, length, -reservation.capacity);
         reservation.state = Reservation.State.SPENT;
-        append(buffer, offset, length);
         notifyAll(); // Also release any unused portion to a legacy blocking producer.
         return WriteResult.ACCEPTED;
     }
@@ -138,7 +143,21 @@ final class ByteQueue {
     }
 
     /** Called only with this locked and sufficient unreserved or promised capacity. */
-    private void append(byte[] buffer, int offset, int length) {
+    private void append(byte[] buffer, int offset, int length, int reservationDelta) {
+        // Back promises with real storage at admission so a key release never needs to grow the ring.
+        int reserved = mReservedBytes + reservationDelta;
+        int needed = mStoredBytes + length + reserved;
+        if (needed > mBuffer.length) {
+            int capacity = mBuffer.length;
+            while (capacity < needed)
+                capacity = capacity > mMaxCapacity / 2 ? mMaxCapacity : capacity * 2;
+            byte[] grown = new byte[capacity];
+            int first = Math.min(mStoredBytes, mBuffer.length - mHead);
+            System.arraycopy(mBuffer, mHead, grown, 0, first);
+            System.arraycopy(mBuffer, 0, grown, first, mStoredBytes - first);
+            mHead = 0;
+            mBuffer = grown;
+        }
         boolean wasEmpty = mStoredBytes == 0;
         int tail = mHead + mStoredBytes;
         if (tail >= mBuffer.length) tail -= mBuffer.length;
@@ -146,6 +165,7 @@ final class ByteQueue {
         System.arraycopy(buffer, offset, mBuffer, tail, firstRun);
         if (firstRun < length) System.arraycopy(buffer, offset + firstRun, mBuffer, 0, length - firstRun);
         mStoredBytes += length;
+        mReservedBytes = reserved;
         if (wasEmpty && length > 0) notifyAll();
     }
 
@@ -168,11 +188,9 @@ final class ByteQueue {
             return true;
         }
 
-        final int bufferLength = mBuffer.length;
-
         synchronized (this) {
             while (lengthToWrite > 0) {
-                while (bufferLength == mStoredBytes + mReservedBytes && mOpen) {
+                while (mMaxCapacity == mStoredBytes + mReservedBytes && mOpen) {
                     try {
                         wait();
                     } catch (InterruptedException e) {
@@ -180,32 +198,10 @@ final class ByteQueue {
                     }
                 }
                 if (!mOpen) return false;
-                final boolean wasEmpty = mStoredBytes == 0;
-                int bytesToWriteBeforeWaiting = Math.min(lengthToWrite, bufferLength - mStoredBytes - mReservedBytes);
-                lengthToWrite -= bytesToWriteBeforeWaiting;
-
-                while (bytesToWriteBeforeWaiting > 0) {
-                    int tail = mHead + mStoredBytes;
-                    int oneRun;
-                    if (tail >= bufferLength) {
-                        // Buffer: [.............]
-                        // ________________H_______T
-                        // =>
-                        // Buffer: [.............]
-                        // ___________T____H
-                        // onRun= _____----_
-                        tail = tail - bufferLength;
-                        oneRun = mHead - tail;
-                    } else {
-                        oneRun = bufferLength - tail;
-                    }
-                    int bytesToCopy = Math.min(oneRun, bytesToWriteBeforeWaiting);
-                    System.arraycopy(buffer, offset, mBuffer, tail, bytesToCopy);
-                    offset += bytesToCopy;
-                    bytesToWriteBeforeWaiting -= bytesToCopy;
-                    mStoredBytes += bytesToCopy;
-                }
-                if (wasEmpty) notify();
+                int count = Math.min(lengthToWrite, mMaxCapacity - mStoredBytes - mReservedBytes);
+                append(buffer, offset, count, 0);
+                offset += count;
+                lengthToWrite -= count;
             }
         }
         return true;

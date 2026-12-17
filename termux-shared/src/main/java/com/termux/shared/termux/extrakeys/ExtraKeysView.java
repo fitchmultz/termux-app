@@ -4,6 +4,7 @@ import android.annotation.SuppressLint;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Paint;
+import android.graphics.Typeface;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
@@ -230,6 +231,7 @@ public final class ExtraKeysView extends GridLayout {
     private boolean adaptiveRows;
     private boolean compactSingleRow;
     private float mButtonTextSizeSp;
+    private int measuredCellWidth;
 
 
     public ExtraKeysView(Context context, AttributeSet attrs) {
@@ -432,6 +434,7 @@ public final class ExtraKeysView extends GridLayout {
 
         removeAllViews();
         mButtonTextSizeSp = 0f;
+        measuredCellWidth = 0;
 
         ExtraKeyButton[][] buttons = configuredButtons = extraKeysInfo.getMatrix();
         setRowCount(UNDEFINED);
@@ -453,7 +456,7 @@ public final class ExtraKeysView extends GridLayout {
                     button = createSpecialButton(buttonInfo.getKey(), true);
                     if (button == null) return;
                 } else {
-                    button = new MaterialButton(getContext(), null, android.R.attr.buttonBarButtonStyle);
+                    button = new KeyButton();
                 }
 
                 button.setText(buttonInfo.getDisplay());
@@ -623,6 +626,7 @@ public final class ExtraKeysView extends GridLayout {
 
     /** Refresh density-dependent icon sizing and relayout in place without recreating buttons or dismissing popups. */
     public void refreshForConfiguration() {
+        measuredCellWidth = 0;
         int iconSize = Math.round(24 * getResources().getDisplayMetrics().density);
         for (int i = 0; i < getChildCount(); i++) {
             View child = getChildAt(i);
@@ -684,10 +688,29 @@ public final class ExtraKeysView extends GridLayout {
         }
     }
 
-    /** Keep the default controls in a compact right-hand cluster without moving keys between rows. */
-    public void fitRows(int width) {
-        if (configuredButtons == null) return;
-        applyRowLayout();
+    /** Geometry-only layout passes can reuse the cluster's widest transformed label. */
+    private final class KeyButton extends MaterialButton {
+        KeyButton() {
+            super(ExtraKeysView.this.getContext(), null, android.R.attr.buttonBarButtonStyle);
+        }
+
+        @Override protected void onTextChanged(CharSequence text, int start, int before, int count) {
+            super.onTextChanged(text, start, before, count);
+            measuredCellWidth = 0;
+        }
+
+        @Override public void setTextSize(int unit, float size) {
+            super.setTextSize(unit, size);
+            measuredCellWidth = 0;
+        }
+
+        @Override public void setTypeface(Typeface typeface) {
+            super.setTypeface(typeface);
+            measuredCellWidth = 0;
+        }
+    }
+
+    private int measureCellWidth() {
         float density = getResources().getDisplayMetrics().density;
         float cellWidth = 48 * density;
         for (int i = 0; i < getChildCount(); i++) {
@@ -696,9 +719,17 @@ public final class ExtraKeysView extends GridLayout {
                 : button.getTransformationMethod().getTransformation(button.getText(), button);
             cellWidth = Math.max(cellWidth, button.getPaint().measureText(label.toString()) + 16 * density);
         }
-        int cols = isCompactSingleRowActive() ? getChildCount() : maximumLength(configuredButtons);
-        int clusterWidth = (int) Math.ceil(cellWidth) * cols;
-        setMinimumWidth(Math.max(width, clusterWidth));
+        return (int) Math.ceil(cellWidth);
+    }
+
+    /** Keep the default controls in a compact right-hand cluster without moving keys between rows. */
+    public void fitRows(int width) {
+        if (configuredButtons == null) return;
+        applyRowLayout();
+        if (measuredCellWidth == 0) measuredCellWidth = measureCellWidth();
+        int clusterWidth = measuredCellWidth * getColumnCount();
+        int minimum = Math.max(width, clusterWidth);
+        if (getMinimumWidth() != minimum) setMinimumWidth(minimum);
         int left = adaptiveRows ? Math.max(0, width - clusterWidth) : 0;
         if (getPaddingLeft() != left) {
             stopScheduledExecutors();
@@ -860,7 +891,8 @@ public final class ExtraKeysView extends GridLayout {
         SpecialButtonState state = mSpecialButtons.get(SpecialButton.valueOf(buttonKey));
         if (state == null) return null;
         state.markCreated();
-        MaterialButton button = new MaterialButton(getContext(), null, android.R.attr.buttonBarButtonStyle);
+        MaterialButton button = needUpdate ? new KeyButton()
+            : new MaterialButton(getContext(), null, android.R.attr.buttonBarButtonStyle);
         button.setTextColor(state.isActive() ? mButtonActiveTextColor : mButtonTextColor);
         if (needUpdate) {
             state.buttons.add(button);

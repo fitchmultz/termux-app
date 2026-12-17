@@ -40,11 +40,14 @@ import android.widget.Scroller;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Iterator;
+import java.util.Objects;
 import java.nio.charset.StandardCharsets;
 
 import androidx.annotation.Nullable;
 
 import com.termux.terminal.KeyHandler;
+import com.termux.terminal.TerminalBuffer;
+import com.termux.terminal.TerminalRow;
 import com.termux.terminal.TerminalEmulator;
 import com.termux.terminal.TerminalRendererState;
 import com.termux.terminal.TerminalSession;
@@ -167,6 +170,7 @@ public final class TerminalView extends View {
         /** Defer feature rebinding after a known window-focus loss until the matching gain callback. */
         private boolean windowFocusLost;
         private String previewText;
+        private char[] previewChars;
         private int previewCursor = -1;
 
         /** Return to ABSENT and make every deferred runnable of the old connection stale. */
@@ -223,8 +227,12 @@ public final class TerminalView extends View {
     }
 
     private void setComposingTextPreview(String text, int cursor) {
-        if (TextUtils.equals(text, mIme.previewText) && cursor == mIme.previewCursor) return;
-        mIme.previewText = text;
+        if (text != mIme.previewText) {
+            mIme.previewText = text;
+            mIme.previewChars = text == null ? null : text.toCharArray();
+        } else if (cursor == mIme.previewCursor) {
+            return;
+        }
         mIme.previewCursor = cursor;
         invalidate();
     }
@@ -238,7 +246,12 @@ public final class TerminalView extends View {
             setComposingTextPreview(null, -1);
         } else {
             int selection = Selection.getSelectionStart(editable);
-            setComposingTextPreview(editable.subSequence(start, end).toString(),
+            String preview = mIme.previewText;
+            int length = end - start;
+            if (preview == null || preview.length() != length ||
+                !TextUtils.regionMatches(editable, start, preview, 0, length))
+                preview = TextUtils.substring(editable, start, end);
+            setComposingTextPreview(preview,
                 selection >= start && selection <= end ? selection - start : -1);
         }
     }
@@ -280,7 +293,9 @@ public final class TerminalView extends View {
 
         void put(KeyEvent event, KittyKeyPress press) { mPresses.put(kittyKeyId(event), press); }
 
-        KittyKeyPress remove(KeyEvent event) { return mPresses.remove(kittyKeyId(event)); }
+        KittyKeyPress remove(KeyEvent event) {
+            return mPresses.isEmpty() ? null : mPresses.remove(kittyKeyId(event));
+        }
 
         void cancel(KeyEvent event) {
             KittyKeyPress press = remove(event);
@@ -294,6 +309,7 @@ public final class TerminalView extends View {
 
         /** Drop and release presses that can no longer produce a valid release. */
         void pruneStale() {
+            if (mPresses.isEmpty()) return;
             Iterator<KittyKeyPress> iterator = mPresses.values().iterator();
             while (iterator.hasNext()) {
                 KittyKeyPress press = iterator.next();
@@ -412,6 +428,41 @@ public final class TerminalView extends View {
         this::onAccessibilityStateChanged;
     private boolean mAccessibilityEnabled;
     private boolean mAccessibilityTextDirty;
+    private AccessibleViewport mAccessibleViewport;
+
+    // Compare each row, not just the largest version: a less frequently edited row can
+    // change independently, and scrolling can move equal-version rows into the viewport.
+    private static final class AccessibleViewport {
+        final TerminalRow[] lines;
+        final long[] versions;
+        TerminalEmulator emulator;
+        TerminalBuffer screen;
+        int top, columns;
+
+        AccessibleViewport(int rows) {
+            lines = new TerminalRow[rows];
+            versions = new long[rows];
+        }
+
+        boolean update(TerminalEmulator emulator, TerminalBuffer screen, int top, int columns) {
+            boolean changed = this.emulator != emulator || this.screen != screen ||
+                this.top != top || this.columns != columns;
+            this.emulator = emulator;
+            this.screen = screen;
+            this.top = top;
+            this.columns = columns;
+            for (int i = 0; i < lines.length; i++) {
+                TerminalRow row = screen.getRowIfAllocated(screen.externalToInternalRow(top + i));
+                long version = row == null ? 0 : row.getVersion();
+                if (lines[i] != row || versions[i] != version) {
+                    lines[i] = row;
+                    versions[i] = version;
+                    changed = true;
+                }
+            }
+            return changed;
+        }
+    }
 
     /** The {@link KeyEvent} is generated from a virtual keyboard, like manually with the {@link KeyEvent#KeyEvent(int, int)} constructor. */
     public final static int KEY_EVENT_SOURCE_VIRTUAL_KEYBOARD = KeyCharacterMap.VIRTUAL_KEYBOARD; // -1
@@ -588,6 +639,8 @@ public final class TerminalView extends View {
         setTerminalCursorBlinkerState(false, true);
         mTermSession = session;
         mEmulator = null;
+        if (mRenderer != null) mRenderer.clearRowCache();
+        mAccessibleViewport = null;
         setContentDescription(null);
         mCombiningAccent = NO_COMBINING_ACCENT;
         // Do not overwrite either session's cached offset before updateSize() restores it.
@@ -707,6 +760,7 @@ public final class TerminalView extends View {
             private boolean mClosed;
             private int mExtractedTextToken = -1;
             private boolean mExtractedTextMonitor;
+            private boolean mEditorUpdatePending;
 
             private boolean isCurrentConnection() {
                 return !mClosed && mIme.connection == this && generation == mIme.generation &&
@@ -760,27 +814,34 @@ public final class TerminalView extends View {
             private void synchronizeComposingEditor() {
                 if (!composing || !isActiveComposingConnection()) return;
                 updateComposingTextPreview(this);
-                post(() -> {
-                    if (!isActiveComposingConnection()) return;
-                    InputMethodManager imm = (InputMethodManager) getContext().getSystemService(Context.INPUT_METHOD_SERVICE);
-                    if (imm == null) return;
-                    Editable editable = getEditable();
-                    imm.updateSelection(TerminalView.this, Selection.getSelectionStart(editable), Selection.getSelectionEnd(editable),
-                        BaseInputConnection.getComposingSpanStart(editable), BaseInputConnection.getComposingSpanEnd(editable));
-                    if (mExtractedTextMonitor && mExtractedTextToken >= 0)
-                        imm.updateExtractedText(TerminalView.this, mExtractedTextToken, composingExtractedText());
-                });
+                queueEditorUpdate();
             }
 
             private void synchronizeHoneyboardVirtualEditor() {
-                if (!useHoneyboardVirtualEditor()) return;
+                if (!mEditorUpdatePending && useHoneyboardVirtualEditor()) queueEditorUpdate();
+            }
+
+            // This connection owns its own pending update. Preview changes are synchronous,
+            // but only the latest selection and monitored text need to cross into the IME.
+            private void queueEditorUpdate() {
+                if (mEditorUpdatePending) return;
+                mEditorUpdatePending = true;
                 post(() -> {
-                    if (!useHoneyboardVirtualEditor()) return;
-                    InputMethodManager imm = (InputMethodManager) getContext().getSystemService(Context.INPUT_METHOD_SERVICE);
+                    mEditorUpdatePending = false;
+                    if (composing ? !isActiveComposingConnection() : !useHoneyboardVirtualEditor()) return;
+                    InputMethodManager imm = getContext().getSystemService(InputMethodManager.class);
                     if (imm == null) return;
-                    imm.updateSelection(TerminalView.this, 1, 1, -1, -1);
+                    if (composing) {
+                        Editable editable = getEditable();
+                        imm.updateSelection(TerminalView.this, Selection.getSelectionStart(editable),
+                            Selection.getSelectionEnd(editable), BaseInputConnection.getComposingSpanStart(editable),
+                            BaseInputConnection.getComposingSpanEnd(editable));
+                    } else {
+                        imm.updateSelection(TerminalView.this, 1, 1, -1, -1);
+                    }
                     if (mExtractedTextMonitor && mExtractedTextToken >= 0)
-                        imm.updateExtractedText(TerminalView.this, mExtractedTextToken, honeyboardExtractedText());
+                        imm.updateExtractedText(TerminalView.this, mExtractedTextToken,
+                            composing ? composingExtractedText() : honeyboardExtractedText());
                 });
             }
 
@@ -988,7 +1049,7 @@ public final class TerminalView extends View {
                     // ctrlHeld above reverses a literal C0 byte through the legacy Ctrl mapping;
                     // it is not evidence that the IME supplied a physical Ctrl+letter identity.
                     inputCodePoint(KEY_EVENT_SOURCE_SOFT_KEYBOARD, codePoint, ctrlHeld, false,
-                        new KeyHandler.KittyKey(Character.toLowerCase(codePoint), 0, 0), 0, null, ctrlHeld);
+                        null, 0, null, ctrlHeld);
                 }
             }
 
@@ -1082,11 +1143,13 @@ public final class TerminalView extends View {
      * @param textSize the new font size, in pixels.
      */
     public void setTextSize(int textSize) {
+        if (mRenderer != null && mRenderer.mTextSize == textSize) return;
         mRenderer = new TerminalRenderer(textSize, mRenderer == null ? Typeface.MONOSPACE : mRenderer.mTypeface);
         updateSize();
     }
 
     public void setTypeface(Typeface newTypeface) {
+        if (Objects.equals(mRenderer.mTypeface, newTypeface)) return;
         mRenderer = new TerminalRenderer(mRenderer.mTextSize, newTypeface);
         updateSize();
         invalidate();
@@ -1429,26 +1492,13 @@ public final class TerminalView extends View {
                 if (combinedChar > 0) result = combinedChar;
                 mCombiningAccent = NO_COMBINING_ACCENT;
             }
-            // Keep the layout's unshifted key before legacy Ctrl mapping destroys its identity.
-            int unshiftedMetaState = effectiveMetaState & ~(KeyEvent.META_SHIFT_MASK | KeyEvent.META_CAPS_LOCK_ON);
-            int unshiftedCodePoint = event.getUnicodeChar(unshiftedMetaState);
-            if (oldCombiningAccent != NO_COMBINING_ACCENT || unshiftedCodePoint <= 0 || (unshiftedCodePoint & KeyCharacterMap.COMBINING_ACCENT) != 0)
-                unshiftedCodePoint = Character.toLowerCase(result);
-            int textKeyMod = keyMod;
-            // Right Alt is used by the keyboard layout (AltGr), rather than a terminal Alt shortcut.
-            if (rightAltDownFromEvent && !leftAltDown) textKeyMod &= ~KeyHandler.KEYMOD_ALT;
-            int shiftedCodePoint = 0, baseLayoutCodePoint = 0;
-            if ((mEmulator.getKittyKeyboardFlags() & KeyHandler.KITTY_REPORT_ALTERNATE_KEYS) != 0 &&
-                oldCombiningAccent == NO_COMBINING_ACCENT && unshiftedCodePoint > 0 &&
-                (event.getUnicodeChar(unshiftedMetaState) & KeyCharacterMap.COMBINING_ACCENT) == 0) {
-                if (shiftDown) shiftedCodePoint = event.getUnicodeChar(effectiveMetaState & ~KeyEvent.META_CAPS_LOCK_ON);
-                if (event.getAction() == KeyEvent.ACTION_DOWN &&
-                    (event.getFlags() & KeyEvent.FLAG_SOFT_KEYBOARD) == 0)
-                    baseLayoutCodePoint = KeyHandler.getKittyBaseLayoutCodePoint(keyCode);
+            KeyHandler.KittyKey textKey = null;
+            if (mEmulator.isKittyKeyboardEnabled()) {
+                // Right Alt is used by the keyboard layout (AltGr), rather than a terminal Alt shortcut.
+                if (rightAltDownFromEvent && !leftAltDown) keyMod &= ~KeyHandler.KEYMOD_ALT;
+                textKey = kittyTextKey(event, effectiveMetaState, oldCombiningAccent, result, shiftDown);
             }
-            KeyHandler.KittyKey textKey = new KeyHandler.KittyKey(unshiftedCodePoint,
-                shiftedCodePoint, baseLayoutCodePoint);
-            inputCodePoint(event.getDeviceId(), result, controlDown, leftAltDown, textKey, textKeyMod, event, false);
+            inputCodePoint(event.getDeviceId(), result, controlDown, leftAltDown, textKey, keyMod, event, false);
         }
 
         if (mCombiningAccent != oldCombiningAccent) invalidate();
@@ -1456,9 +1506,25 @@ public final class TerminalView extends View {
         return true;
     }
 
+    // Keep the layout's unshifted key before legacy Ctrl mapping destroys its identity.
+    private KeyHandler.KittyKey kittyTextKey(KeyEvent event, int metaState, int accent, int codePoint, boolean shift) {
+        int unshifted = event.getUnicodeChar(metaState & ~(KeyEvent.META_SHIFT_MASK | KeyEvent.META_CAPS_LOCK_ON));
+        boolean deadKey = (unshifted & KeyCharacterMap.COMBINING_ACCENT) != 0;
+        if (accent != NO_COMBINING_ACCENT || unshifted <= 0 || deadKey)
+            unshifted = Character.toLowerCase(codePoint);
+        int shifted = 0, baseLayout = 0;
+        if ((mEmulator.getKittyKeyboardFlags() & KeyHandler.KITTY_REPORT_ALTERNATE_KEYS) != 0 &&
+            accent == NO_COMBINING_ACCENT && unshifted > 0 && !deadKey) {
+            if (shift) shifted = event.getUnicodeChar(metaState & ~KeyEvent.META_CAPS_LOCK_ON);
+            if (event.getAction() == KeyEvent.ACTION_DOWN && (event.getFlags() & KeyEvent.FLAG_SOFT_KEYBOARD) == 0)
+                baseLayout = KeyHandler.getKittyBaseLayoutCodePoint(event.getKeyCode());
+        }
+        return new KeyHandler.KittyKey(unshifted, shifted, baseLayout);
+    }
+
     public void inputCodePoint(int eventSource, int codePoint, boolean controlDownFromEvent, boolean leftAltDownFromEvent) {
         inputCodePoint(eventSource, codePoint, controlDownFromEvent, leftAltDownFromEvent,
-            new KeyHandler.KittyKey(Character.toLowerCase(codePoint), 0, 0), 0, null, false);
+            null, 0, null, false);
     }
 
     private void inputCodePoint(int eventSource, int codePoint, boolean controlDownFromEvent,
@@ -1486,6 +1552,7 @@ public final class TerminalView extends View {
 
         boolean rememberTextKey = false;
         if (!literalControlFromIme && mEmulator != null && mEmulator.isKittyKeyboardEnabled()) {
+            if (textKey == null) textKey = new KeyHandler.KittyKey(Character.toLowerCase(codePoint), 0, 0);
             if (controlDown) keyMod |= KeyHandler.KEYMOD_CTRL;
             if (altDown) keyMod |= KeyHandler.KEYMOD_ALT;
             if (mClient.readShiftKey()) keyMod |= KeyHandler.KEYMOD_SHIFT;
@@ -1715,22 +1782,25 @@ public final class TerminalView extends View {
                 mTextSelectionCursorController.getSelectors(sel);
             }
 
-            mRenderer.render(mEmulator, canvas, mTopRow, sel[0], sel[1], sel[2], sel[3]);
+            char[] preview = mIme.composingEnabled && hasFocus() ? mIme.previewChars : null;
+            mRenderer.render(mEmulator, canvas, mTopRow, sel[0], sel[1], sel[2], sel[3], preview != null);
             if (mAccessibilityEnabled && mAccessibilityTextDirty && isAttachedToWindow() && isShown()) {
                 mAccessibilityTextDirty = false;
                 TerminalRendererState state = mEmulator.getRendererState();
                 // A completed synchronized frame has no transcript, just as in TerminalRenderer.
                 int top = Math.max(mTopRow, -state.getScreen().getActiveTranscriptRows());
-                setContentDescription(state.getScreen().getSelectedText(0, top, state.getColumns(),
-                    top + state.getRows() - 1));
+                if (mAccessibleViewport == null || mAccessibleViewport.lines.length != state.getRows())
+                    mAccessibleViewport = new AccessibleViewport(state.getRows());
+                if (mAccessibleViewport.update(mEmulator, state.getScreen(), top, state.getColumns()))
+                    setContentDescription(state.getScreen().getSelectedText(0, top, state.getColumns(),
+                        top + state.getRows() - 1));
             }
 
             // render the text selection handles
             renderTextSelection();
-            if (mIme.composingEnabled && mIme.previewText != null && hasFocus()) {
-                char[] chars = mIme.previewText.toCharArray();
+            if (preview != null) {
                 mRenderer.renderComposingText(mEmulator.getRendererState(), canvas, mTopRow,
-                    chars, 0, chars.length, mIme.previewCursor);
+                    preview, 0, preview.length, mIme.previewCursor);
             }
         }
     }
@@ -1743,7 +1813,10 @@ public final class TerminalView extends View {
         mAccessibilityEnabled = enabled;
         mAccessibilityTextDirty = enabled;
         if (enabled) invalidate();
-        else setContentDescription(null);
+        else {
+            mAccessibleViewport = null;
+            setContentDescription(null);
+        }
     }
 
     public int getCursorX(float x) {
@@ -2149,6 +2222,8 @@ public final class TerminalView extends View {
     @Override
     protected void onDetachedFromWindow() {
         mAccessibilityManager.removeAccessibilityStateChangeListener(mAccessibilityListener);
+        if (mRenderer != null) mRenderer.clearRowCache();
+        mAccessibleViewport = null;
         stopFling();
         super.onDetachedFromWindow();
         clearKittyKeyPresses();

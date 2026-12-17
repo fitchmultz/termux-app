@@ -7,6 +7,7 @@ import androidx.annotation.NonNull;
 import com.termux.shared.errors.Error;
 import com.termux.shared.file.FileUtils;
 import com.termux.shared.logger.Logger;
+import com.termux.shared.shell.command.ExecutionCommand;
 import com.termux.shared.shell.command.environment.AndroidShellEnvironment;
 import com.termux.shared.shell.command.environment.ShellEnvironmentUtils;
 import com.termux.shared.termux.TermuxConstants;
@@ -14,6 +15,9 @@ import com.termux.shared.termux.shell.TermuxShellUtils;
 
 import java.nio.charset.Charset;
 import java.util.HashMap;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /**
  * Environment for Termux.
@@ -31,13 +35,32 @@ public class TermuxShellEnvironment extends AndroidShellEnvironment {
     }
 
 
-    /** Init {@link TermuxShellEnvironment} constants and caches. */
-    public synchronized static void init(@NonNull Context currentPackageContext) {
-        TermuxAppShellEnvironment.setTermuxAppEnvironment(currentPackageContext);
+    private static volatile CompletableFuture<Void> startup = CompletableFuture.completedFuture(null);
+
+    public static void prepareAsync(@NonNull Context context, boolean writeFile) {
+        ExecutorService worker = Executors.newSingleThreadExecutor();
+        startup = CompletableFuture.runAsync(() -> {
+            TermuxAppShellEnvironment.setTermuxAppEnvironment(context);
+            if (writeFile) writeEnvironment(context);
+        }, worker);
+        worker.shutdown();
     }
 
-    /** Init {@link TermuxShellEnvironment} constants and caches. */
-    public synchronized static void writeEnvironmentToFile(@NonNull Context currentPackageContext) {
+    // Both AppShell and TermuxSession build their launch environment through this method.
+    @NonNull
+    @Override
+    public HashMap<String, String> setupShellCommandEnvironment(@NonNull Context context,
+                                                               @NonNull ExecutionCommand command) {
+        startup.join();
+        return super.setupShellCommandEnvironment(context, command);
+    }
+
+    public static void writeEnvironmentToFile(@NonNull Context context) {
+        startup.join();
+        writeEnvironment(context);
+    }
+
+    private static synchronized void writeEnvironment(@NonNull Context currentPackageContext) {
         HashMap<String, String> environmentMap = new TermuxShellEnvironment().getEnvironment(currentPackageContext, false);
         String environmentString = ShellEnvironmentUtils.convertEnvironmentToDotEnvFile(environmentMap);
 

@@ -1,7 +1,9 @@
+#include <atomic>
+#include <cerrno>
 #include <cstdio>
 #include <ctime>
-#include <cerrno>
 #include <jni.h>
+#include <mutex>
 #include <sstream>
 #include <string>
 #include <unistd.h>
@@ -14,7 +16,6 @@
 #include <sys/un.h>
 
 #define LOG_TAG "local-socket"
-#define JNI_EXCEPTION "jni-exception"
 
 using namespace std;
 
@@ -61,16 +62,6 @@ string replace_null_with_space(string str) {
 
     return str_spaced;
 }
-
-/* Get class name of a jclazz object with a call to `Class.getName()`. */
-string get_class_name(JNIEnv *env, jclass clazz) {
-    jclass classClass = env->FindClass("java/lang/Class");
-    jmethodID getName = env->GetMethodID(classClass, "getName", "()Ljava/lang/String;");
-    jstring className = (jstring) env->CallObjectMethod(clazz, getName);
-    return jstring_to_stdstr(env, className);
-}
-
-
 
 /*
  * Get /proc/[pid]/cmdline for a process with pid.
@@ -160,31 +151,67 @@ string getJniResultString(const int retvalParam, const int errnoParam,
            ", errmsg=\"" + errmsgParam + "\"" + ", intData=" + to_string(intDataParam);
 }
 
+// Publish only a complete cache. A failed lookup must not poison later calls.
+struct JniIds {
+    std::mutex lock;
+    std::atomic<bool> ready{false};
+    jclass clazz = nullptr;
+
+    template<class Lookup>
+    bool ensure(JNIEnv *env, const char *name, Lookup lookup) {
+        if (ready.load(std::memory_order_acquire)) return true;
+        std::lock_guard<std::mutex> guard(lock);
+        if (ready.load(std::memory_order_relaxed)) return true;
+        jclass local = env->FindClass(name);
+        if (local) clazz = static_cast<jclass>(env->NewGlobalRef(local));
+        if (!clazz || !lookup() || env->ExceptionCheck()) {
+            if (env->ExceptionCheck()) env->ExceptionClear();
+            if (clazz) env->DeleteGlobalRef(clazz);
+            clazz = nullptr;
+            log_error(string("Failed to cache JNI class or members for ") + name);
+            return false;
+        }
+        ready.store(true, std::memory_order_release);
+        return true;
+    }
+};
+
+static struct ResultIds : JniIds {
+    jmethodID constructor = nullptr;
+
+    bool ensure(JNIEnv *env) {
+        return JniIds::ensure(env, "com/termux/shared/jni/models/JniResult", [&] {
+            constructor = env->GetMethodID(clazz, "<init>", "(IILjava/lang/String;I)V");
+            return constructor != nullptr;
+        });
+    }
+} resultIds;
+
+static struct PeerIds : JniIds {
+    jfieldID pid = nullptr, uid = nullptr, gid = nullptr, name = nullptr, command = nullptr;
+
+    bool ensure(JNIEnv *env) {
+        return JniIds::ensure(env, "com/termux/shared/net/socket/local/PeerCred", [&] {
+            return (pid = env->GetFieldID(clazz, "pid", "I")) &&
+                   (uid = env->GetFieldID(clazz, "uid", "I")) &&
+                   (gid = env->GetFieldID(clazz, "gid", "I")) &&
+                   (name = env->GetFieldID(clazz, "pname", "Ljava/lang/String;")) &&
+                   (command = env->GetFieldID(clazz, "cmdline", "Ljava/lang/String;"));
+        });
+    }
+} peerIds;
+
 /* Get "com/termux/shared/jni/models/JniResult" object that can be returned as result for a JNI call. */
 jobject getJniResult(JNIEnv *env, jstring title, const int retvalParam, const int errnoParam,
                      string errmsgParam, const int intDataParam) {
-    jclass clazz = env->FindClass("com/termux/shared/jni/models/JniResult");
-    if (checkJniException(env)) return NULL;
-    if (!clazz) {
-        log_error(get_title_and_message(env, title,
-                                        "Failed to find JniResult class to create object for " +
-                                        getJniResultString(retvalParam, errnoParam, errmsgParam, intDataParam)));
-        return NULL;
-    }
-
-    jmethodID constructor = env->GetMethodID(clazz, "<init>", "(IILjava/lang/String;I)V");
-    if (checkJniException(env)) return NULL;
-    if (!constructor) {
-        log_error(get_title_and_message(env, title,
-                                        "Failed to get constructor for JniResult class to create object for " +
-                                        getJniResultString(retvalParam, errnoParam, errmsgParam, intDataParam)));
-        return NULL;
-    }
+    if (!resultIds.ensure(env)) return nullptr;
 
     if (!errmsgParam.empty())
         errmsgParam = get_title_and_message(env, title, string(errmsgParam));
 
-    jobject obj = env->NewObject(clazz, constructor, retvalParam, errnoParam, env->NewStringUTF(errmsgParam.c_str()), intDataParam);
+    jstring message = env->NewStringUTF(errmsgParam.c_str());
+    if (!message) return nullptr;
+    jobject obj = env->NewObject(resultIds.clazz, resultIds.constructor, retvalParam, errnoParam, message, intDataParam);
     if (checkJniException(env)) return NULL;
     if (obj == NULL) {
         log_error(get_title_and_message(env, title,
@@ -216,38 +243,6 @@ jobject getJniResult(JNIEnv *env, jstring title, const int intDataParam) {
 jobject getJniResult(JNIEnv *env, jstring title) {
     return getJniResult(env, title, 0, 0, "", 0);
 }
-
-
-/* Set int fieldName field for clazz to value. */
-string setIntField(JNIEnv *env, jobject obj, jclass clazz, const string fieldName, const int value) {
-    jfieldID field = env->GetFieldID(clazz, fieldName.c_str(), "I");
-    if (checkJniException(env)) return JNI_EXCEPTION;
-    if (!field) {
-        return "Failed to get int \"" + string(fieldName) + "\" field of \"" +
-               get_class_name(env, clazz) + "\" class to set value \"" + to_string(value) + "\"";
-    }
-
-    env->SetIntField(obj, field, value);
-    if (checkJniException(env)) return JNI_EXCEPTION;
-
-    return "";
-}
-
-/* Set String fieldName field for clazz to value. */
-string setStringField(JNIEnv *env, jobject obj, jclass clazz, const string fieldName, const string value) {
-    jfieldID field = env->GetFieldID(clazz, fieldName.c_str(), "Ljava/lang/String;");
-    if (checkJniException(env)) return JNI_EXCEPTION;
-    if (!field) {
-        return "Failed to get String \"" + string(fieldName) + "\" field of \"" +
-               get_class_name(env, clazz) + "\" class to set value \"" + value + "\"";
-    }
-
-    env->SetObjectField(obj, field, env->NewStringUTF(value.c_str()));
-    if (checkJniException(env)) return JNI_EXCEPTION;
-
-    return "";
-}
-
 
 
 extern "C"
@@ -366,10 +361,16 @@ JNIEXPORT jobject JNICALL
 Java_com_termux_shared_net_socket_local_LocalSocketManager_readNative(JNIEnv *env, jclass,
                                                                       jstring logTitle,
                                                                       jint fd, jbyteArray dataArray,
-                                                                      jlong deadline) {
+                                                                      jint offset, jint bytes, jlong deadline,
+                                                                      jboolean readAll) {
     if (fd < 0) {
         return getJniResult(env, logTitle, -1, "readNative(): Invalid fd \"" + to_string(fd) + "\" passed");
     }
+
+    if (offset < 0 || bytes < 0 || offset > env->GetArrayLength(dataArray) - bytes) {
+        return getJniResult(env, logTitle, -1, "readNative(): Invalid buffer range");
+    }
+    if (bytes == 0) return getJniResult(env, logTitle, 0);
 
     jbyte* data = env->GetByteArrayElements(dataArray, nullptr);
     if (checkJniException(env)) return NULL;
@@ -378,9 +379,7 @@ Java_com_termux_shared_net_socket_local_LocalSocketManager_readNative(JNIEnv *en
     }
 
     struct timespec time = {};
-    jbyte* current = data;
-    int bytes = env->GetArrayLength(dataArray);
-    if (checkJniException(env)) return NULL;
+    jbyte* current = data + offset;
     int bytesRead = 0;
     while (bytesRead < bytes) {
         if (deadline > 0) {
@@ -413,6 +412,7 @@ Java_com_termux_shared_net_socket_local_LocalSocketManager_readNative(JNIEnv *en
         }
 
         bytesRead += ret;
+        if (!readAll) break;
         current += ret;
     }
 
@@ -429,10 +429,15 @@ JNIEXPORT jobject JNICALL
 Java_com_termux_shared_net_socket_local_LocalSocketManager_sendNative(JNIEnv *env, jclass,
                                                                       jstring logTitle,
                                                                       jint fd, jbyteArray dataArray,
-                                                                      jlong deadline) {
+                                                                      jint offset, jint bytes, jlong deadline) {
     if (fd < 0) {
         return getJniResult(env, logTitle, -1, "sendNative(): Invalid fd \"" + to_string(fd) + "\" passed");
     }
+
+    if (offset < 0 || bytes < 0 || offset > env->GetArrayLength(dataArray) - bytes) {
+        return getJniResult(env, logTitle, -1, "sendNative(): Invalid buffer range");
+    }
+    if (bytes == 0) return getJniResult(env, logTitle, 0);
 
     jbyte* data = env->GetByteArrayElements(dataArray, nullptr);
     if (checkJniException(env)) return NULL;
@@ -441,9 +446,7 @@ Java_com_termux_shared_net_socket_local_LocalSocketManager_sendNative(JNIEnv *en
     }
 
     struct timespec time = {};
-    jbyte* current = data;
-    int bytes = env->GetArrayLength(dataArray);
-    if (checkJniException(env)) return NULL;
+    jbyte* current = data + offset;
     while (bytes > 0) {
         if (deadline > 0) {
             if (clock_gettime(CLOCK_REALTIME, &time) != -1) {
@@ -570,45 +573,23 @@ Java_com_termux_shared_net_socket_local_LocalSocketManager_getPeerCredNative(JNI
     // The pid, uid and gid will always be set based on ucred.
     // The pname and cmdline will only be set if current process has access to "/proc/[pid]/cmdline"
     // of peer process. Processes of other users/apps are not normally accessible.
-    jclass peerCredClazz = env->GetObjectClass(peerCred);
-    if (checkJniException(env)) return NULL;
-    if (!peerCredClazz) {
-        return getJniResult(env, logTitle, -1, errno, "getPeerCredNative(): Failed to get PeerCred class");
-    }
-
-    string error;
-
-    error = setIntField(env, peerCred, peerCredClazz, "pid", cred.pid);
-    if (!error.empty()) {
-        if (error == JNI_EXCEPTION) return NULL;
-        return getJniResult(env, logTitle, -1, "getPeerCredNative(): " + error);
-    }
-
-    error = setIntField(env, peerCred, peerCredClazz, "uid", cred.uid);
-    if (!error.empty()) {
-        if (error == JNI_EXCEPTION) return NULL;
-        return getJniResult(env, logTitle, -1, "getPeerCredNative(): " + error);
-    }
-
-    error = setIntField(env, peerCred, peerCredClazz, "gid", cred.gid);
-    if (!error.empty()) {
-        if (error == JNI_EXCEPTION) return NULL;
-        return getJniResult(env, logTitle, -1, "getPeerCredNative(): " + error);
-    }
+    // Java owns the PeerCred instance; cache the field IDs used to populate it.
+    if (!peerIds.ensure(env)) return nullptr;
+    env->SetIntField(peerCred, peerIds.pid, cred.pid);
+    env->SetIntField(peerCred, peerIds.uid, cred.uid);
+    env->SetIntField(peerCred, peerIds.gid, cred.gid);
+    if (env->ExceptionCheck()) return nullptr;
 
     string cmdline = get_process_cmdline(cred.pid);
     if (!cmdline.empty()) {
-        error = setStringField(env, peerCred, peerCredClazz, "pname", get_process_name_from_cmdline(cmdline));
-        if (!error.empty()) {
-            if (error == JNI_EXCEPTION) return NULL;
-            return getJniResult(env, logTitle, -1, "getPeerCredNative(): " + error);
-        }
-
-        error = setStringField(env, peerCred, peerCredClazz, "cmdline", get_process_cmdline_spaced(cmdline));
-        if (!error.empty()) {
-            if (error == JNI_EXCEPTION) return NULL;
-            return getJniResult(env, logTitle, -1, "getPeerCredNative(): " + error);
-        }
+        jstring pname = env->NewStringUTF(get_process_name_from_cmdline(cmdline).c_str());
+        if (!pname) return nullptr;
+        env->SetObjectField(peerCred, peerIds.name, pname);
+        if (env->ExceptionCheck()) return nullptr;
+        jstring args = env->NewStringUTF(get_process_cmdline_spaced(cmdline).c_str());
+        if (!args) return nullptr;
+        env->SetObjectField(peerCred, peerIds.command, args);
+        if (env->ExceptionCheck()) return nullptr;
     }
 
     // Return success since PeerCred was filled successfully

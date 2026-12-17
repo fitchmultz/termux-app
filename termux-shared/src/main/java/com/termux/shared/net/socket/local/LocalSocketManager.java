@@ -211,8 +211,14 @@ public class LocalSocketManager {
      */
     @Nullable
     public static JniResult read(@NonNull String serverTitle, int fd, @NonNull byte[] data, long deadline) {
+        return read(serverTitle, fd, data, 0, data.length, deadline, true);
+    }
+
+    @Nullable
+    static JniResult read(String serverTitle, int fd, byte[] data, int offset, int length,
+                          long deadline, boolean readAll) {
         try {
-            return readNative(serverTitle, fd, data, deadline);
+            return readNative(serverTitle, fd, data, offset, length, deadline, readAll);
         } catch (Throwable t) {
             String message = "Exception in readNative()";
             Logger.logStackTraceWithMessage(LOG_TAG, message, t);
@@ -235,8 +241,14 @@ public class LocalSocketManager {
      */
     @Nullable
     public static JniResult send(@NonNull String serverTitle, int fd, @NonNull byte[] data, long deadline) {
+        return send(serverTitle, fd, data, 0, data.length, deadline);
+    }
+
+    @Nullable
+    static JniResult send(String serverTitle, int fd, byte[] data, int offset, int length,
+                          long deadline) {
         try {
-            return sendNative(serverTitle, fd, data, deadline);
+            return sendNative(serverTitle, fd, data, offset, length, deadline);
         } catch (Throwable t) {
             String message = "Exception in sendNative()";
             Logger.logStackTraceWithMessage(LOG_TAG, message, t);
@@ -462,9 +474,11 @@ public class LocalSocketManager {
 
     @Nullable private static native JniResult acceptNative(@NonNull String serverTitle, int fd);
 
-    @Nullable private static native JniResult readNative(@NonNull String serverTitle, int fd, @NonNull byte[] data, long deadline);
+    @Nullable private static native JniResult readNative(@NonNull String serverTitle, int fd, @NonNull byte[] data,
+        int offset, int length, long deadline, boolean readAll);
 
-    @Nullable private static native JniResult sendNative(@NonNull String serverTitle, int fd, @NonNull byte[] data, long deadline);
+    @Nullable private static native JniResult sendNative(@NonNull String serverTitle, int fd, @NonNull byte[] data,
+        int offset, int length, long deadline);
 
     @Nullable private static native JniResult availableNative(@NonNull String serverTitle, int fd);
 

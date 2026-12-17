@@ -215,9 +215,11 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         // Delete ReportInfo serialized object files from cache older than 14 days
         ReportActivity.deleteReportInfoFilesOlderThanXDays(this, 14, false);
 
-        // Load Termux app SharedProperties from disk
-        mProperties = TermuxAppSharedProperties.getProperties();
-        reloadProperties();
+        mProperties = ((TermuxApplication) getApplication()).takeStartupProperties();
+        if (mProperties == null) {
+            mProperties = TermuxAppSharedProperties.getProperties();
+            reloadProperties();
+        }
 
         setActivityTheme();
 
@@ -419,6 +421,7 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         super.onSaveInstanceState(savedInstanceState);
         saveTerminalToolbarTextInput(savedInstanceState);
         savedInstanceState.putBundle("workbench", saveWorkbench());
+        if (mEvidenceDock != null) ((TermuxApplication) getApplication()).getEvidenceStore().flush();
         savedInstanceState.putBoolean(ARG_ACTIVITY_RECREATED, true);
     }
 
@@ -645,9 +648,12 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
             Math.round(defaultHeight * mProperties.getTerminalToolbarHeightScaleFactor()));
         ((TerminalToolbarViewPager) terminalToolbarViewPager).setRowHeight(rowHeight);
         ViewGroup.LayoutParams pagerLayoutParams = terminalToolbarViewPager.getLayoutParams();
-        pagerLayoutParams.height = rowHeight *
+        int height = rowHeight *
             (mTermuxTerminalExtraKeys.getExtraKeysInfo() == null ? 0 : mTermuxTerminalExtraKeys.getExtraKeysInfo().getMatrix().length);
-        terminalToolbarViewPager.setLayoutParams(pagerLayoutParams);
+        if (pagerLayoutParams.height != height) {
+            pagerLayoutParams.height = height;
+            terminalToolbarViewPager.setLayoutParams(pagerLayoutParams);
+        }
 
     }
 
@@ -1135,13 +1141,7 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
     }
 
     private void splitWithNewSession() {
-        TerminalSession previous = getCurrentSession();
-        mTermuxTerminalSessionActivityClient.addNewSession(false, null);
-        TerminalSession created = getCurrentSession();
-        if (previous != null && previous != created) {
-            mTermuxTerminalSessionActivityClient.setCurrentSession(previous);
-            openSessionBeside(created);
-        }
+        mTermuxTerminalSessionActivityClient.addNewSession(false, null, true);
     }
 
     public TermuxTerminalViewClient getTermuxTerminalViewClient() {
@@ -1170,13 +1170,6 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
 
 
 
-
-    public static void updateTermuxActivityStyling(Context context, boolean recreateActivity) {
-        // Make sure that terminal styling is always applied.
-        Intent stylingIntent = new Intent(TERMUX_ACTIVITY.ACTION_RELOAD_STYLE);
-        stylingIntent.putExtra(TERMUX_ACTIVITY.EXTRA_RECREATE_ACTIVITY, recreateActivity);
-        context.sendBroadcast(stylingIntent);
-    }
 
     private void registerTermuxActivityBroadcastReceiver() {
         // termux-reload-settings and termux-setup-storage both send reload_style.

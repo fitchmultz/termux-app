@@ -111,7 +111,8 @@ public final class EvidenceDock {
     }
 
     private void refreshFromStore() {
-        if (session != null) bindText(draft(session.mHandle).text);
+        if (session != null && !TextUtils.equals(editor.getText(), draft(session.mHandle).text))
+            bindText(draft(session.mHandle).text);
         refreshTarget();
         refreshAttachments();
         String notice = store.takeNotice();
@@ -151,7 +152,7 @@ public final class EvidenceDock {
         if (session == null) return;
         EvidenceDraft draft = draft(session.mHandle);
         draft.label = label(session);
-        if (!store.save(session.mHandle)) message(R.string.evidence_save_failed);
+        store.save(session.mHandle);
     }
 
     public void stageSelection(String text) {
@@ -370,7 +371,7 @@ public final class EvidenceDock {
                             if (store.isImporting()) { message(R.string.evidence_import_busy); return; }
                             draft(handle).text = "";
                             draft(handle).files.clear();
-                            if (!store.save(handle)) message(R.string.evidence_save_failed);
+                            store.save(handle);
                         }).setNegativeButton(android.R.string.cancel, null).show();
                 }).setNegativeButton(android.R.string.cancel, null).show();
         }).show();

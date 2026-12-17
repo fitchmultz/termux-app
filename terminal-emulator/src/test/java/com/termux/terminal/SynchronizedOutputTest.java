@@ -101,16 +101,65 @@ public class SynchronizedOutputTest extends TestCase {
         assertEquals("old", firstCompletedLine(completed));
     }
 
-    public void testRendererSnapshotCopiesPaletteAndResetReleasesIt() {
+    public void testRendererSnapshotSharesPaletteUntilOscChangeAndSurvivesReset() {
         append("\033[?2026h");
         TerminalRendererState completed = mEmulator.getRendererState();
         int completedColor = completed.getPalette()[0];
-        mEmulator.mColors.mCurrentColors[0] ^= 0x00ffffff;
+        long version = completed.getPaletteVersion();
+        assertSame(completed.getPalette(), mEmulator.getPalette());
+        append("\033]4;0;#112233\007");
+        assertEquals(0xff112233, mEmulator.getPalette()[0]);
+        assertTrue(mEmulator.getPaletteVersion() > version);
+        assertEquals(version, completed.getPaletteVersion());
+        assertNotSame(completed.getPalette(), mEmulator.getPalette());
 
         assertEquals(completedColor, completed.getPalette()[0]);
         assertTrue(completedColor != mEmulator.getPalette()[0]);
+        long changed = mEmulator.getPaletteVersion();
         mEmulator.reset();
+        assertTrue(mEmulator.getPaletteVersion() > changed);
+        assertEquals(completedColor, completed.getPalette()[0]);
         assertSame(mEmulator, mEmulator.getRendererState());
+    }
+
+    public void testOnlyTouchedRowsDetachAcrossTextStyleWrapAndBitmapChanges() throws Exception {
+        append("\033]8;;https://example.org\033\\日a\033]8;;\033\\");
+        TerminalBuffer live = mEmulator.getScreen();
+        long image = TextStyle.encodeTerminalBitmap(7, 0, 0);
+        live.setChar(0, 1, '+', image);
+        // Android local JVM tests have no pixel allocator. Retain a real placement by identity.
+        TerminalBitmap placement = new TerminalBitmap(mClient, 7, null, 1, 1, 0, null);
+        var field = TerminalBuffer.class.getDeclaredField("mTerminalBitmaps");
+        field.setAccessible(true);
+        @SuppressWarnings("unchecked")
+        var placements = (java.util.Map<Integer, TerminalBitmap>) field.get(live);
+        placements.put(7, placement);
+        append("\033[?2026h");
+        TerminalBuffer frame = mEmulator.getRendererState().getScreen();
+        TerminalRow text = frame.getRowIfAllocated(0);
+        TerminalRow bitmap = frame.getRowIfAllocated(1);
+        assertSame(text, live.getRowIfAllocated(0));
+        assertSame(bitmap, live.getRowIfAllocated(1));
+        long before = text.getVersion();
+        long style = text.getStyle(0);
+        live.setLineWrap(0);
+        assertTrue(live.getRowIfAllocated(0).getVersion() > before);
+        assertSame(bitmap, live.getRowIfAllocated(1));
+        live.setOrClearEffect(TextStyle.CHARACTER_ATTRIBUTE_BOLD, true, false, true, 0, 4, 0, 0, 1, 2);
+        append("\rNEW");
+        assertEquals("NEW ", firstCompletedLine(mEmulator)); // Wrapped lines retain trailing spaces.
+        assertEquals("日a", firstCompletedLine(mEmulator.getRendererState()));
+        assertEquals("https://example.org", mEmulator.getHyperlinkAt(1, 0));
+        assertEquals(style, text.getStyle(0));
+        assertEquals(before, text.getVersion());
+        assertFalse(frame.getLineWrap(0));
+        assertEquals(0, text.findStartOfColumn(1));
+        live.discardTerminalBitmapPlacements();
+        assertNull(live.getTerminalBitmap(image));
+        assertSame(placement, frame.getTerminalBitmap(image));
+        assertEquals(image, bitmap.getStyle(0));
+        assertTrue(bitmap.mHasTerminalBitmap);
+        assertFalse(live.getRowIfAllocated(1).mHasTerminalBitmap);
     }
 
     public void testVisualCallbacksAreDeferredWithText() {

@@ -97,6 +97,7 @@ public class EvidenceDockTest {
         ShadowActivity.IntentForResult picker = Shadows.shadowOf(activity).getNextStartedActivityForResult();
         Intent data = new Intent().setData(Uri.parse("content://files/first"));
         assertTrue(activity.getActivityResultRegistry().dispatchResult(picker.requestCode, Activity.RESULT_OK, data));
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
         assertEquals(activity.getString(R.string.evidence_import_failed), ShadowToast.getTextOfLatestToast());
         assertFalse(((TermuxApplication) activity.getApplication()).getEvidenceStore().isImporting());
     }
@@ -104,7 +105,7 @@ public class EvidenceDockTest {
     private ActivityController<TermuxActivity> startPicker(Executor imports) {
         Application app = RuntimeEnvironment.getApplication();
         TermuxAppSharedProperties.init(app);
-        EvidenceStore store = new EvidenceStore(app, new File(app.getCacheDir(), "evidence"), imports);
+        EvidenceStore store = new EvidenceStore(app, new File(app.getCacheDir(), "evidence"), imports, Runnable::run);
         ReflectionHelpers.setField(app, "mEvidenceStore", store);
         TermuxShellManager manager = new TermuxShellManager(app);
         TestSessions.register("Original", manager);
@@ -354,6 +355,40 @@ public class EvidenceDockTest {
     }
 
     @Test
+    public void stopAndSavedStateEnqueueOneSnapshotPerEdit() throws Exception {
+        TermuxApplication app = (TermuxApplication) RuntimeEnvironment.getApplication();
+        java.util.ArrayDeque<Runnable> writes = new java.util.ArrayDeque<>();
+        EvidenceStore store = new EvidenceStore(app, app.getCacheDir(), Runnable::run, writes::add);
+        ReflectionHelpers.setField(app, "mEvidenceStore", store);
+        TermuxActivity activity = activities.build(TermuxActivity.class).get();
+        activity.setTheme(R.style.Theme_TermuxActivity_DayNight_NoActionBar);
+        activity.setContentView(R.layout.activity_termux);
+        EvidenceDock dock = new EvidenceDock(activity);
+        TerminalSession target = TestSessions.create("Agent");
+        dock.setSession(target);
+        EditText editor = activity.findViewById(R.id.terminal_toolbar_stacked_text_input);
+        editor.setText("first");
+        dock.onStop();
+        dock.saveState(new Bundle());
+        assertEquals(1, writes.size());
+        assertTrue(store.savedHandles().contains(target.mHandle));
+        editor.setText("second");
+        dock.saveDraft();
+        assertEquals(2, writes.size());
+        var prefs = app.getSharedPreferences("evidence-drafts", 0);
+        writes.remove().run();
+        assertEquals("first", EvidenceDraft.fromJson(prefs.getString("draft:" + target.mHandle, null)).text);
+        writes.remove().run();
+        assertEquals("second", EvidenceDraft.fromJson(prefs.getString("draft:" + target.mHandle, null)).text);
+        editor.setText("");
+        dock.saveDraft();
+        dock.saveState(new Bundle());
+        assertEquals(1, writes.size());
+        writes.remove().run();
+        assertFalse(prefs.contains("draft:" + target.mHandle));
+    }
+
+    @Test
     public void staleActivitySaveCannotOverwriteAnImportResult() {
         TermuxActivity activity = activities.build(TermuxActivity.class).get();
         activity.setTheme(R.style.Theme_TermuxActivity_DayNight_NoActionBar);
@@ -371,6 +406,7 @@ public class EvidenceDockTest {
         store.get(target.mHandle).text = "original\nimported evidence";
         store.save(target.mHandle);
         dock.saveState(new Bundle());
+        store.flush();
         EvidenceStore reloaded = new EvidenceStore(activity);
         assertEquals("original\nimported evidence", reloaded.get(target.mHandle).text);
         dock.dispose();

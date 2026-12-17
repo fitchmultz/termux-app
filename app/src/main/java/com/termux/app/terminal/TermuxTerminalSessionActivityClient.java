@@ -48,6 +48,12 @@ public class TermuxTerminalSessionActivityClient extends TermuxTerminalSessionCl
     private SoundPool mBellSoundPool;
 
     private int mBellSoundId;
+    private Runnable mDrawerScroll;
+    private boolean mTitleRefreshPosted;
+    private final Runnable mRefreshTitles = () -> {
+        mTitleRefreshPosted = false;
+        termuxSessionListNotifyUpdated();
+    };
 
     private static final String LOG_TAG = "TermuxTerminalSessionActivityClient";
 
@@ -86,7 +92,8 @@ public class TermuxTerminalSessionActivityClient extends TermuxTerminalSessionCl
         // Just initialize the mBellSoundPool and load the sound, otherwise bell might not run
         // the first time bell key is pressed and play() is called, since sound may not be loaded
         // quickly enough before the call to play(). https://stackoverflow.com/questions/35435625
-        loadBellSoundPool();
+        if (mActivity.getProperties().getBellBehaviour() == TermuxPropertyConstants.IVALUE_BELL_BEHAVIOUR_BEEP)
+            loadBellSoundPool();
     }
 
     /**
@@ -101,7 +108,15 @@ public class TermuxTerminalSessionActivityClient extends TermuxTerminalSessionCl
         // java.util.concurrent.TimeoutException: android.media.SoundPool.finalize() timed out after 10 seconds
         // Bell is not played in background anyways
         // Related: https://stackoverflow.com/a/28708351/14686958
-        releaseBellSoundPool();
+        if (mBellSoundPool != null) releaseBellSoundPool();
+        if (mTitleRefreshPosted) {
+            mActivity.getTerminalPanes().removeCallbacks(mRefreshTitles);
+            mTitleRefreshPosted = false;
+        }
+        if (mDrawerScroll != null) {
+            mActivity.findViewById(R.id.terminal_sessions_list).removeCallbacks(mDrawerScroll);
+            mDrawerScroll = null;
+        }
     }
 
     /**
@@ -110,6 +125,9 @@ public class TermuxTerminalSessionActivityClient extends TermuxTerminalSessionCl
     public void onReloadActivityStyling() {
         // Set terminal fonts and colors
         checkForFontAndColors(true);
+        if (mActivity.getProperties().getBellBehaviour() == TermuxPropertyConstants.IVALUE_BELL_BEHAVIOUR_BEEP)
+            loadBellSoundPool();
+        else if (mBellSoundPool != null) releaseBellSoundPool();
     }
 
     public void onServiceConnected() {
@@ -139,7 +157,10 @@ public class TermuxTerminalSessionActivityClient extends TermuxTerminalSessionCl
             mActivity.showToast(toToastTitle(updatedSession), true);
         }
 
-        termuxSessionListNotifyUpdated();
+        if (!mTitleRefreshPosted) {
+            mTitleRefreshPosted = true;
+            mActivity.getTerminalPanes().postOnAnimation(mRefreshTitles);
+        }
     }
 
     @Override
@@ -304,15 +325,18 @@ public class TermuxTerminalSessionActivityClient extends TermuxTerminalSessionCl
     }
 
     private void showSession(TerminalSession session) {
+        boolean alreadyActive = session == mActivity.getCurrentSession();
         if (mActivity.getTerminalPanes().showSession(session)) {
             // notify about switched session if not already displaying the session
             notifyOfSessionChange();
         }
 
-        // We call the following even when the session is already being displayed since config may
-        // be stale, like current session not selected or scrolled to.
-        checkAndScrollToSession(session);
-        updateBackgroundColor();
+        // Pane changes refresh both via onTerminalPaneChanged. Foregrounding the
+        // already-active session still needs to restore the drawer selection.
+        if (alreadyActive) {
+            checkAndScrollToSession(session);
+            updateBackgroundColor();
+        }
     }
 
     void notifyOfSessionChange() {
@@ -402,6 +426,10 @@ public class TermuxTerminalSessionActivityClient extends TermuxTerminalSessionCl
     }
 
     public void addNewSession(boolean isFailSafe, String sessionName) {
+        addNewSession(isFailSafe, sessionName, false);
+    }
+
+    public void addNewSession(boolean isFailSafe, String sessionName, boolean split) {
         TermuxService service = mActivity.getTermuxService();
         if (service == null) return;
 
@@ -422,9 +450,13 @@ public class TermuxTerminalSessionActivityClient extends TermuxTerminalSessionCl
             if (newTermuxSession == null) return;
 
             TerminalSession newTerminalSession = newTermuxSession.getTerminalSession();
-            setCurrentSession(newTerminalSession, true);
-
-            mActivity.getDrawer().closeDrawers();
+            if (split) {
+                mActivity.openSessionBeside(newTerminalSession);
+                notifyOfSessionChange();
+            } else {
+                setCurrentSession(newTerminalSession, true);
+                mActivity.getDrawer().closeDrawers();
+            }
         }
     }
 
@@ -514,7 +546,13 @@ public class TermuxTerminalSessionActivityClient extends TermuxTerminalSessionCl
 
         termuxSessionsListView.setItemChecked(indexOfSession, true);
         // Delay is necessary otherwise sometimes scroll to newly added session does not happen
-        termuxSessionsListView.postDelayed(() -> termuxSessionsListView.smoothScrollToPosition(indexOfSession), 1000);
+        if (mDrawerScroll != null) termuxSessionsListView.removeCallbacks(mDrawerScroll);
+        mDrawerScroll = () -> {
+            mDrawerScroll = null;
+            int index = service.getIndexOfSession(session);
+            if (index >= 0) termuxSessionsListView.smoothScrollToPosition(index);
+        };
+        termuxSessionsListView.postDelayed(mDrawerScroll, 1000);
     }
 
 

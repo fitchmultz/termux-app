@@ -12,9 +12,12 @@ public final class TerminalColors {
 
     /**
      * The current terminal colors, which are normally set from the color theme, but may be set dynamically with the OSC
-     * 4 control sequence.
+     * 4 control sequence. Read-only for callers; use the methods below for changes so completed
+     * frames retain their colors.
      */
-    public final int[] mCurrentColors = new int[TextStyle.NUM_INDEXED_COLORS];
+    public int[] mCurrentColors = new int[TextStyle.NUM_INDEXED_COLORS];
+    private long mPaletteVersion;
+    private boolean mShared;
     private final int[] mAppliedDefaultColors = new int[TextStyle.NUM_INDEXED_COLORS];
 
     /** Create a new instance with default colors from the theme. */
@@ -22,14 +25,38 @@ public final class TerminalColors {
         reset();
     }
 
+    public long getPaletteVersion() {
+        return mPaletteVersion;
+    }
+
+    int[] snapshotPalette() {
+        mShared = true;
+        return mCurrentColors;
+    }
+
+    private void setColor(int index, int color) {
+        if (mShared) {
+            mCurrentColors = mCurrentColors.clone();
+            mShared = false;
+        }
+        mCurrentColors[index] = color;
+        mPaletteVersion++;
+    }
+
     /** Reset a particular indexed color with the default color from the color theme. */
     public void reset(int index) {
-        mCurrentColors[index] = COLOR_SCHEME.mDefaultColors[index];
+        setColor(index, COLOR_SCHEME.mDefaultColors[index]);
     }
 
     /** Reset all indexed colors with the default color from the color theme. */
     public void reset() {
-        System.arraycopy(COLOR_SCHEME.mDefaultColors, 0, mCurrentColors, 0, TextStyle.NUM_INDEXED_COLORS);
+        if (mShared) {
+            mCurrentColors = COLOR_SCHEME.mDefaultColors.clone();
+            mShared = false;
+        } else {
+            System.arraycopy(COLOR_SCHEME.mDefaultColors, 0, mCurrentColors, 0, TextStyle.NUM_INDEXED_COLORS);
+        }
+        mPaletteVersion++;
         System.arraycopy(COLOR_SCHEME.mDefaultColors, 0, mAppliedDefaultColors, 0, TextStyle.NUM_INDEXED_COLORS);
     }
 
@@ -84,7 +111,7 @@ public final class TerminalColors {
     /** Try parse a color from a text parameter and into a specified index. */
     public void tryParseColor(int intoIndex, String textParameter) {
         int c = parse(textParameter);
-        if (c != 0) mCurrentColors[intoIndex] = c;
+        if (c != 0) setColor(intoIndex, c);
     }
 
     /**

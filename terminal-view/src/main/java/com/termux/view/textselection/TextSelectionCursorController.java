@@ -4,7 +4,6 @@ import android.content.ClipboardManager;
 import android.content.Context;
 import android.graphics.Rect;
 import android.os.SystemClock;
-import android.text.TextUtils;
 import android.view.ActionMode;
 import android.view.Menu;
 import android.view.MenuItem;
@@ -14,7 +13,7 @@ import android.view.View;
 import androidx.annotation.Nullable;
 
 import com.termux.terminal.TerminalBuffer;
-import com.termux.terminal.WcWidth;
+import com.termux.terminal.TerminalRow;
 import com.termux.view.R;
 import com.termux.view.TerminalView;
 
@@ -34,6 +33,10 @@ public class TextSelectionCursorController implements CursorController {
     private long mShowStartTime = SystemClock.uptimeMillis();
 
     private final int mHandleHeight;
+    private final int[] mWindowOrigin = new int[2];
+    private final Rect mLastPositions = new Rect();
+    private final Rect mLastClip = new Rect(), mClip = new Rect();
+    private boolean mWasDragging;
     private int mSelX1 = -1, mSelX2 = -1, mSelY1 = -1, mSelY2 = -1;
 
     private ActionMode mActionMode;
@@ -53,8 +56,7 @@ public class TextSelectionCursorController implements CursorController {
     public void show(MotionEvent event) {
         finish();
         setInitialTextSelectionPosition(event);
-        mStartHandle.positionAtCursor(mSelX1, mSelY1, true);
-        mEndHandle.positionAtCursor(mSelX2 + 1, mSelY2, true);
+        positionHandles(true);
 
         mShowStartTime = SystemClock.uptimeMillis();
         mSelectionState = SelectionState.JUST_SHOWN;
@@ -101,12 +103,26 @@ public class TextSelectionCursorController implements CursorController {
         if (mSelectionState == SelectionState.JUST_SHOWN &&
             SystemClock.uptimeMillis() - mShowStartTime >= 300) mSelectionState = SelectionState.ACTIVE;
 
-        mStartHandle.positionAtCursor(mSelX1, mSelY1, false);
-        mEndHandle.positionAtCursor(mSelX2 + 1, mSelY2, false);
+        if (positionHandles(false) && mActionMode != null) mActionMode.invalidate();
+    }
 
-        if (mActionMode != null) {
-            mActionMode.invalidate();
-        }
+    private boolean positionHandles(boolean force) {
+        // A pane may move or become clipped without either terminal coordinate changing.
+        terminalView.getLocationInWindow(mWindowOrigin);
+        if (!terminalView.getLocalVisibleRect(mClip)) mClip.setEmpty();
+        int x1 = mWindowOrigin[0] + terminalView.getPointX(mSelX1);
+        int x2 = mWindowOrigin[0] + terminalView.getPointX(mSelX2 + 1);
+        int y1 = mWindowOrigin[1] + terminalView.getPointY(mSelY1 + 1);
+        int y2 = mWindowOrigin[1] + terminalView.getPointY(mSelY2 + 1);
+        boolean dragging = mStartHandle.isDragging() || mEndHandle.isDragging();
+        if (!force && dragging == mWasDragging && mLastPositions.left == x1 && mLastPositions.right == x2 &&
+            mLastPositions.top == y1 && mLastPositions.bottom == y2 && mLastClip.equals(mClip)) return false;
+        mLastPositions.set(x1, y1, x2, y2);
+        mLastClip.set(mClip);
+        mWasDragging = dragging;
+        mStartHandle.positionAtCursor(mSelX1, mSelY1, force);
+        mEndHandle.positionAtCursor(mSelX2 + 1, mSelY2, force);
+        return true;
     }
 
     public void setInitialTextSelectionPosition(MotionEvent event) {
@@ -115,15 +131,20 @@ public class TextSelectionCursorController implements CursorController {
         mSelY1 = mSelY2 = columnAndRow[1];
 
         TerminalBuffer screen = terminalView.mEmulator.getScreen();
-        if (!" ".equals(screen.getSelectedText(mSelX1, mSelY1, mSelX1, mSelY1))) {
-            // Selecting something other than whitespace. Expand to word.
-            while (mSelX1 > 0 && !"".equals(screen.getSelectedText(mSelX1 - 1, mSelY1, mSelX1 - 1, mSelY1))) {
-                mSelX1--;
-            }
-            while (mSelX2 < terminalView.mEmulator.mColumns - 1 && !"".equals(screen.getSelectedText(mSelX2 + 1, mSelY1, mSelX2 + 1, mSelY1))) {
-                mSelX2++;
-            }
-        }
+        TerminalRow line = screen.getRowIfAllocated(screen.externalToInternalRow(mSelY1));
+        int last = terminalView.mEmulator.mColumns - 1;
+        if (line == null || mSelX1 < 0 || mSelX1 > last || isSpace(line, mSelX1)) return;
+
+        // Match single-cell selection: a wrapped right margin preserves trailing spaces.
+        // The row index makes each neighbor lookup O(1), including wide/combining cells.
+        boolean wrapped = screen.getLineWrap(mSelY1);
+        while (mSelX1 > 0 && !isSpace(line, mSelX1 - 1)) mSelX1--;
+        while (mSelX2 < last && ((wrapped && mSelX2 + 1 == last) || !isSpace(line, mSelX2 + 1))) mSelX2++;
+    }
+
+    private static boolean isSpace(TerminalRow line, int column) {
+        int start = line.findStartOfColumn(column);
+        return line.mText[start] == ' ' && line.findStartOfColumn(column + 1) == start + 1;
     }
     
     public void setActionModeCallBacks() {
@@ -289,40 +310,23 @@ public class TextSelectionCursorController implements CursorController {
                 terminalView.setTopRow(topRow);
             }
 
-            mSelX2 = getValidCurX(screen, mSelY2, mSelX2);
+            mSelX2 = getValidEndX(screen, mSelY2, mSelX2);
         }
 
         terminalView.invalidate();
     }
 
     private int getValidCurX(TerminalBuffer screen, int cy, int cx) {
-        String line = screen.getSelectedText(0, cy, cx, cy);
-        if (!TextUtils.isEmpty(line)) {
-            int col = 0;
-            for (int i = 0, len = line.length(); i < len; i++) {
-                char ch1 = line.charAt(i);
-                if (ch1 == 0) {
-                    break;
-                }
+        // A start drag into the trailing half of a wide glyph snaps to its right edge.
+        if (cx <= 0 || cx >= terminalView.mEmulator.mColumns) return cx;
+        TerminalRow line = screen.getRowIfAllocated(screen.externalToInternalRow(cy));
+        return line != null && line.findStartOfColumn(cx) == line.findStartOfColumn(cx - 1) ? cx + 1 : cx;
+    }
 
-                int wc;
-                if (Character.isHighSurrogate(ch1) && i + 1 < len) {
-                    char ch2 = line.charAt(++i);
-                    wc = WcWidth.width(Character.toCodePoint(ch1, ch2));
-                } else {
-                    wc = WcWidth.width(ch1);
-                }
-
-                final int cend = col + wc;
-                if (cx > col && cx < cend) {
-                    return cend;
-                }
-                if (cend == col) {
-                    return col;
-                }
-                col = cend;
-            }
-        }
+    private int getValidEndX(TerminalBuffer screen, int cy, int cx) {
+        // mSelX2 is inclusive: the trailing half of a wide glyph is already its right edge,
+        // so never push past it into the following column.
+        if (cx < 0 || cx >= terminalView.mEmulator.mColumns) return cx;
         return cx;
     }
 

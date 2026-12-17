@@ -26,6 +26,7 @@ public class TerminalToolbarViewPager extends ViewPager {
     }
 
     public void setRowHeight(int height) {
+        if (rowHeight == height) return;
         rowHeight = height;
         requestLayout();
     }
@@ -38,15 +39,22 @@ public class TerminalToolbarViewPager extends ViewPager {
 
     @Override
     protected void onMeasure(int widthSpec, int heightSpec) {
-        // ViewPager populates its pages during measurement.
-        super.onMeasure(widthSpec, heightSpec);
         ExtraKeysView keys = findViewById(R.id.terminal_toolbar_extra_keys);
-        if (keys == null || rowHeight == 0) return;
+        boolean populate = keys == null;
+        if (populate || rowHeight == 0) {
+            // ViewPager creates its pages during the first measurement.
+            super.onMeasure(widthSpec, heightSpec);
+            if (rowHeight == 0) return;
+            keys = findViewById(R.id.terminal_toolbar_extra_keys);
+            if (keys == null) return;
+        }
         keys.setCompactSingleRow(compactHeight);
         keys.fitRows(MeasureSpec.getSize(widthSpec));
         int height = rowHeight * keys.getRowCount();
         getLayoutParams().height = height;
-        super.onMeasure(widthSpec, MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY));
+        int exactHeight = MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY);
+        if (!populate || exactHeight != heightSpec || keys.isLayoutRequested())
+            super.onMeasure(widthSpec, exactHeight);
     }
 
     public static class PageAdapter extends PagerAdapter {

@@ -15,6 +15,7 @@ import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.io.OutputStreamWriter;
+import java.util.Objects;
 
 /** The client socket for {@link LocalSocketManager}. */
 public class LocalClientSocket implements Closeable {
@@ -121,6 +122,10 @@ public class LocalClientSocket implements Closeable {
      * error {@link String}, otherwise {@code null}.
      */
     public Error read(@NonNull byte[] data, MutableInt bytesRead) {
+        return read(data, 0, data.length, true, bytesRead);
+    }
+
+    private Error read(byte[] data, int offset, int length, boolean readAll, MutableInt bytesRead) {
         bytesRead.value = 0;
 
         if (mFD < 0) {
@@ -129,8 +134,7 @@ public class LocalClientSocket implements Closeable {
         }
 
         JniResult result = LocalSocketManager.read(mLocalSocketRunConfig.getLogTitle() + " (client)",
-            mFD, data,
-            mLocalSocketRunConfig.getDeadline() > 0 ? mCreationTime + mLocalSocketRunConfig.getDeadline() : 0);
+            mFD, data, offset, length, deadline(), readAll);
         if (result == null || result.retval != 0) {
             return LocalSocketErrno.ERRNO_READ_DATA_FROM_CLIENT_SOCKET_FAILED.getError(
                 mLocalSocketRunConfig.getTitle(), JniResult.getErrorString(result));
@@ -156,14 +160,22 @@ public class LocalClientSocket implements Closeable {
      * error {@link String}, otherwise {@code null}.
      */
     public Error send(@NonNull byte[] data) {
+        return send(data, 0, data.length);
+    }
+
+    private long deadline() {
+        long deadline = mLocalSocketRunConfig.getDeadline();
+        return deadline > 0 ? mCreationTime + deadline : 0;
+    }
+
+    private Error send(byte[] data, int offset, int length) {
         if (mFD < 0) {
             return LocalSocketErrno.ERRNO_USING_CLIENT_SOCKET_WITH_INVALID_FD.getError(mFD,
                 mLocalSocketRunConfig.getTitle());
         }
 
         JniResult result = LocalSocketManager.send(mLocalSocketRunConfig.getLogTitle() + " (client)",
-            mFD, data,
-            mLocalSocketRunConfig.getDeadline() > 0 ? mCreationTime + mLocalSocketRunConfig.getDeadline() : 0);
+            mFD, data, offset, length, deadline());
         if (result == null || result.retval != 0) {
             return LocalSocketErrno.ERRNO_SEND_DATA_TO_CLIENT_SOCKET_FAILED.getError(
                 mLocalSocketRunConfig.getTitle(), JniResult.getErrorString(result));
@@ -412,36 +424,19 @@ public class LocalClientSocket implements Closeable {
 
         @Override
         public int read() throws IOException {
-            MutableInt bytesRead = new MutableInt(0);
-            Error error = LocalClientSocket.this.read(mBytes, bytesRead);
-            if (error != null) {
-                throw new IOException(error.getErrorMarkdownString());
-            }
-
-            if (bytesRead.value == 0) {
-                return -1;
-            }
-
-            return mBytes[0];
+            return read(mBytes, 0, 1) < 0 ? -1 : mBytes[0] & 0xff;
         }
 
         @Override
-        public int read(byte[] bytes) throws IOException {
-            if (bytes == null) {
-                throw new NullPointerException("Read buffer can't be null");
-            }
+        public int read(byte[] bytes, int offset, int length) throws IOException {
+            Objects.checkFromIndexSize(offset, length, bytes.length);
+            if (length == 0) return 0;
 
-            MutableInt bytesRead = new MutableInt(0);
-            Error error = LocalClientSocket.this.read(bytes, bytesRead);
-            if (error != null) {
-                throw new IOException(error.getErrorMarkdownString());
-            }
-
-            if (bytesRead.value == 0) {
-                return -1;
-            }
-
-            return bytesRead.value;
+            // A peer may wait for our reply without closing its write end.
+            MutableInt count = new MutableInt(0);
+            Error error = LocalClientSocket.this.read(bytes, offset, length, false, count);
+            if (error != null) throw new IOException(error.getErrorMarkdownString());
+            return count.value == 0 ? -1 : count.value;
         }
 
         @Override
@@ -465,15 +460,14 @@ public class LocalClientSocket implements Closeable {
         public void write(int b) throws IOException {
             mBytes[0] = (byte) b;
 
-            Error error = LocalClientSocket.this.send(mBytes);
-            if (error != null) {
-                throw new IOException(error.getErrorMarkdownString());
-            }
+            write(mBytes, 0, 1);
         }
 
         @Override
-        public void write(byte[] bytes) throws IOException {
-            Error error = LocalClientSocket.this.send(bytes);
+        public void write(byte[] bytes, int offset, int length) throws IOException {
+            Objects.checkFromIndexSize(offset, length, bytes.length);
+            if (length == 0) return;
+            Error error = LocalClientSocket.this.send(bytes, offset, length);
             if (error != null) {
                 throw new IOException(error.getErrorMarkdownString());
             }

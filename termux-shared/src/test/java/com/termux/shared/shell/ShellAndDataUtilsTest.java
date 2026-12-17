@@ -24,6 +24,23 @@ public class ShellAndDataUtilsTest {
     public final TemporaryFolder tempFolder = new TemporaryFolder();
 
     @Test
+    public void unconsumedOutputBypassesLineDecodingAndClosesOnce() {
+        var bytes = new java.io.ByteArrayInputStream(new byte[1024 * 1024]) {
+            int transfers;
+            int closes;
+            @Override public long transferTo(java.io.OutputStream out) throws java.io.IOException {
+                transfers++;
+                return super.transferTo(out);
+            }
+            @Override public void close() { closes++; }
+        };
+        new StreamGobbler("discard", bytes, (StringBuilder) null, 0).run();
+        assertEquals(0, bytes.available());
+        assertEquals(1, bytes.transfers);
+        assertEquals(1, bytes.closes);
+    }
+
+    @Test
     public void testArgumentTokenizerTrailingBackslashInDoubleQuotes() {
         assertEquals(Collections.singletonList("abc\\"), ArgumentTokenizer.tokenize("\"abc\\"));
         assertEquals(Arrays.asList("one", "two\\"), ArgumentTokenizer.tokenize("one \"two\\"));

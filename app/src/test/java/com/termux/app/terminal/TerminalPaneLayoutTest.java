@@ -28,6 +28,41 @@ public class TerminalPaneLayoutTest extends TerminalPaneLayoutFixture {
     }
 
     @Test
+    public void dividerCoalescesMovesAndFlushesFinalPositionOnUpOrCancel() {
+        TerminalPaneLayout panes = layout(activities.build(Activity.class).setup().get());
+        panes.showSession(session("Agent"));
+        panes.openBeside(session("Tests"));
+        TestActivities.size(panes, 900, 1000);
+        panes.setSplitOrientation(LinearLayout.HORIZONTAL);
+        TestActivities.size(panes, 900, 1000);
+        panes.refreshTitles();
+        panes.setFraction(0.50001f);
+        assertFalse(panes.isLayoutRequested());
+
+        drag(panes, MotionEvent.ACTION_DOWN, 0.5f);
+        drag(panes, MotionEvent.ACTION_MOVE, 0.4f);
+        drag(panes, MotionEvent.ACTION_MOVE, 0.3f);
+        assertEquals(0.5f, panes.getFraction(), 0f);
+        Shadows.shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(32));
+        assertEquals(0.3f, panes.getFraction(), 0.001f);
+        drag(panes, MotionEvent.ACTION_MOVE, 0.6f);
+        drag(panes, MotionEvent.ACTION_UP, 0.7f);
+        assertEquals(0.7f, panes.getFraction(), 0.001f);
+        drag(panes, MotionEvent.ACTION_DOWN, 0.7f);
+        drag(panes, MotionEvent.ACTION_MOVE, 0.45f);
+        drag(panes, MotionEvent.ACTION_CANCEL, 0f);
+        assertEquals(0.45f, panes.getFraction(), 0.001f);
+    }
+
+    private static void drag(TerminalPaneLayout panes, int action, float fraction) {
+        int[] location = new int[2];
+        panes.getLocationOnScreen(location);
+        MotionEvent event = MotionEvent.obtain(0, 0, action, location[0] + panes.getWidth() * fraction, 0, 0);
+        panes.getChildAt(1).dispatchTouchEvent(event);
+        event.recycle();
+    }
+
+    @Test
     public void touchingFocusedPaneDoesNotRequestLayout() {
         TerminalPaneLayout panes = layout(activities.build(Activity.class).setup().get());
         panes.showSession(session("Agent"));

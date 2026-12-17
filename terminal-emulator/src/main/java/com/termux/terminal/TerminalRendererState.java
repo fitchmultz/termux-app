@@ -29,7 +29,7 @@ public interface TerminalRendererState {
      *
      * <p>Renderers read it on the session's main thread and must not mutate it. A live emulator's
      * buffer changes with parsing, resize, and screen switches; reacquire it for each render pass.
-     * The completed synchronized-output state retains copied rows but shares published image pixels.
+     * The completed synchronized-output state retains rows and published image pixels.
      * Retaining the buffer does not make live data a snapshot. A caller needing stable text beyond
      * the pass must copy the required text while on the owning thread.</p>
      */
@@ -39,8 +39,11 @@ public interface TerminalRendererState {
      * Borrows the state's color array. Callers must not modify it.
      *
      * <p>Read it with the screen on the session's main thread. The live palette changes as the
-     * emulator processes input; a completed synchronized-output state has its own palette copy.
+     * emulator processes input; a completed synchronized-output state retains the palette it captured.
      * Copy the array only when independent, stable colors are needed beyond the render pass.</p>
      */
     int[] getPalette();
+
+    /** Generation of the palette returned by this state, frozen for completed frames. */
+    long getPaletteVersion();
 }

@@ -14,6 +14,35 @@ import static org.junit.Assert.assertArrayEquals;
 
 public class ByteQueueAdmissionTest extends TestCase {
 
+    public void testGrowingInputRingPreservesWrappedBytesCapAndRelease() throws Exception {
+        int max = 4 * 1024 * 1024;
+        assertEquals(max, TerminalSession.MAX_PENDING_INPUT_BYTES);
+        TerminalSession session = new TerminalSession("", "", new String[0], new String[0], 4, null);
+        ByteQueue q = session.mTerminalToProcessIOQueue;
+        var storage = ByteQueue.class.getDeclaredField("mBuffer");
+        storage.setAccessible(true);
+        assertEquals(16 * 1024, ((byte[]) storage.get(q)).length);
+        byte[] data = new byte[max];
+        for (int i = 0; i < max; i++) data[i] = (byte) (i % 251);
+        assertTrue(q.write(data, 0, 16384));
+        assertEquals(16000, q.read(new byte[16000], false));
+        assertEquals(ByteQueue.WriteResult.ACCEPTED, q.tryWrite(data, 0, 16000));
+        ByteQueue.Reservation up = new ByteQueue.Reservation(q, 3);
+        assertEquals(ByteQueue.WriteResult.ACCEPTED, q.tryWriteAndReserve(data, 0, 1, up));
+        assertEquals(32 * 1024, ((byte[]) storage.get(q)).length);
+        byte[] head = new byte[16384];
+        assertEquals(head.length, q.read(head, false));
+        for (int i = 0; i < head.length; i++) assertEquals(data[(16000 + i) % head.length], head[i]);
+        assertEquals(ByteQueue.WriteResult.FULL, q.tryWrite(data, 1, max - 3));
+        assertEquals(ByteQueue.WriteResult.ACCEPTED, q.tryWrite(data, 1, max - 4));
+        assertEquals(ByteQueue.WriteResult.FULL, q.tryWrite(data, 0, 1));
+        assertEquals(ByteQueue.WriteResult.ACCEPTED, q.tryWriteReserved(data, max - 3, 3, up));
+        assertEquals(ByteQueue.WriteResult.FULL, q.tryWrite(data, 0, 1));
+        byte[] actual = new byte[max];
+        assertEquals(max, q.read(actual, false));
+        assertArrayEquals(data, actual);
+    }
+
     public void testTryWriteCopiesWrappedEventsAtomically() {
         ByteQueue q = new ByteQueue(6);
         byte[] source = {0, 1, 2, 3, 4};

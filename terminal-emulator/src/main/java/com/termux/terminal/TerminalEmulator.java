@@ -494,7 +494,8 @@ public final class TerminalEmulator implements TerminalRendererState {
     // a new link. The table is bounded: an id is only ever reused once no cell of either buffer holds it, so a cell
     // can never resolve to another link's address, and while every slot is live a new open prints with no link.
     static final int MAX_HYPERLINKS = 1024;
-    private final String[] mHyperlinkUris = new String[MAX_HYPERLINKS + 1];
+    private String[] mHyperlinkUris = new String[MAX_HYPERLINKS + 1];
+    private boolean mHyperlinkUrisShared;
     private final String[] mHyperlinkKeys = new String[MAX_HYPERLINKS + 1];
     private final HashMap<String, Integer> mHyperlinkIds = new HashMap<>();
     /** The link cells are printed under now, 0 for none. Not part of the pen SGR resets or DECSC saves. */
@@ -676,6 +677,11 @@ public final class TerminalEmulator implements TerminalRendererState {
     @Override
     public int[] getPalette() {
         return mColors.mCurrentColors;
+    }
+
+    @Override
+    public long getPaletteVersion() {
+        return mColors.getPaletteVersion();
     }
 
     /** State a renderer must use; immutable while a synchronized frame is in progress. */
@@ -919,7 +925,7 @@ public final class TerminalEmulator implements TerminalRendererState {
                 int limit = i + Math.min(length - i, mRightMargin - mCursorCol);
                 while (end < limit && buffer[end] >= 32 && buffer[end] < 127) end++;
 
-                TerminalRow row = mScreen.allocateFullLineIfNecessary(mScreen.externalToInternalRow(mCursorRow));
+                TerminalRow row = mScreen.ensureRowWritable(mScreen.externalToInternalRow(mCursorRow));
                 row.setAscii(mCursorCol, buffer, i, end - i, getStyle(), mHyperlinkId);
                 int lastAscii = buffer[end - 1];
                 mLastEmittedCodePoint = lastAscii;
@@ -945,6 +951,10 @@ public final class TerminalEmulator implements TerminalRendererState {
     }
 
     private void processByte(byte byteToProcess) {
+        if (byteToProcess >= 0 && mUtf8Decoder.isIdle()) {
+            processCodePoint(byteToProcess);
+            return;
+        }
         final int decoded = mUtf8Decoder.feed(byteToProcess);
         if (decoded == Utf8Decoder.NEED_MORE) return;
         if (decoded == Utf8Decoder.REPROCESS) {
@@ -3504,6 +3514,14 @@ public final class TerminalEmulator implements TerminalRendererState {
         mHyperlinkId = existing != null ? existing : allocateHyperlink(key, uri);
     }
 
+    private void setHyperlinkUri(int id, String uri) {
+        if (mHyperlinkUrisShared) {
+            mHyperlinkUris = mHyperlinkUris.clone();
+            mHyperlinkUrisShared = false;
+        }
+        mHyperlinkUris[id] = uri;
+    }
+
     private int allocateHyperlink(String key, String uri) {
         mHyperlinkOpensSinceSweep++;
         int id = freeHyperlink();
@@ -3515,7 +3533,7 @@ public final class TerminalEmulator implements TerminalRendererState {
             id = freeHyperlink();
         }
         if (id == 0) return 0;
-        mHyperlinkUris[id] = uri;
+        setHyperlinkUri(id, uri);
         mHyperlinkKeys[id] = key;
         if (key != null) mHyperlinkIds.put(key, id);
         mNextHyperlink = id % MAX_HYPERLINKS + 1;
@@ -3541,7 +3559,7 @@ public final class TerminalEmulator implements TerminalRendererState {
         for (int id = 1; id <= MAX_HYPERLINKS; id++) {
             if (live[id] || mHyperlinkUris[id] == null) continue;
             if (mHyperlinkKeys[id] != null) mHyperlinkIds.remove(mHyperlinkKeys[id]);
-            mHyperlinkUris[id] = null;
+            setHyperlinkUri(id, null);
             mHyperlinkKeys[id] = null;
         }
     }
@@ -4194,6 +4212,7 @@ public final class TerminalEmulator implements TerminalRendererState {
         private final boolean mCursorVisible;
         private final TerminalBuffer mScreen;
         private final int[] mPalette;
+        private final long mPaletteVersion;
         private final String[] mHyperlinkUris;
 
         CompletedScreenSnapshot(TerminalEmulator emulator) {
@@ -4205,8 +4224,10 @@ public final class TerminalEmulator implements TerminalRendererState {
             mReverseVideo = emulator.isReverseVideo();
             mCursorVisible = emulator.shouldCursorBeVisible();
             mScreen = emulator.mScreen.snapshotVisibleScreen();
-            mPalette = Arrays.copyOf(emulator.mColors.mCurrentColors, emulator.mColors.mCurrentColors.length);
-            mHyperlinkUris = emulator.mHyperlinkUris.clone();
+            mPalette = emulator.mColors.snapshotPalette();
+            mPaletteVersion = emulator.getPaletteVersion();
+            mHyperlinkUris = emulator.mHyperlinkUris;
+            emulator.mHyperlinkUrisShared = true;
         }
 
         @Override
@@ -4235,6 +4256,9 @@ public final class TerminalEmulator implements TerminalRendererState {
 
         @Override
         public int[] getPalette() { return mPalette; }
+
+        @Override
+        public long getPaletteVersion() { return mPaletteVersion; }
     }
 
     /** http://www.vt100.net/docs/vt510-rm/DECSC */

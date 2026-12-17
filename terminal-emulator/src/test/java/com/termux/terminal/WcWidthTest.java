@@ -9,6 +9,18 @@ public class WcWidthTest extends TestCase {
 		assertEquals(expectedWidth, wcWidth);
 	}
 
+	public void testAllUnicodeWidthsMatchIntervalsAndBoundedVariationLookahead() {
+		for (int cp = 0; cp <= Character.MAX_CODE_POINT; cp++) {
+			if (WcWidth.width(cp) != WcWidth.intervalWidth(cp)) fail("U+" + Integer.toHexString(cp));
+		}
+		for (String glyph : new String[]{"❤", "1", "🖥"}) {
+			char[] sequence = (glyph + "\ufe0f").toCharArray();
+			assertEquals(1, WcWidth.width(sequence, 0, glyph.length()));
+			assertEquals(2, WcWidth.width(sequence, 0, sequence.length));
+		}
+		assertEquals(1, WcWidth.width("A\ufe0f".toCharArray(), 0));
+	}
+
 	public void testPrintableAscii() {
 		for (int i = 0x20; i <= 0x7E; i++) {
 			assertWidthIs(1, i);
