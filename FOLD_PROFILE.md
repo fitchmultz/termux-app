@@ -11,7 +11,7 @@ Layouts adapt to actual window geometry and font scale with no device-model allo
 
 The integrated Fold profile:
 - identifies itself as `Termux Fold` version `0.119.0-fold.20` with monotonic version code `2026113020`;
-- packages only `arm64-v8a` with the `apt-android-7` bootstrap (`minSdk 24`, `compileSdk 37.2`, Java 21 toolchain / Java 17 bytecode, `targetSdk 28` retained for direct prefix `execve()`);
+- packages only `arm64-v8a` with the `apt-android-7` bootstrap (`minSdk 24`, `compileSdk 37.2`, Java 21 toolchain / Java 17 bytecode, [`targetSdk 28`](docs/TARGET_SDK.md) retained for direct prefix `execve()`);
 - enables character-based terminal input for Samsung Keyboard while keeping the soft keyboard closed on app return or session switches (`show-soft-keyboard-on-navigation = true` restores automatic requests);
 - follows Android DayNight mode (Catppuccin Latte in light mode, Termux dark in dark mode; `night-mode = system|true|false`) unless `~/.termux/colors.properties` overrides it (use Pi's `system` theme to follow);
 - places the full-height session drawer at logical `end` (right), keeps compact right-aligned extra keys with an in-app control editor, and provides a collapsible multiline **Evidence Dock** above the toolbar;
@@ -26,3 +26,8 @@ Fresh installations extract a locked offline ARM64 bootstrap ([tools/bootstrap/R
 ## Installation boundary
 
 PR integration, signed APK creation ([docs/CI_RUNNER.md](docs/CI_RUNNER.md#creating-a-signed-update)), and physical device installation are separate owner-controlled steps. Before installing an update, checkpoint active work and verify signing certificate continuity, encrypted data backup readiness, and a strictly higher `versionCode`. Choose **Update** (never uninstall, which deletes `/data/data/com.termux`); recovery from a bad release requires a higher-`versionCode` roll-forward or prepared backup restore.
+
+After updating on Fold 8 (cover + unfolded), spot-check:
+- Adaptive extra keys (2 rows normal, 1 compact scrollable row under tight landscape + IME height; `NEXT`, `DRAWER`, `KEYBOARD`, swipe-up `PGUP`/`PGDN`/`Compose`).
+- Direct Samsung terminal typing + Evidence Dock multiline swipe composition, `Insert` vs `Send ↵`, and native `Paste`.
+- Pi fullscreen streaming/scrolling, native split panes across fold/unfold, and `tmux` reattach.
