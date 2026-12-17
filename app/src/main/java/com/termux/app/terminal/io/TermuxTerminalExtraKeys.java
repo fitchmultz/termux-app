@@ -1,16 +1,22 @@
 package com.termux.app.terminal.io;
 
+import android.view.KeyEvent;
 import android.view.View;
+import android.widget.EditText;
 
 import androidx.annotation.NonNull;
 import androidx.drawerlayout.widget.DrawerLayout;
 
+import com.google.android.material.button.MaterialButton;
 import com.termux.app.TermuxActivity;
 import com.termux.app.terminal.TermuxTerminalSessionActivityClient;
 import com.termux.app.terminal.TermuxTerminalViewClient;
 import com.termux.shared.logger.Logger;
+import com.termux.shared.termux.extrakeys.ExtraKeyButton;
 import com.termux.shared.termux.extrakeys.ExtraKeysConstants;
 import com.termux.shared.termux.extrakeys.ExtraKeysInfo;
+import com.termux.shared.termux.extrakeys.ExtraKeysView;
+import com.termux.shared.termux.extrakeys.SpecialButton;
 import com.termux.shared.termux.settings.properties.TermuxPropertyConstants;
 import com.termux.shared.termux.settings.properties.TermuxSharedProperties;
 import com.termux.shared.termux.terminal.io.TerminalExtraKeys;
@@ -21,6 +27,7 @@ import org.json.JSONException;
 
 public class TermuxTerminalExtraKeys extends TerminalExtraKeys {
 
+    public static final String ACTION_FOCUS_PAIRED = "FOCUS_PAIRED";
     private ExtraKeysInfo mExtraKeysInfo;
     private boolean adaptiveLayout;
     private String layoutJson;
@@ -98,9 +105,65 @@ public class TermuxTerminalExtraKeys extends TerminalExtraKeys {
         return mExtraKeysInfo;
     }
 
+    /** Repeats and latched modifiers belong to the input target that started them. */
+    public void onComposeFocusChanged() {
+        ExtraKeysView keys = mActivity.getExtraKeysView();
+        if (keys == null) return;
+        keys.stopScheduledExecutors();
+        for (SpecialButton key : keys.getSpecialButtons().keySet()) {
+            keys.readSpecialButton(key, true);
+            if (Boolean.TRUE.equals(keys.readSpecialButton(key, false))) {
+                // Long-press locks survive a read. Reset their state and styling together.
+                keys.setSpecialButtons(keys.getDefaultSpecialButtons(keys));
+                keys.reload(mExtraKeysInfo);
+                break;
+            }
+        }
+    }
+
+    @Override
+    public void onExtraKeyButtonClick(View view, ExtraKeyButton info, MaterialButton button) {
+        if (info.isMacro() && mActivity.getFocusedComposeEditor() != null) {
+            // Handle the navigation shortcuts as actions, never as a stream of synthetic PTY keys.
+            switch (info.getKey()) {
+                case "CTRL ALT DOWN" -> mTermuxTerminalSessionActivityClient.switchToSession(true);
+                case "CTRL ALT UP" -> mTermuxTerminalSessionActivityClient.switchToSession(false);
+                case "CTRL ALT TAB" -> mActivity.getTerminalPanes().focusPairedPane();
+            }
+            return;
+        }
+        super.onExtraKeyButtonClick(view, info, button);
+    }
+
+    private static void editDraft(EditText editor, String key) {
+        switch (key) {
+            case ExtraKeysConstants.ACTION_PASTE -> editor.onTextContextMenuItem(android.R.id.pasteAsPlainText);
+            case "ENTER", "TAB" -> {
+                int start = editor.getSelectionStart(), end = editor.getSelectionEnd();
+                editor.getText().replace(Math.min(start, end), Math.max(start, end), key.equals("ENTER") ? "\n" : "\t");
+            }
+            case "BACKSPACE", "BKSP", "DEL", "LEFT", "RIGHT", "UP", "DOWN", "HOME", "END", "PGUP", "PGDN", "SPACE" -> {
+                int code = ExtraKeysConstants.PRIMARY_KEY_CODES_FOR_STRINGS.get(key.equals("BACKSPACE") ? "BKSP" : key);
+                editor.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, code));
+                editor.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, code));
+            }
+            default -> {
+                if (!ExtraKeysConstants.PRIMARY_KEY_CODES_FOR_STRINGS.containsKey(key)) {
+                    int start = editor.getSelectionStart(), end = editor.getSelectionEnd();
+                    if (start >= 0 && end >= 0) {
+                        editor.getText().replace(Math.min(start, end), Math.max(start, end), key);
+                    }
+                }
+            }
+        }
+    }
+
     @Override
     public void onTerminalExtraKeyButtonClick(View view, String key, boolean ctrlDown, boolean altDown, boolean shiftDown, boolean fnDown) {
-        if (ExtraKeysConstants.ACTION_NEW_SESSION.equals(key)) {
+        EditText editor = mActivity.getFocusedComposeEditor();
+        if (ACTION_FOCUS_PAIRED.equals(key)) {
+            mActivity.getTerminalPanes().focusPairedPane();
+        } else if (ExtraKeysConstants.ACTION_NEW_SESSION.equals(key)) {
             mTermuxTerminalSessionActivityClient.addNewSession(false, null);
         } else if (ExtraKeysConstants.ACTION_KEYBOARD.equals(key)) {
             if(mTermuxTerminalViewClient != null)
@@ -112,11 +175,13 @@ public class TermuxTerminalExtraKeys extends TerminalExtraKeys {
                 drawerLayout.closeDrawer(drawerGravity);
             else
                 drawerLayout.openDrawer(drawerGravity);
+        } else if (ExtraKeysConstants.ACTION_TEXTBAR.equals(key)) {
+            mActivity.toggleTerminalToolbarTextInput();
+        } else if (editor != null) {
+            if (!ctrlDown && !altDown && !fnDown) editDraft(editor, key);
         } else if (ExtraKeysConstants.ACTION_PASTE.equals(key)) {
             if(mTermuxTerminalSessionActivityClient != null)
                 mTermuxTerminalSessionActivityClient.onPasteTextFromClipboard(null);
-        } else if (ExtraKeysConstants.ACTION_TEXTBAR.equals(key)) {
-            mActivity.toggleTerminalToolbarTextInput();
         } else if (ExtraKeysConstants.ACTION_SCROLL.equals(key)) {
             TerminalView terminalView = mTermuxTerminalViewClient.getActivity().getTerminalView();
             if (terminalView != null && terminalView.mEmulator != null)

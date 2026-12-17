@@ -42,7 +42,8 @@ public class SystemEventReceiver extends BroadcastReceiver {
     @Override
     public void onReceive(@NonNull Context context, @Nullable Intent intent) {
         if (intent == null) return;
-        Logger.logDebug(LOG_TAG, "Intent Received:\n" + IntentUtils.getIntentString(intent));
+        if (Logger.getLogLevel() >= Logger.LOG_LEVEL_DEBUG)
+            Logger.logDebug(LOG_TAG, "Intent Received:\n" + IntentUtils.getIntentString(intent));
 
         String action = intent.getAction();
         if (action == null) return;

@@ -93,8 +93,9 @@ public class AmSocketServer {
 
         String amCommandString = data.toString();
 
-        Logger.logVerbose(LOG_TAG, "am command received from peer " + clientSocket.getPeerCred().getMinimalString() +
-            "\nam command: `" + amCommandString + "`");
+        if (Logger.getLogLevel() >= Logger.LOG_LEVEL_VERBOSE)
+            Logger.logVerbose(LOG_TAG, "am command received from peer " + clientSocket.getPeerCred().getMinimalString() +
+                "\nam command: `" + amCommandString + "`");
 
         // Parse am command string and convert it to a list of arguments
         List<String> amCommandList = new ArrayList<>();
@@ -106,8 +107,9 @@ public class AmSocketServer {
 
         String[] amCommandArray = amCommandList.toArray(new String[0]);
 
-        Logger.logDebug(LOG_TAG, "am command received from peer " + clientSocket.getPeerCred().getMinimalString() +
-            "\n" + ExecutionCommand.getArgumentsLogString("am command", amCommandArray));
+        if (Logger.getLogLevel() >= Logger.LOG_LEVEL_DEBUG)
+            Logger.logDebug(LOG_TAG, "am command received from peer " + clientSocket.getPeerCred().getMinimalString() +
+                "\n" + ExecutionCommand.getArgumentsLogString("am command", amCommandArray));
 
         AmSocketServerRunConfig amSocketServerRunConfig = (AmSocketServerRunConfig) localSocketManager.getLocalSocketRunConfig();
 
@@ -251,7 +253,6 @@ public class AmSocketServer {
         public void onClientAccepted(@NonNull LocalSocketManager localSocketManager,
                                      @NonNull LocalClientSocket clientSocket) {
             AmSocketServer.processAmClient(localSocketManager, clientSocket);
-            super.onClientAccepted(localSocketManager, clientSocket);
         }
 
     }

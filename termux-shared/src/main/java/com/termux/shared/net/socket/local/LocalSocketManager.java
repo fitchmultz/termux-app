@@ -72,7 +72,8 @@ public class LocalSocketManager {
      * Create the {@link LocalServerSocket} and start listening for new {@link LocalClientSocket}.
      */
     public synchronized Error start() {
-        Logger.logDebugExtended(LOG_TAG, "start\n" + mLocalSocketRunConfig);
+        if (Logger.getLogLevel() >= Logger.LOG_LEVEL_DEBUG)
+            Logger.logDebugExtended(LOG_TAG, "start\n" + mLocalSocketRunConfig);
 
         if (mState == State.CLOSED)
             return LocalSocketErrno.ERRNO_SERVER_SOCKET_ALREADY_CLOSED.getError(mLocalSocketRunConfig.getTitle());
@@ -85,7 +86,8 @@ public class LocalSocketManager {
                 localSocketLibraryLoaded = true;
             } catch (Throwable t) {
                 Error error = LocalSocketErrno.ERRNO_START_LOCAL_SOCKET_LIB_LOAD_FAILED_WITH_EXCEPTION.getError(t, LOCAL_SOCKET_LIBRARY,  t.getMessage());
-                Logger.logErrorExtended(LOG_TAG, error.getErrorLogString());
+                if (Logger.getLogLevel() >= Logger.LOG_LEVEL_NORMAL)
+                    Logger.logErrorExtended(LOG_TAG, error.getErrorLogString());
                 return error;
             }
         }
@@ -100,7 +102,8 @@ public class LocalSocketManager {
      */
     public synchronized Error stop() {
         if (mState == State.RUNNING) {
-            Logger.logDebugExtended(LOG_TAG, "stop\n" + mLocalSocketRunConfig);
+            if (Logger.getLogLevel() >= Logger.LOG_LEVEL_DEBUG)
+                Logger.logDebugExtended(LOG_TAG, "stop\n" + mLocalSocketRunConfig);
             mState = State.CLOSED;
             return mServerSocket.stop();
         }
@@ -186,9 +189,7 @@ public class LocalSocketManager {
         try {
             return acceptNative(serverTitle, fd);
         } catch (Throwable t) {
-            String message = "Exception in acceptNative()";
-            Logger.logStackTraceWithMessage(LOG_TAG, message, t);
-            return new JniResult(message, t);
+            return new JniResult("Exception in acceptNative()", t);
         }
     }
 
@@ -342,33 +343,49 @@ public class LocalSocketManager {
         onError(null, error);
     }
 
-    /** Wrapper to call {@link ILocalSocketManager#onError(LocalSocketManager, LocalClientSocket, Error)} in a new thread. */
+    /** Report on the calling thread: retries must not create more workers under resource pressure. */
     public void onError(@Nullable LocalClientSocket clientSocket, @NonNull Error error) {
-        startLocalSocketManagerClientThread(() ->
-            mLocalSocketManagerClient.onError(this, clientSocket, error));
+        try {
+            mLocalSocketManagerClient.onError(this, clientSocket, error);
+        } catch (RuntimeException e) {
+            // A failed notification must not terminate the listener or trigger another notification.
+            Logger.logStackTraceWithMessage(LOG_TAG, "Socket error reporting failed", e);
+        }
     }
 
-    /** Wrapper to call {@link ILocalSocketManager#onDisallowedClientConnected(LocalSocketManager, LocalClientSocket, Error)} in a new thread. */
     public void onDisallowedClientConnected(@NonNull LocalClientSocket clientSocket, @NonNull Error error) {
-        startLocalSocketManagerClientThread(() ->
-            mLocalSocketManagerClient.onDisallowedClientConnected(this, clientSocket, error));
+        mLocalSocketManagerClient.onDisallowedClientConnected(this, clientSocket, error);
     }
 
-    /** Wrapper to call {@link ILocalSocketManager#onClientAccepted(LocalSocketManager, LocalClientSocket)} in a new thread. */
+    /** Takes ownership even on setup or dispatch failure. Only a started worker inherits the socket. */
     public void onClientAccepted(@NonNull LocalClientSocket clientSocket) {
-        startLocalSocketManagerClientThread(() ->
-            mLocalSocketManagerClient.onClientAccepted(this, clientSocket));
+        boolean dispatched = false;
+        try {
+            if (isClosed() || Thread.currentThread().isInterrupted()) return;
+            Error error = clientSocket.setReadTimeout();
+            if (error == null) error = clientSocket.setWriteTimeout();
+            if (error != null) {
+                onError(clientSocket, error);
+                return;
+            }
+
+            startLocalSocketManagerClientThread(() -> {
+                try {
+                    mLocalSocketManagerClient.onClientAccepted(this, clientSocket);
+                } finally {
+                    clientSocket.closeClientSocket(true);
+                }
+            });
+            dispatched = true;
+        } finally {
+            if (!dispatched) clientSocket.closeClientSocket(true);
+        }
     }
 
-    /** All client accept logic must be run on separate threads so that incoming client acceptance is not blocked. */
     public void startLocalSocketManagerClientThread(@NonNull Runnable runnable) {
         Thread thread = new Thread(runnable);
         thread.setUncaughtExceptionHandler(getLocalSocketManagerClientThreadUEH());
-        try {
-            thread.start();
-        } catch (Exception e) {
-            Logger.logStackTraceWithMessage(LOG_TAG, "LocalSocketManagerClientThread start failed", e);
-        }
+        thread.start();
     }
 
 

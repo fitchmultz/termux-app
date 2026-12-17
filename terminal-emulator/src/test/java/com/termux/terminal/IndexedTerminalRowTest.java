@@ -117,7 +117,7 @@ public class IndexedTerminalRowTest extends TestCase {
         assertNull(buffer.getRowIfAllocated(2));
     }
 
-    public void testReflowKeepsWideMarkStyleAndStopsAtCursorBase() {
+    public void testReflowKeepsWideMarkStyleAndCursorCluster() {
         TerminalBuffer buffer = new TerminalBuffer(5, 10, 2);
         buffer.setChar(0, 1, '日', 7, 1);
         buffer.setChar(1, 1, 0x301, 7);
@@ -125,6 +125,6 @@ public class IndexedTerminalRowTest extends TestCase {
         buffer.setChar(2, 1, 0x301, 3);
         int[] cursor = {2, 1};
         buffer.resize(4, 2, 10, cursor, 0, false);
-        assertRow(buffer.getRowIfAllocated(1), "日\u0301a ", new long[]{7,7,3,0}, new int[]{1,1,2,0}, false);
+        assertRow(buffer.getRowIfAllocated(1), "日\u0301a\u0301 ", new long[]{7,7,3,0}, new int[]{1,1,2,0}, false);
     }
 }

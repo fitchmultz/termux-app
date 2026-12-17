@@ -201,6 +201,7 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
     private static final String ARG_TERMINAL_TOOLBAR_TEXT_INPUT = "terminal_toolbar_text_input";
     private static final String ARG_TERMINAL_TOOLBAR_TEXT_INPUT_VISIBLE = "terminal_toolbar_text_input_visible";
     private static final String ARG_ACTIVITY_RECREATED = "activity_recreated";
+    static final String EXTRA_INSPECT_SESSION = "com.termux.INSPECT_SESSION";
 
     private static final String LOG_TAG = "TermuxActivity";
 
@@ -321,6 +322,7 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
 
         if (mTermuxTerminalSessionActivityClient != null)
             mTermuxTerminalSessionActivityClient.onStart();
+        if (mTermuxService != null) mTermuxService.sessionInspected(getCurrentSession());
 
         if (mTermuxTerminalViewClient != null)
             mTermuxTerminalViewClient.onStart();
@@ -375,7 +377,7 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
 
         mLifecycle = Lifecycle.CREATED;
         TermuxInstaller.detachBootstrapObserver(this);
-        if (mTermuxService != null) mTermuxService.mWorkbenchState = saveWorkbench();
+        if (mTermuxService != null) mTermuxService.saveWorkbench(mTermuxTerminalSessionActivityClient, saveWorkbench());
         if (mEvidenceDock != null) mEvidenceDock.onStop();
 
         if (mTermuxTerminalSessionActivityClient != null)
@@ -441,15 +443,17 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         mTermuxService = ((TermuxService.LocalBinder) service).service;
 
         setTermuxSessionsListView();
+        final Intent intent = getIntent();
+        setIntent(null);
+        TerminalSession requested = mTermuxService.takeRequestedSession();
+        TerminalSession inspection = inspectionTarget(intent);
+        if (inspection != null) requested = inspection;
         Bundle workspace = mSavedWorkbench != null ? mSavedWorkbench : mTermuxService.mWorkbenchState;
         if (workspace != null) {
-            mTerminalPanes.restoreState(workspace.getBundle("panes"), mTermuxService::getTerminalSessionForHandle);
+            mTerminalPanes.restoreState(workspace.getBundle("panes"), mTermuxService::getTerminalSessionForHandle, requested);
             if (mSavedWorkbench == null) mEvidenceDock.restoreState(workspace);
         }
         mSavedWorkbench = null;
-
-        final Intent intent = getIntent();
-        setIntent(null);
 
         if (mTermuxService.isTermuxSessionsEmpty()) {
             if (isVisible()) {
@@ -481,7 +485,8 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
                 boolean isFailSafe = intent.getBooleanExtra(TERMUX_ACTIVITY.EXTRA_FAILSAFE_SESSION, false);
                 mTermuxTerminalSessionActivityClient.addNewSession(isFailSafe, null);
             } else if (getCurrentSession() == null) {
-                mTermuxTerminalSessionActivityClient.setCurrentSession(mTermuxTerminalSessionActivityClient.getCurrentStoredSessionOrLast());
+                mTermuxTerminalSessionActivityClient.setCurrentSession(requested != null ? requested
+                    : mTermuxTerminalSessionActivityClient.getCurrentStoredSessionOrLast());
             }
             handleEvidenceIntent(intent);
         }
@@ -489,6 +494,7 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
 
         // Update the {@link TerminalSession} and {@link TerminalEmulator} clients.
         mTermuxService.setTermuxTerminalSessionClient(mTermuxTerminalSessionActivityClient);
+        if (isVisible()) mTermuxService.sessionInspected(getCurrentSession());
         mTermuxTerminalSessionActivityClient.onServiceConnected();
     }
 
@@ -640,16 +646,16 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
     }
 
     private void setTerminalToolbarHeight() {
-        final ViewPager terminalToolbarViewPager = getTerminalToolbarViewPager();
+        final TerminalToolbarViewPager terminalToolbarViewPager = (TerminalToolbarViewPager) getTerminalToolbarViewPager();
         if (terminalToolbarViewPager == null || mTermuxTerminalExtraKeys == null) return;
 
         float defaultHeight = getTerminalToolbarDefaultHeight();
         int rowHeight = Math.max(Math.round(defaultHeight),
             Math.round(defaultHeight * mProperties.getTerminalToolbarHeightScaleFactor()));
-        ((TerminalToolbarViewPager) terminalToolbarViewPager).setRowHeight(rowHeight);
+        terminalToolbarViewPager.setRowHeight(rowHeight, mTermuxTerminalExtraKeys.getExtraKeysInfo() == null
+            ? 0 : mTermuxTerminalExtraKeys.getExtraKeysInfo().getMatrix().length);
         ViewGroup.LayoutParams pagerLayoutParams = terminalToolbarViewPager.getLayoutParams();
-        int height = rowHeight *
-            (mTermuxTerminalExtraKeys.getExtraKeysInfo() == null ? 0 : mTermuxTerminalExtraKeys.getExtraKeysInfo().getMatrix().length);
+        int height = terminalToolbarViewPager.getExpandedHeight();
         if (pagerLayoutParams.height != height) {
             pagerLayoutParams.height = height;
             terminalToolbarViewPager.setLayoutParams(pagerLayoutParams);
@@ -665,6 +671,7 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         Logger.showToast(this, (showNow ? getString(R.string.msg_enabling_terminal_toolbar) : getString(R.string.msg_disabling_terminal_toolbar)), true);
         terminalToolbarContainer.setVisibility(showNow ? View.VISIBLE : View.GONE);
         if (!showNow) {
+            if (mEvidenceDock != null) mEvidenceDock.saveDraft();
             View stackedTextInputRow = findViewById(R.id.terminal_toolbar_stacked_text_input_row);
             if (stackedTextInputRow != null) stackedTextInputRow.setVisibility(View.GONE);
             if (mTerminalView != null) mTerminalView.requestFocus();
@@ -1011,8 +1018,9 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
             if (mEvidenceDock != null) mEvidenceDock.setSession(getCurrentSession());
             EditText textInputView = findViewById(R.id.terminal_toolbar_stacked_text_input);
             if (textInputView != null) textInputView.requestFocus();
-        } else if (mTerminalView != null) {
-            mTerminalView.requestFocus();
+        } else {
+            if (mEvidenceDock != null) mEvidenceDock.saveDraft();
+            if (mTerminalView != null) mTerminalView.requestFocus();
         }
         updateBackCallback();
     }
@@ -1027,6 +1035,10 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         return container != null && container.getVisibility() == View.VISIBLE &&
             stackedTextInputRow != null &&
             stackedTextInputRow.getVisibility() == View.VISIBLE;
+    }
+
+    public EditText getFocusedComposeEditor() {
+        return mEvidenceDock == null ? null : mEvidenceDock.focusedEditor();
     }
 
     private EditText getTerminalToolbarTextInputView() {
@@ -1107,6 +1119,7 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         updateBackCallback();
         if (mTermuxTerminalExtraKeys != null) mTermuxTerminalExtraKeys.setTerminalView(terminal);
         if (mEvidenceDock != null) mEvidenceDock.setSession(terminal.getCurrentSession());
+        if (mTermuxService != null && isVisible()) mTermuxService.sessionInspected(terminal.getCurrentSession());
         if (mTermuxTerminalSessionActivityClient != null) {
             mTermuxTerminalSessionActivityClient.setCurrentStoredSession();
             mTermuxTerminalSessionActivityClient.updateBackgroundColor();
@@ -1130,8 +1143,27 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        if (intent.hasExtra(EXTRA_INSPECT_SESSION)) {
+            if (mTermuxService == null) setIntent(intent);
+            else {
+                TerminalSession session = inspectionTarget(intent);
+                if (session != null) {
+                    mTermuxTerminalSessionActivityClient.setCurrentSession(session);
+                    mTermuxService.sessionInspected(session);
+                    getDrawer().closeDrawers();
+                }
+            }
+            return;
+        }
         if (mEvidenceDock != null) mEvidenceDock.handleNewSharedIntent(intent);
         else setIntent(intent);
+    }
+
+    private TerminalSession inspectionTarget(Intent intent) {
+        if (intent == null || !intent.hasExtra(EXTRA_INSPECT_SESSION)) return null;
+        TerminalSession session = mTermuxService.getTerminalSessionForHandle(intent.getStringExtra(EXTRA_INSPECT_SESSION));
+        intent.removeExtra(EXTRA_INSPECT_SESSION);
+        return session != null && !session.isRunning() ? session : null;
     }
 
     private void handleEvidenceIntent(Intent intent) {

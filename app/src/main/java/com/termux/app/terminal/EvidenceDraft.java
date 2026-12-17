@@ -16,6 +16,10 @@ public final class EvidenceDraft {
 
     public boolean isEmpty() { return text.isEmpty() && files.isEmpty(); }
 
+    String withTextAppended(String addition) {
+        return text.isEmpty() ? addition : addition.isEmpty() ? text : text + "\n\n" + addition;
+    }
+
     public String payload() {
         StringBuilder result = new StringBuilder(text);
         for (String path : files) {

@@ -16,6 +16,33 @@ import org.robolectric.util.ReflectionHelpers;
 import static org.junit.Assert.*;
 
 public class TerminalPaneSizingTest extends TerminalPaneLayoutFixture {
+    @Test public void terminalMinimumIncludesBordersAndDividerAndDoesNotRewriteTheRatio() {
+        TerminalPaneLayout panes = layout(activities.build(Activity.class).setup().get());
+        panes.showSession(session("Agent"));
+        panes.openBeside(session("Tests"));
+        TestActivities.size(panes, 900, 147);
+        assertFalse(panes.isShowingBoth());
+        TestActivities.size(panes, 900, 148);
+        assertTrue(panes.isShowingBoth());
+        for (TerminalView terminal : panes.getTerminals()) assertEquals(96, terminal.getHeight());
+
+        panes.setSplitOrientation(LinearLayout.VERTICAL);
+        for (float ratio : new float[]{0.25f, 0.75f}) {
+            panes.setFraction(ratio);
+            TestActivities.size(panes, 900, 311);
+            assertFalse(panes.isShowingBoth());
+            assertTrue(panes.isPaired());
+            for (int height : new int[]{312, 313, 430}) {
+                TestActivities.size(panes, 900, height);
+                assertTrue(panes.isShowingBoth());
+                for (TerminalView terminal : panes.getTerminals()) assertTrue(terminal.getHeight() >= 96);
+                assertEquals(ratio, panes.saveState().getFloat("fraction"), 0);
+            }
+            TestActivities.size(panes, 900, 816);
+            assertEquals(Math.round(800 * ratio) - 52, panes.getTerminals()[0].getHeight());
+        }
+    }
+
     @Test
     public void splitHeadersKeep48DpTouchTargetsAcrossDensityChanges() {
         try (ActivityController<Activity> controller = Robolectric.buildActivity(Activity.class).setup()) {

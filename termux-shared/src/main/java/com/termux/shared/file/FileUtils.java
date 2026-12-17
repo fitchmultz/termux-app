@@ -29,6 +29,7 @@ import java.io.OutputStreamWriter;
 import java.io.Serializable;
 import java.nio.charset.Charset;
 import java.nio.file.AccessDeniedException;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.DirectoryNotEmptyException;
 import java.nio.file.FileVisitOption;
 import java.nio.file.FileVisitResult;
@@ -850,329 +851,72 @@ public class FileUtils {
 
 
 
-    /**
-     * Copy a regular file from {@code sourceFilePath} to {@code destFilePath}.
-     *
-     * This function is a wrapper for
-     * {@link #copyOrMoveFile(String, String, String, boolean, boolean, int, boolean, boolean)}.
-     *
-     * If destination file already exists, then it will be overwritten, but only if its a regular
-     * file, otherwise an error will be returned.
-     *
-     * @param label The optional label for file to copy. This can optionally be {@code null}.
-     * @param srcFilePath The {@code source path} for file to copy.
-     * @param destFilePath The {@code destination path} for file to copy.
-     * @param ignoreNonExistentSrcFile The {@code boolean} that decides if it should be considered an
-     *                              error if source file to copied doesn't exist.
-     * @return Returns the {@code error} if copy was not successful, otherwise {@code null}.
-     */
-    public static Error copyRegularFile(final String label, final String srcFilePath, final String destFilePath, final boolean ignoreNonExistentSrcFile) {
-        return copyOrMoveFile(label, srcFilePath, destFilePath,
-            false, ignoreNonExistentSrcFile, FileType.REGULAR.getValue(),
-            true, true);
-    }
-
-    /**
-     * Move a regular file from {@code sourceFilePath} to {@code destFilePath}.
-     *
-     * This function is a wrapper for
-     * {@link #copyOrMoveFile(String, String, String, boolean, boolean, int, boolean, boolean)}.
-     *
-     * If destination file already exists, then it will be overwritten, but only if its a regular
-     * file, otherwise an error will be returned.
-     *
-     * @param label The optional label for file to move. This can optionally be {@code null}.
-     * @param srcFilePath The {@code source path} for file to move.
-     * @param destFilePath The {@code destination path} for file to move.
-     * @param ignoreNonExistentSrcFile The {@code boolean} that decides if it should be considered an
-     *                              error if source file to moved doesn't exist.
-     * @return Returns the {@code error} if move was not successful, otherwise {@code null}.
-     */
-    public static Error moveRegularFile(final String label, final String srcFilePath, final String destFilePath, final boolean ignoreNonExistentSrcFile) {
-        return copyOrMoveFile(label, srcFilePath, destFilePath,
-            true, ignoreNonExistentSrcFile, FileType.REGULAR.getValue(),
-            true, true);
-    }
-
-    /**
-     * Copy a directory file from {@code sourceFilePath} to {@code destFilePath}.
-     *
-     * This function is a wrapper for
-     * {@link #copyOrMoveFile(String, String, String, boolean, boolean, int, boolean, boolean)}.
-     *
-     * If destination file already exists, then it will be overwritten, but only if its a directory
-     * file, otherwise an error will be returned.
-     *
-     * @param label The optional label for file to copy. This can optionally be {@code null}.
-     * @param srcFilePath The {@code source path} for file to copy.
-     * @param destFilePath The {@code destination path} for file to copy.
-     * @param ignoreNonExistentSrcFile The {@code boolean} that decides if it should be considered an
-     *                              error if source file to copied doesn't exist.
-     * @return Returns the {@code error} if copy was not successful, otherwise {@code null}.
-     */
-    public static Error copyDirectoryFile(final String label, final String srcFilePath, final String destFilePath, final boolean ignoreNonExistentSrcFile) {
-        return copyOrMoveFile(label, srcFilePath, destFilePath,
-            false, ignoreNonExistentSrcFile, FileType.DIRECTORY.getValue(),
-            true, true);
-    }
-
-    /**
-     * Move a directory file from {@code sourceFilePath} to {@code destFilePath}.
-     *
-     * This function is a wrapper for
-     * {@link #copyOrMoveFile(String, String, String, boolean, boolean, int, boolean, boolean)}.
-     *
-     * If destination file already exists, then it will be overwritten, but only if its a directory
-     * file, otherwise an error will be returned.
-     *
-     * @param label The optional label for file to move. This can optionally be {@code null}.
-     * @param srcFilePath The {@code source path} for file to move.
-     * @param destFilePath The {@code destination path} for file to move.
-     * @param ignoreNonExistentSrcFile The {@code boolean} that decides if it should be considered an
-     *                              error if source file to moved doesn't exist.
-     * @return Returns the {@code error} if move was not successful, otherwise {@code null}.
-     */
-    public static Error moveDirectoryFile(final String label, final String srcFilePath, final String destFilePath, final boolean ignoreNonExistentSrcFile) {
-        return copyOrMoveFile(label, srcFilePath, destFilePath,
-            true, ignoreNonExistentSrcFile, FileType.DIRECTORY.getValue(),
-            true, true);
-    }
-
-    /**
-     * Copy a symlink file from {@code sourceFilePath} to {@code destFilePath}.
-     *
-     * This function is a wrapper for
-     * {@link #copyOrMoveFile(String, String, String, boolean, boolean, int, boolean, boolean)}.
-     *
-     * If destination file already exists, then it will be overwritten, but only if its a symlink
-     * file, otherwise an error will be returned.
-     *
-     * @param label The optional label for file to copy. This can optionally be {@code null}.
-     * @param srcFilePath The {@code source path} for file to copy.
-     * @param destFilePath The {@code destination path} for file to copy.
-     * @param ignoreNonExistentSrcFile The {@code boolean} that decides if it should be considered an
-     *                              error if source file to copied doesn't exist.
-     * @return Returns the {@code error} if copy was not successful, otherwise {@code null}.
-     */
-    public static Error copySymlinkFile(final String label, final String srcFilePath, final String destFilePath, final boolean ignoreNonExistentSrcFile) {
-        return copyOrMoveFile(label, srcFilePath, destFilePath,
-            false, ignoreNonExistentSrcFile, FileType.SYMLINK.getValue(),
-            true, true);
-    }
-
-    /**
-     * Move a symlink file from {@code sourceFilePath} to {@code destFilePath}.
-     *
-     * This function is a wrapper for
-     * {@link #copyOrMoveFile(String, String, String, boolean, boolean, int, boolean, boolean)}.
-     *
-     * If destination file already exists, then it will be overwritten, but only if its a symlink
-     * file, otherwise an error will be returned.
-     *
-     * @param label The optional label for file to move. This can optionally be {@code null}.
-     * @param srcFilePath The {@code source path} for file to move.
-     * @param destFilePath The {@code destination path} for file to move.
-     * @param ignoreNonExistentSrcFile The {@code boolean} that decides if it should be considered an
-     *                              error if source file to moved doesn't exist.
-     * @return Returns the {@code error} if move was not successful, otherwise {@code null}.
-     */
-    public static Error moveSymlinkFile(final String label, final String srcFilePath, final String destFilePath, final boolean ignoreNonExistentSrcFile) {
-        return copyOrMoveFile(label, srcFilePath, destFilePath,
-            true, ignoreNonExistentSrcFile, FileType.SYMLINK.getValue(),
-            true, true);
-    }
-
-    /**
-     * Copy a file from {@code sourceFilePath} to {@code destFilePath}.
-     *
-     * This function is a wrapper for
-     * {@link #copyOrMoveFile(String, String, String, boolean, boolean, int, boolean, boolean)}.
-     *
-     * If destination file already exists, then it will be overwritten, but only if its the same file
-     * type as the source, otherwise an error will be returned.
-     *
-     * @param label The optional label for file to copy. This can optionally be {@code null}.
-     * @param srcFilePath The {@code source path} for file to copy.
-     * @param destFilePath The {@code destination path} for file to copy.
-     * @param ignoreNonExistentSrcFile The {@code boolean} that decides if it should be considered an
-     *                              error if source file to copied doesn't exist.
-     * @return Returns the {@code error} if copy was not successful, otherwise {@code null}.
-     */
-    public static Error copyFile(final String label, final String srcFilePath, final String destFilePath, final boolean ignoreNonExistentSrcFile) {
-        return copyOrMoveFile(label, srcFilePath, destFilePath,
-            false, ignoreNonExistentSrcFile, FileTypes.FILE_TYPE_NORMAL_FLAGS,
-            true, true);
-    }
-
-    /**
-     * Move a file from {@code sourceFilePath} to {@code destFilePath}.
-     *
-     * This function is a wrapper for
-     * {@link #copyOrMoveFile(String, String, String, boolean, boolean, int, boolean, boolean)}.
-     *
-     * If destination file already exists, then it will be overwritten, but only if its the same file
-     * type as the source, otherwise an error will be returned.
-     *
-     * @param label The optional label for file to move. This can optionally be {@code null}.
-     * @param srcFilePath The {@code source path} for file to move.
-     * @param destFilePath The {@code destination path} for file to move.
-     * @param ignoreNonExistentSrcFile The {@code boolean} that decides if it should be considered an
-     *                              error if source file to moved doesn't exist.
-     * @return Returns the {@code error} if move was not successful, otherwise {@code null}.
-     */
-    public static Error moveFile(final String label, final String srcFilePath, final String destFilePath, final boolean ignoreNonExistentSrcFile) {
-        return copyOrMoveFile(label, srcFilePath, destFilePath,
-            true, ignoreNonExistentSrcFile, FileTypes.FILE_TYPE_NORMAL_FLAGS,
-            true, true);
-    }
-
-    /**
-     * Copy or move a file from {@code sourceFilePath} to {@code destFilePath}.
-     *
-     * The {@code sourceFilePath} and {@code destFilePath} must be the canonical path to the source
-     * and destination since symlinks will not be followed.
-     *
-     * If the {@code sourceFilePath} or {@code destFilePath} is a canonical path to a directory,
-     * then any symlink files found under the directory will be deleted, but not their targets when
-     * deleting source after move and deleting destination before copy/move.
-     *
-     * @param label The optional label for file to copy or move. This can optionally be {@code null}.
-     * @param srcFilePath The {@code source path} for file to copy or move.
-     * @param destFilePath The {@code destination path} for file to copy or move.
-     * @param moveFile The {@code boolean} that decides if source file needs to be copied or moved.
-     *                 If set to {@code true}, then source file will be moved, otherwise it will be
-     *                 copied.
-     * @param ignoreNonExistentSrcFile The {@code boolean} that decides if it should be considered an
-     *                              error if source file to copied or moved doesn't exist.
-     * @param allowedFileTypeFlags The flags that are matched against the source file's {@link FileType}
-     *                             to see if it should be copied/moved or not. This is a safety measure
-     *                             to prevent accidental copy/move/delete of the wrong type of file,
-     *                             like a directory instead of a regular file. You can pass
-     *                             {@link FileTypes#FILE_TYPE_ANY_FLAGS} to allow copy/move of any file type.
-     * @param overwrite The {@code boolean} that decides if destination file should be overwritten if
-     *                  it already exists. If set to {@code true}, then destination file will be
-     *                  deleted before source is copied or moved.
-     * @param overwriteOnlyIfDestSameFileTypeAsSrc The {@code boolean} that decides if overwrite should
-     *                                         only be done if destination file is also the same file
-     *                                          type as the source file.
-     * @return Returns the {@code error} if copy or move was not successful, otherwise {@code null}.
-     */
-    public static Error copyOrMoveFile(String label, final String srcFilePath, final String destFilePath,
-                                       final boolean moveFile, final boolean ignoreNonExistentSrcFile, int allowedFileTypeFlags,
-                                       final boolean overwrite, final boolean overwriteOnlyIfDestSameFileTypeAsSrc) {
-        label = (label == null || label.isEmpty() ? "" : label + " ");
-        if (srcFilePath == null || srcFilePath.isEmpty()) return FunctionErrno.ERRNO_NULL_OR_EMPTY_PARAMETER.getError(label + "source file path", "copyOrMoveFile");
-        if (destFilePath == null || destFilePath.isEmpty()) return FunctionErrno.ERRNO_NULL_OR_EMPTY_PARAMETER.getError(label + "destination file path", "copyOrMoveFile");
-
-        String mode = (moveFile ? "Moving" : "Copying");
-        String modePast = (moveFile ? "moved" : "copied");
-
-        Error error;
+    /** Publish a complete regular file without following links or unlinking the old destination. */
+    public static Error moveRegularFile(String label, final String srcFilePath, final String destFilePath,
+                                        final boolean ignoreNonExistentSrcFile) {
+        label = label == null || label.isEmpty() ? "" : label + " ";
+        if (srcFilePath == null || srcFilePath.isEmpty())
+            return FunctionErrno.ERRNO_NULL_OR_EMPTY_PARAMETER.getError(label + "source file path", "moveRegularFile");
+        if (destFilePath == null || destFilePath.isEmpty())
+            return FunctionErrno.ERRNO_NULL_OR_EMPTY_PARAMETER.getError(label + "destination file path", "moveRegularFile");
 
         try {
-            Logger.logVerbose(LOG_TAG, mode + " " + label + "source file from \"" + srcFilePath + "\" to destination \"" + destFilePath + "\"");
+            FileType sourceType = getFileType(srcFilePath, false);
+            if (sourceType == FileType.NO_EXIST) {
+                if (ignoreNonExistentSrcFile) return null;
+                return FileUtilsErrno.ERRNO_FILE_NOT_FOUND_AT_PATH.getError(label + "source file", srcFilePath)
+                    .setLabel(label + "source file");
+            }
+            if (sourceType != FileType.REGULAR)
+                return FileUtilsErrno.ERRNO_FILE_NOT_AN_ALLOWED_FILE_TYPE.getError(label + "source file meant to be moved",
+                    srcFilePath, sourceType.getName(), FileType.REGULAR.getName());
 
-            File srcFile = new File(srcFilePath);
-            File destFile = new File(destFilePath);
+            File source = new File(srcFilePath);
+            File destination = new File(destFilePath);
+            if (source.getCanonicalPath().equals(destination.getCanonicalPath()))
+                return FileUtilsErrno.ERRNO_COPYING_OR_MOVING_FILE_TO_SAME_PATH.getError(
+                    "Moving " + label + "source file", srcFilePath, destFilePath);
 
-            FileType srcFileType = getFileType(srcFilePath, false);
-            FileType destFileType = getFileType(destFilePath, false);
+            FileType destType = getFileType(destFilePath, false);
+            if (destType != FileType.NO_EXIST && destType != FileType.REGULAR)
+                return FileUtilsErrno.ERRNO_CANNOT_OVERWRITE_A_DIFFERENT_FILE_TYPE.getError(label + "source file",
+                    "moving", srcFilePath, destFilePath, destType.getName(), sourceType.getName());
 
-            String srcFileCanonicalPath = srcFile.getCanonicalPath();
-            String destFileCanonicalPath = destFile.getCanonicalPath();
-
-            // If source file does not exist
-            if (srcFileType == FileType.NO_EXIST) {
-                // If copy or move is to be ignored if source file is not found
-                if (ignoreNonExistentSrcFile)
-                    return null;
-                    // Else return with error
-                else {
-                    label += "source file";
-                    return FileUtilsErrno.ERRNO_FILE_NOT_FOUND_AT_PATH.getError(label, srcFilePath).setLabel(label);
-                }
+            if (destType == FileType.NO_EXIST && !destination.getAbsoluteFile().getParentFile().isDirectory()) {
+                Error error = createParentDirectoryFile(label + "dest file parent", destFilePath);
+                if (error != null) return error;
             }
 
-            // If the file type of the source file does not exist in the allowedFileTypeFlags, then return with error
-            if ((allowedFileTypeFlags & srcFileType.getValue()) <= 0)
-                return FileUtilsErrno.ERRNO_FILE_NOT_AN_ALLOWED_FILE_TYPE.getError(label + "source file meant to be " + modePast, srcFilePath, FileTypes.convertFileTypeFlagsToNamesString(allowedFileTypeFlags));
-
-            // If source and destination file path are the same
-            if (srcFileCanonicalPath.equals(destFileCanonicalPath))
-                return FileUtilsErrno.ERRNO_COPYING_OR_MOVING_FILE_TO_SAME_PATH.getError(mode + " " + label + "source file", srcFilePath, destFilePath);
-
-            // If destination exists
-            if (destFileType != FileType.NO_EXIST) {
-                // If destination must not be overwritten
-                if (!overwrite) {
-                    return null;
-                }
-
-                // If overwriteOnlyIfDestSameFileTypeAsSrc is enabled but destination file does not match source file type
-                if (overwriteOnlyIfDestSameFileTypeAsSrc && destFileType != srcFileType)
-                    return FileUtilsErrno.ERRNO_CANNOT_OVERWRITE_A_DIFFERENT_FILE_TYPE.getError(label + "source file", mode.toLowerCase(Locale.ROOT), srcFilePath, destFilePath, destFileType.getName(), srcFileType.getName());
-
-                // Delete the destination file
-                error = deleteFile(label + "destination", destFilePath, true);
-                if (error != null)
-                    return error;
+            try {
+                Files.move(source.toPath(), destination.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            } catch (AtomicMoveNotSupportedException crossDevice) {
+                // Android's Unix provider reports EXDEV here. Only publish after a complete local copy.
+                moveAcrossDevices(source.toPath(), destination.toPath().toAbsolutePath());
             }
-
-
-            // Copy or move source file to dest
-            boolean copyFile = !moveFile;
-
-            // If moveFile is true
-            if (moveFile) {
-                // We first try to rename source file to destination file to save a copy operation in case both source and destination are on the same filesystem
-                Logger.logVerbose(LOG_TAG, "Attempting to rename source to destination.");
-
-                // https://cs.android.com/android/platform/superproject/+/android-11.0.0_r3:libcore/ojluni/src/main/java/java/io/UnixFileSystem.java;l=358
-                // https://cs.android.com/android/platform/superproject/+/android-11.0.0_r3:libcore/luni/src/main/java/android/system/Os.java;l=512
-                // Uses File.getPath() to get the path of source and destination and not the canonical path
-                if (!srcFile.renameTo(destFile)) {
-                    // If destination directory is a subdirectory of the source directory
-                    // Copying is still allowed by copyDirectory() by excluding destination directory files
-                    if (srcFileType == FileType.DIRECTORY && destFileCanonicalPath.startsWith(srcFileCanonicalPath + File.separator))
-                        return FileUtilsErrno.ERRNO_CANNOT_MOVE_DIRECTORY_TO_SUB_DIRECTORY_OF_ITSELF.getError(label + "source directory", srcFilePath, destFilePath);
-
-                    // If rename failed, then we copy
-                    Logger.logVerbose(LOG_TAG, "Renaming " + label + "source file to destination failed, attempting to copy.");
-                    copyFile = true;
-                }
-            }
-
-            // If moveFile is false or renameTo failed while moving
-            if (copyFile) {
-                Logger.logVerbose(LOG_TAG, "Attempting to copy source to destination.");
-
-                // Create the dest file parent directory
-                error = createParentDirectoryFile(label + "dest file parent", destFilePath);
-                if (error != null)
-                    return error;
-
-                if (srcFileType == FileType.DIRECTORY) {
-                    org.apache.commons.io.FileUtils.copyDirectory(srcFile, destFile, true);
-                } else {
-                    java.nio.file.Files.copy(srcFile.toPath(), destFile.toPath(), LinkOption.NOFOLLOW_LINKS, StandardCopyOption.REPLACE_EXISTING);
-                }
-            }
-
-            // If source file had to be moved
-            if (moveFile) {
-                // Delete the source file since copying would have succeeded
-                error = deleteFile(label + "source", srcFilePath, true);
-                if (error != null)
-                    return error;
-            }
-
-            Logger.logVerbose(LOG_TAG, mode + " successful.");
+            return null;
+        } catch (Exception e) {
+            return FileUtilsErrno.ERRNO_COPYING_OR_MOVING_FILE_FAILED_WITH_EXCEPTION.getError(
+                e, "Moving " + label + "file", srcFilePath, destFilePath, e.getMessage());
         }
-        catch (Exception e) {
-            return FileUtilsErrno.ERRNO_COPYING_OR_MOVING_FILE_FAILED_WITH_EXCEPTION.getError(e, mode + " " + label + "file", srcFilePath, destFilePath, e.getMessage());
-        }
+    }
 
-        return null;
+    static void moveAcrossDevices(Path source, Path destination) throws IOException {
+        Path staged = Files.createTempFile(destination.getParent(), ".move-", ".tmp");
+        try {
+            try (var in = Files.newInputStream(source, LinkOption.NOFOLLOW_LINKS);
+                 var out = Files.newOutputStream(staged)) {
+                in.transferTo(out);
+            }
+            try {
+                Files.setPosixFilePermissions(staged, Files.getPosixFilePermissions(source, LinkOption.NOFOLLOW_LINKS));
+            } catch (UnsupportedOperationException ignored) {
+                // Non-POSIX mounts have no per-file mode bits.
+            }
+            Files.move(staged, destination, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        } finally {
+            Files.deleteIfExists(staged);
+        }
+        Files.delete(source);
     }
 
 
@@ -1506,7 +1250,8 @@ public class FileUtils {
                 dataStringBuilder.append(receiveString);
             }
 
-            Logger.logVerbose(LOG_TAG, Logger.getMultiLineLogStringEntry("String", DataUtils.getTruncatedCommandOutput(dataStringBuilder.toString(), Logger.LOGGER_ENTRY_MAX_SAFE_PAYLOAD, true, false, true), "-"));
+            if (Logger.getLogLevel() >= Logger.LOG_LEVEL_VERBOSE)
+                Logger.logVerbose(LOG_TAG, Logger.getMultiLineLogStringEntry("String", DataUtils.getTruncatedCommandOutput(dataStringBuilder.toString(), Logger.LOGGER_ENTRY_MAX_SAFE_PAYLOAD, true, false, true), "-"));
         } catch (Exception e) {
             return FileUtilsErrno.ERRNO_READING_TEXT_FROM_FILE_FAILED_WITH_EXCEPTION.getError(e, label + "file", filePath, e.getMessage());
         } finally {
@@ -1600,7 +1345,8 @@ public class FileUtils {
         label = (label == null || label.isEmpty() ? "" : label + " ");
         if (filePath == null || filePath.isEmpty()) return FunctionErrno.ERRNO_NULL_OR_EMPTY_PARAMETER.getError(label + "file path", "writeStringToFile");
 
-        Logger.logVerbose(LOG_TAG, Logger.getMultiLineLogStringEntry("Writing text to " + label + "file at path \"" + filePath + "\"", DataUtils.getTruncatedCommandOutput(dataString, Logger.LOGGER_ENTRY_MAX_SAFE_PAYLOAD, true, false, true), "-"));
+        if (Logger.getLogLevel() >= Logger.LOG_LEVEL_VERBOSE)
+            Logger.logVerbose(LOG_TAG, Logger.getMultiLineLogStringEntry("Writing text to " + label + "file at path \"" + filePath + "\"", DataUtils.getTruncatedCommandOutput(dataString, Logger.LOGGER_ENTRY_MAX_SAFE_PAYLOAD, true, false, true), "-"));
 
         Error error;
 

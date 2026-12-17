@@ -19,17 +19,21 @@ import com.termux.terminal.TerminalSession;
 public class TerminalToolbarViewPager extends ViewPager {
 
     private int rowHeight;
+    private int expandedHeight;
     private boolean compactHeight;
 
     public TerminalToolbarViewPager(Context context, AttributeSet attrs) {
         super(context, attrs);
     }
 
-    public void setRowHeight(int height) {
-        if (rowHeight == height) return;
+    public void setRowHeight(int height, int rows) {
+        if (rowHeight == height && expandedHeight == height * rows) return;
         rowHeight = height;
+        expandedHeight = height * rows;
         requestLayout();
     }
+
+    public int getExpandedHeight() { return expandedHeight; }
 
     public void setCompactHeight(boolean compact) {
         if (compactHeight == compact) return;

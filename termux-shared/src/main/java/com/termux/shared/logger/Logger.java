@@ -28,7 +28,7 @@ public class Logger {
 
     public static final int DEFAULT_LOG_LEVEL = LOG_LEVEL_NORMAL;
     public static final int MAX_LOG_LEVEL = LOG_LEVEL_VERBOSE;
-    private static int CURRENT_LOG_LEVEL = DEFAULT_LOG_LEVEL;
+    private static volatile int CURRENT_LOG_LEVEL = DEFAULT_LOG_LEVEL;
 
     /**
      * The maximum size of the log entry payload that can be written to the logger. An attempt to
@@ -52,50 +52,49 @@ public class Logger {
 
 
 
-    public static void logMessage(int logPriority, String tag, String message) {
-        if (logPriority == Log.ERROR && CURRENT_LOG_LEVEL >= LOG_LEVEL_NORMAL)
-            Log.e(getFullTag(tag), message);
-        else if (logPriority == Log.WARN && CURRENT_LOG_LEVEL >= LOG_LEVEL_NORMAL)
-            Log.w(getFullTag(tag), message);
-        else if (logPriority == Log.INFO && CURRENT_LOG_LEVEL >= LOG_LEVEL_NORMAL)
-            Log.i(getFullTag(tag), message);
-        else if (logPriority == Log.DEBUG && CURRENT_LOG_LEVEL >= LOG_LEVEL_DEBUG)
-            Log.d(getFullTag(tag), message);
-        else if (logPriority == Log.VERBOSE && CURRENT_LOG_LEVEL >= LOG_LEVEL_VERBOSE)
-            Log.v(getFullTag(tag), message);
+    private static boolean isEnabled(int priority) {
+        return switch (priority) {
+            case Log.ERROR, Log.WARN, Log.INFO -> CURRENT_LOG_LEVEL >= LOG_LEVEL_NORMAL;
+            case Log.DEBUG -> CURRENT_LOG_LEVEL >= LOG_LEVEL_DEBUG;
+            case Log.VERBOSE -> CURRENT_LOG_LEVEL >= LOG_LEVEL_VERBOSE;
+            default -> false;
+        };
     }
 
-    public static void logExtendedMessage(int logLevel, String tag, String message) {
-        if (message == null) return;
+    public static void logMessage(int logPriority, String tag, String message) {
+        if (isEnabled(logPriority))
+            Log.println(logPriority, getFullTag(tag), message);
+    }
 
-        int cutOffIndex;
-        int nextNewlineIndex;
-        String prefix = "";
+    public static void logExtendedMessage(int logPriority, String tag, String message) {
+        if (!isEnabled(logPriority) || message == null || message.isEmpty()) return;
 
-        // -8 for prefix "(xx/xx)" (max 99 sections), - log tag length, -4 for log tag prefix "D/" and suffix ": "
-        int maxEntrySize = LOGGER_ENTRY_MAX_PAYLOAD - 8 - getFullTag(tag).length() - 4;
-
-        List<String> messagesList = new ArrayList<>();
-
-        while(!message.isEmpty()) {
-            if (message.length() > maxEntrySize) {
-                cutOffIndex = maxEntrySize;
-                nextNewlineIndex = message.lastIndexOf('\n', cutOffIndex);
-                if (nextNewlineIndex != -1) {
-                    cutOffIndex = nextNewlineIndex + 1;
-                }
-                messagesList.add(message.substring(0, cutOffIndex));
-                message = message.substring(cutOffIndex);
-            } else {
-                messagesList.add(message);
-                break;
-            }
+        String fullTag = getFullTag(tag);
+        // Allow for the "(xx/xx)" prefix and the "D/" and ": " around the tag.
+        int maxEntrySize = LOGGER_ENTRY_MAX_PAYLOAD - 8 - fullTag.length() - 4;
+        if (message.length() <= maxEntrySize || maxEntrySize <= 0) {
+            Log.println(logPriority, fullTag, message);
+            return;
         }
 
-        for(int i=0; i<messagesList.size(); i++) {
-            if (messagesList.size() > 1)
-                prefix = "(" + (i + 1) + "/" + messagesList.size() + ")\n";
-            logMessage(logLevel, tag, prefix + messagesList.get(i));
+        List<String> parts = new ArrayList<>();
+        int start = 0;
+        while (message.length() - start > maxEntrySize) {
+            int end = start + maxEntrySize;
+            for (int i = end; i >= start; i--) {
+                if (message.charAt(i) == '\n') {
+                    end = i + 1;
+                    break;
+                }
+            }
+            parts.add(message.substring(start, end));
+            start = end;
+        }
+        if (start < message.length()) parts.add(message.substring(start));
+
+        for (int i = 0; i < parts.size(); i++) {
+            String prefix = parts.size() > 1 ? "(" + (i + 1) + "/" + parts.size() + ")\n" : "";
+            Log.println(logPriority, fullTag, prefix + parts.get(i));
         }
     }
 
@@ -257,7 +256,7 @@ public class Logger {
 
 
     public static void logStackTraceWithMessage(String tag, String message, Throwable throwable) {
-        Logger.logErrorExtended(tag, getMessageAndStackTraceString(message, throwable));
+        if (isEnabled(Log.ERROR)) logErrorExtended(tag, getMessageAndStackTraceString(message, throwable));
     }
 
     public static void logStackTraceWithMessage(String message, Throwable throwable) {
@@ -275,7 +274,7 @@ public class Logger {
 
 
     public static void logStackTracesWithMessage(String tag, String message, List<Throwable> throwablesList) {
-        Logger.logErrorExtended(tag, getMessageAndStackTracesString(message, throwablesList));
+        if (isEnabled(Log.ERROR)) logErrorExtended(tag, getMessageAndStackTracesString(message, throwablesList));
     }
 
 

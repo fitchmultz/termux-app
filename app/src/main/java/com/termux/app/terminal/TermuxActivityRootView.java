@@ -49,9 +49,22 @@ public class TermuxActivityRootView extends LinearLayout {
         if (MeasureSpec.getMode(heightMeasureSpec) != MeasureSpec.UNSPECIFIED) {
             float density = getResources().getDisplayMetrics().density;
             int contentHeight = Math.max(0, MeasureSpec.getSize(heightMeasureSpec) - getPaddingTop() - getPaddingBottom());
-            float heightDp = contentHeight / density;
             TerminalToolbarViewPager pager = findViewById(R.id.terminal_toolbar_view_pager);
-            if (pager != null) pager.setCompactHeight(heightDp > 0 && heightDp < COMPACT_TOOLBAR_HEIGHT_DP);
+            if (pager != null) {
+                LayoutParams content = (LayoutParams) getChildAt(0).getLayoutParams();
+                int width = Math.max(0, MeasureSpec.getSize(widthMeasureSpec) - getPaddingLeft() - getPaddingRight()
+                    - content.leftMargin - content.rightMargin);
+                View dock = findViewById(R.id.terminal_toolbar_stacked_text_input_row);
+                if (dock != null && dock.getVisibility() == VISIBLE) {
+                    // Measure this frame's wrapped text and attachments, not the previous IME geometry.
+                    dock.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY),
+                        MeasureSpec.makeMeasureSpec(contentHeight, MeasureSpec.AT_MOST));
+                    contentHeight -= dock.getMeasuredHeight();
+                }
+                TerminalPaneLayout panes = findViewById(R.id.terminal_panes);
+                pager.setCompactHeight(contentHeight < COMPACT_TOOLBAR_HEIGHT_DP * density ||
+                    (panes != null && contentHeight - pager.getExpandedHeight() < panes.preferredSplitHeight(width)));
+            }
         }
         super.onMeasure(widthMeasureSpec, heightMeasureSpec);
     }

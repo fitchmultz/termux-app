@@ -47,6 +47,36 @@ public class SynchronizedOutputTest extends TestCase {
         assertEquals(1, mClient.textChanged);
     }
 
+    public void testPrivateModeSaveRestoresBothStates() {
+        String modes = "\033[?2026;2004;1003;5";
+        for (boolean enabled : new boolean[]{true, false}) {
+            append(modes + (enabled ? "h" : "l") + modes + "s" + modes + (enabled ? "l" : "h") + modes + "r");
+            assertEquals(enabled, mEmulator.isSynchronizedOutputActive());
+            assertEquals(enabled, mEmulator.isBracketedPasteModeEnabled());
+            assertEquals(enabled, mEmulator.isMouseTrackingActive());
+            assertEquals(enabled, mEmulator.isReverseVideo());
+        }
+    }
+
+    public void testSameDrainCloseAndReopenPresentsOnlyTheCompletedFrame() {
+        append("\033[?2026hA");
+        mSession.onColorsChanged();
+        mSession.notifyScreenUpdate();
+        append("\033[?2026l\033[?2026hB");
+        mSession.onColorsChanged();
+        mSession.notifyScreenUpdate();
+        assertEquals(1, mClient.textChanged);
+        assertEquals(1, mClient.colorsChanged);
+        assertEquals("A", firstCompletedLine(mEmulator.getRendererState()));
+        mSession.notifyScreenUpdate();
+        assertEquals(1, mClient.textChanged);
+        append("\033[?2026l");
+        mSession.notifyScreenUpdate();
+        assertEquals(2, mClient.textChanged);
+        assertEquals(2, mClient.colorsChanged);
+        assertEquals("AB", firstCompletedLine(mEmulator.getRendererState()));
+    }
+
     public void testRepeatedSetDoesNotPresentFrameEarly() {
         append("\033[?2026habc");
         mSession.notifyScreenUpdate();

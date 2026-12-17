@@ -273,7 +273,8 @@ public class ExecutionCommand {
     public synchronized boolean setState(ExecutionState newState) {
         // The state transition cannot go back or change if already at {@link ExecutionState#SUCCESS}
         if (!canTransitionTo(newState)) {
-            Logger.logError(LOG_TAG, "Invalid "+ getCommandIdAndLabelLogString() + " state transition from \"" + currentState.getName() + "\" to " +  "\"" + newState.getName() + "\"");
+            if (Logger.getLogLevel() >= Logger.LOG_LEVEL_NORMAL)
+                Logger.logError(LOG_TAG, "Invalid "+ getCommandIdAndLabelLogString() + " state transition from \"" + currentState.getName() + "\" to " +  "\"" + newState.getName() + "\"");
             return false;
         }
 
@@ -336,12 +337,14 @@ public class ExecutionCommand {
         // Checked first so the error and the state are recorded together: FAILED would otherwise be
         // rejected by setState() after the error was already stored.
         if (!canTransitionTo(ExecutionState.FAILED)) {
-            Logger.logError(LOG_TAG, "Invalid "+ getCommandIdAndLabelLogString() + " state transition from \"" + currentState.getName() + "\" to \"" + ExecutionState.FAILED.getName() + "\"");
+            if (Logger.getLogLevel() >= Logger.LOG_LEVEL_NORMAL)
+                Logger.logError(LOG_TAG, "Invalid "+ getCommandIdAndLabelLogString() + " state transition from \"" + currentState.getName() + "\" to \"" + ExecutionState.FAILED.getName() + "\"");
             return false;
         }
 
         if (!this.resultData.setStateFailed(type, code, message, throwablesList)) {
-            Logger.logWarn(LOG_TAG, "setStateFailed for "  + getCommandIdAndLabelLogString() + " resultData encountered an error.");
+            if (Logger.getLogLevel() >= Logger.LOG_LEVEL_NORMAL)
+                Logger.logWarn(LOG_TAG, "setStateFailed for "  + getCommandIdAndLabelLogString() + " resultData encountered an error.");
         }
 
         return setState(ExecutionState.FAILED);
@@ -363,7 +366,8 @@ public class ExecutionCommand {
             return false;
 
         if (!resultData.isStateFailed()) {
-            Logger.logWarn(LOG_TAG, "The "  + getCommandIdAndLabelLogString() + " has an invalid errCode value set in errors list while having ExecutionState.FAILED state.\n" + resultData.errorsList);
+            if (Logger.getLogLevel() >= Logger.LOG_LEVEL_NORMAL)
+                Logger.logWarn(LOG_TAG, "The "  + getCommandIdAndLabelLogString() + " has an invalid errCode value set in errors list while having ExecutionState.FAILED state.\n" + resultData.errorsList);
             return false;
         } else {
             return true;

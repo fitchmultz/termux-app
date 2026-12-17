@@ -16,6 +16,10 @@ import android.widget.TextView;
 import com.termux.R;
 import com.termux.app.terminal.TestActivities;
 import com.termux.shared.interact.MessageDialogUtils;
+import com.termux.shared.file.FileUtils;
+import com.termux.shared.termux.file.TermuxFileUtils;
+import com.termux.shared.termux.shell.am.TermuxAmSocketServer;
+import com.termux.shared.termux.shell.command.environment.TermuxShellEnvironment;
 import com.termux.shared.termux.TermuxConstants.TERMUX_APP.TERMUX_ACTIVITY;
 import com.termux.shared.termux.settings.properties.TermuxAppSharedProperties;
 import com.termux.shared.termux.shell.TermuxShellManager;
@@ -41,6 +45,45 @@ import org.robolectric.util.ReflectionHelpers.ClassParameter;
 @Config(application = TestApplication.class)
 public class TermuxActivityTest {
     @Rule public final TestActivities activities = new TestActivities();
+
+    @Implements(value = FileUtils.class, isInAndroidSdk = false)
+    public static class Prefix {
+        static boolean exists;
+        @Implementation protected static boolean directoryFileExists(String path, boolean followLinks) { return exists; }
+        @Implementation protected static boolean fileExists(String path, boolean followLinks) { return exists; }
+    }
+
+    @Implements(value = TermuxFileUtils.class, isInAndroidSdk = false)
+    public static class StartupFiles {
+        static boolean empty;
+        @Implementation protected static boolean isTermuxPrefixDirectoryEmpty() { return empty; }
+        @Implementation protected static com.termux.shared.errors.Error isTermuxFilesDirectoryAccessible(
+            android.content.Context context, boolean create, boolean permissions) { return null; }
+        @Implementation protected static com.termux.shared.errors.Error isAppsTermuxAppDirectoryAccessible(
+            boolean create, boolean permissions) { return null; }
+    }
+
+    @Implements(value = TermuxAmSocketServer.class, isInAndroidSdk = false)
+    public static class NoSocket {
+        @Implementation protected static void setupTermuxAmSocketServer(android.content.Context context) {}
+    }
+
+    @Implements(value = TermuxShellEnvironment.class, isInAndroidSdk = false)
+    public static class StartupEnvironment {
+        static Boolean write;
+        @Implementation protected static void prepareAsync(android.content.Context context, boolean writeFile) { write = writeFile; }
+    }
+
+    @Test @Config(application = TermuxApplication.class,
+        shadows = {Prefix.class, StartupFiles.class, NoSocket.class, StartupEnvironment.class})
+    public void startupLeavesUninstalledPrefixToTheInstaller() {
+        Assert.assertEquals(Boolean.FALSE, StartupEnvironment.write);
+        Prefix.exists = true;
+        StartupFiles.empty = true;
+        Assert.assertFalse(TermuxInstaller.isBootstrapInstalled());
+        StartupFiles.empty = false;
+        Assert.assertTrue(TermuxInstaller.isBootstrapInstalled());
+    }
 
     @Test
     public void bootstrapJobReplacesActivityObserversWithoutReplacingTheWriter() throws Exception {

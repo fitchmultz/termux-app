@@ -15,7 +15,9 @@ import java.io.File;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
@@ -33,11 +35,7 @@ public final class EvidenceStore {
     // Main-thread snapshots include queued writes, so replacement views see edits immediately.
     private final Map<String, EvidenceDraft> snapshots = new LinkedHashMap<>();
     private final Map<String, EvidenceDraft> drafts = new LinkedHashMap<>();
-    /**
-     * The import's in-memory state. A process death during {@link #ImportState#RUNNING} leaves the
-     * {@code import_pending} preference behind, which the constructor turns into one notice; the
-     * files it had already copied are never added to a draft.
-     */
+    /** The pending batch ID survives process death until the draft commit. */
     private enum ImportState { IDLE, RUNNING }
     private ImportState importState = ImportState.IDLE;
 
@@ -61,7 +59,12 @@ public final class EvidenceStore {
         saved = context.getSharedPreferences("evidence-drafts", Context.MODE_PRIVATE);
         if (saved.contains("import_pending")) {
             notice = context.getString(R.string.evidence_import_interrupted);
-            saved.edit().remove("import_pending").apply();
+            Object pending = saved.getAll().get("import_pending");
+            lastWrite = CompletableFuture.runAsync(() -> {
+                // Older releases stored only a boolean, with no ownership information.
+                if (pending instanceof String id && !new EvidenceFiles.Batch(directory, UUID.fromString(id)).discard()) return;
+                saved.edit().remove("import_pending").commit();
+            }, writer);
         }
     }
 
@@ -157,8 +160,7 @@ public final class EvidenceStore {
         if (isImporting()) { notifyResult(R.string.evidence_import_busy); return; }
         if (text.isEmpty() && files.isEmpty()) { notifyResult(R.string.evidence_empty); return; }
         EvidenceDraft target = get(handle);
-        String combined = target.text.isEmpty() ? text : text.isEmpty() ? target.text : target.text + "\n\n" + text;
-        if (combined.length() > EvidenceDraft.MAX_TEXT || target.files.size() + files.size() > EvidenceDraft.MAX_FILES) {
+        if (target.withTextAppended(text).length() > EvidenceDraft.MAX_TEXT || target.files.size() + files.size() > EvidenceDraft.MAX_FILES) {
             notifyResult(R.string.evidence_limits);
             return;
         }
@@ -166,31 +168,34 @@ public final class EvidenceStore {
             if (uri == null || !"content".equals(uri.getScheme())) { notifyResult(R.string.evidence_import_failed); return; }
         }
         importState = ImportState.RUNNING;
+        save(handle);
         if (listener != null) listener.run();
+        EvidenceFiles.Batch batch = new EvidenceFiles.Batch(directory, UUID.randomUUID());
+        List<Uri> sources = List.copyOf(files);
         Runnable copy = () -> {
-            // The worker starts only after the draft and marker are durable.
-            ArrayList<File> imported = new ArrayList<>();
-            boolean success = false;
+            List<String> imported;
             try {
-                for (Uri uri : files) imported.add(EvidenceFiles.importFile(context.getContentResolver(), uri, directory));
-                success = true;
+                imported = batch.copy(context.getContentResolver(), sources);
             } catch (Exception ignored) {
-                for (File file : imported) file.delete();
+                main.post(() -> failImport(batch, R.string.evidence_import_failed));
+                return;
             }
-            final boolean complete = success;
             main.post(() -> {
-                if (complete) {
-                    target.text = combined;
-                    target.label = label;
-                    for (File file : imported) target.files.add(file.getAbsolutePath());
-                    enqueueSave(handle, target, true);
-                } else {
-                    failImport();
+                // The user can keep typing and stage selections while the provider streams.
+                String combined = target.withTextAppended(text);
+                if (combined.length() > EvidenceDraft.MAX_TEXT || target.files.size() + imported.size() > EvidenceDraft.MAX_FILES) {
+                    failImport(batch, R.string.evidence_limits);
+                    return;
                 }
+                target.text = combined;
+                target.label = label;
+                target.files.addAll(imported);
+                enqueueSave(handle, target, true);
+                if (listener != null) listener.run();
             });
         };
         lastWrite = CompletableFuture.runAsync(() -> {
-            if (!saved.edit().putBoolean("import_pending", true).commit()) {
+            if (!saved.edit().putString("import_pending", batch.id().toString()).commit()) {
                 main.post(() -> {
                     importState = ImportState.IDLE;
                     notifyResult(R.string.evidence_save_failed);
@@ -200,17 +205,17 @@ public final class EvidenceStore {
             try {
                 imports.execute(copy);
             } catch (RuntimeException e) {
-                main.post(this::failImport);
+                main.post(() -> failImport(batch, R.string.evidence_import_failed));
             }
         }, writer);
     }
 
-    private void failImport() {
+    private void failImport(EvidenceFiles.Batch batch, int message) {
         lastWrite = CompletableFuture.runAsync(() -> {
-            boolean cleared = saved.edit().remove("import_pending").commit();
+            boolean cleared = batch.discard() && saved.edit().remove("import_pending").commit();
             main.post(() -> {
                 importState = ImportState.IDLE;
-                notifyResult(cleared ? R.string.evidence_import_failed : R.string.evidence_save_failed);
+                notifyResult(cleared ? message : R.string.evidence_save_failed);
             });
         }, writer);
     }

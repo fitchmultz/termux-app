@@ -11,8 +11,6 @@ final class GestureAndScaleRecognizer {
     public interface Listener {
         boolean onSingleTapUp(MotionEvent e);
 
-        boolean onDoubleTap(MotionEvent e);
-
         boolean onScroll(MotionEvent e2, float dx, float dy);
 
         boolean onFling(MotionEvent e, float velocityX, float velocityY);
@@ -29,12 +27,13 @@ final class GestureAndScaleRecognizer {
     private final GestureDetector mGestureDetector;
     private final ScaleGestureDetector mScaleDetector;
     final Listener mListener;
-    boolean isAfterLongPress;
+    private boolean suppressUp = true;
+    private boolean singleTap;
 
     public GestureAndScaleRecognizer(Context context, Listener listener) {
         mListener = listener;
 
-        mGestureDetector = new GestureDetector(context, new GestureDetector.SimpleOnGestureListener() {
+        GestureDetector.SimpleOnGestureListener gestures = new GestureDetector.SimpleOnGestureListener() {
             @Override
             public boolean onScroll(MotionEvent e1, MotionEvent e2, float dx, float dy) {
                 return mListener.onScroll(e2, dx, dy);
@@ -53,26 +52,19 @@ final class GestureAndScaleRecognizer {
             @Override
             public void onLongPress(MotionEvent e) {
                 mListener.onLongPress(e);
-                isAfterLongPress = true;
-            }
-        }, null, true /* ignoreMultitouch */);
-
-        mGestureDetector.setOnDoubleTapListener(new GestureDetector.OnDoubleTapListener() {
-            @Override
-            public boolean onSingleTapConfirmed(MotionEvent e) {
-                return mListener.onSingleTapUp(e);
+                suppressUp = true;
             }
 
             @Override
-            public boolean onDoubleTap(MotionEvent e) {
-                return mListener.onDoubleTap(e);
-            }
-
-            @Override
-            public boolean onDoubleTapEvent(MotionEvent e) {
+            public boolean onSingleTapUp(MotionEvent e) {
+                singleTap = true;
                 return true;
             }
-        });
+        };
+        mGestureDetector = new GestureDetector(context, gestures, null, true /* ignoreMultitouch */);
+        // Use the no-op double-tap callbacks so the second UP cannot open a link again.
+        // The first tap still dispatches on UP, without waiting for onSingleTapConfirmed.
+        mGestureDetector.setOnDoubleTapListener(gestures);
 
         mScaleDetector = new ScaleGestureDetector(context, new ScaleGestureDetector.SimpleOnScaleGestureListener() {
             @Override
@@ -89,19 +81,15 @@ final class GestureAndScaleRecognizer {
     }
 
     public void onTouchEvent(MotionEvent event) {
+        int action = event.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN) suppressUp = false;
+        if (action == MotionEvent.ACTION_CANCEL || action == MotionEvent.ACTION_POINTER_DOWN) suppressUp = true;
+        singleTap = false;
         mGestureDetector.onTouchEvent(event);
         mScaleDetector.onTouchEvent(event);
-        switch (event.getAction()) {
-            case MotionEvent.ACTION_DOWN:
-                isAfterLongPress = false;
-                break;
-            case MotionEvent.ACTION_UP:
-                if (!isAfterLongPress) {
-                    // This behaviour is desired when in e.g. vim with mouse events, where we do not
-                    // want to move the cursor when lifting finger after a long press.
-                    mListener.onUp(event);
-                }
-                break;
+        if (action == MotionEvent.ACTION_UP && !suppressUp) {
+            suppressUp = true;
+            if (!mListener.onUp(event) && singleTap) mListener.onSingleTapUp(event);
         }
     }
 

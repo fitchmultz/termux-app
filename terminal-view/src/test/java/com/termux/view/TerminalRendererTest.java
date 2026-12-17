@@ -9,6 +9,7 @@ import android.graphics.Typeface;
 
 import com.termux.terminal.TerminalEmulator;
 import com.termux.terminal.TerminalOutput;
+import com.termux.terminal.TextStyle;
 
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -66,6 +67,23 @@ public class TerminalRendererTest {
     private void drawFrame(Canvas canvas, int top) {
         canvas.drawColor(0xff101020);
         renderer.render(terminal, canvas, top, 1, 2, 2, 5);
+    }
+
+    @Test public void inverseTextOnReverseVideoHasContrastingPixelsOnBothCanvases() {
+        append(terminal, "\033[?5h\033[7mM \033[0m");
+        int foreground = terminal.getPalette()[TextStyle.COLOR_INDEX_FOREGROUND];
+        int background = terminal.getPalette()[TextStyle.COLOR_INDEX_BACKGROUND];
+        for (boolean hardware : new boolean[]{false, true}) {
+            Bitmap pixels = frame(hardware, 0).copy(Bitmap.Config.ARGB_8888, false);
+            int top = renderer.mFontLineSpacingAndAscent;
+            assertEquals(foreground, pixels.getPixel(100, top + 2));
+            assertEquals(background, pixels.getPixel((int) (1.5f * renderer.mFontWidth), top + 2));
+            boolean ink = false;
+            for (int y = top; y < top + renderer.mFontLineSpacing; y++)
+                for (int x = 0; x < (int) renderer.mFontWidth; x++)
+                    ink |= pixels.getPixel(x, y) != background;
+            assertTrue(ink);
+        }
     }
 
     @Test public void directAndRecordedRowsAgreeThroughEditsScrollAndSynchronizedFrames() {

@@ -13,8 +13,16 @@ import com.termux.shared.errors.Error;
 import com.termux.shared.file.FileUtils;
 import com.termux.shared.logger.Logger;
 import com.termux.shared.errors.FunctionErrno;
-import com.termux.shared.android.AndroidUtils;
+import com.termux.shared.file.FileUtilsErrno;
+import com.termux.shared.file.filesystem.FileType;
 import com.termux.shared.shell.command.ShellCommandConstants.RESULT_SENDER;
+
+import java.io.IOException;
+import java.nio.charset.Charset;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.util.UUID;
 
 public class ResultSender {
 
@@ -249,103 +257,59 @@ public class ResultSender {
                 }
             }
 
-            // Write error or output to temp file
-            // Check errCode file creation below for explanation for why temp file is used
-            String temp_filename = resultConfig.resultFileBasename + "-" + AndroidUtils.getCurrentMilliSecondLocalTimeStamp();
-            error = FileUtils.writeTextToFile(temp_filename, resultConfig.resultDirectoryPath + "/" + temp_filename,
-                null, error_or_output, false);
-            if (error != null) {
-                return error;
-            }
-
-            // Move error or output temp file to final destination
-            error = FileUtils.moveRegularFile("error or output temp file", resultConfig.resultDirectoryPath + "/" + temp_filename,
-                resultConfig.resultDirectoryPath + "/" + resultConfig.resultFileBasename, false);
-            if (error != null) {
-                return error;
-            }
-        } else {
-            String filename;
-
-            // Default to no suffix, useful if user expects result in an empty directory, like created with mktemp
-            if (resultConfig.resultFilesSuffix == null)
-                resultConfig.resultFilesSuffix = "";
-
-            // If resultFilesSuffix contains forward slashes "/"
-            if (resultConfig.resultFilesSuffix.contains("/")) {
-                error = ResultSenderErrno.ERROR_RESULT_FILES_SUFFIX_INVALID.getError(resultConfig.resultFilesSuffix);
-                return error;
-            }
-
-            // Write result to result files under resultDirectoryPath
-
-            // Write stdout to file
-            if (!resultDataStdout.isEmpty()) {
-                filename = RESULT_SENDER.RESULT_FILE_STDOUT_PREFIX + resultConfig.resultFilesSuffix;
-                error = FileUtils.writeTextToFile(filename, resultConfig.resultDirectoryPath + "/" + filename,
-                    null, resultDataStdout, false);
-                if (error != null) {
-                    return error;
-                }
-            }
-
-            // Write stderr to file
-            if (!resultDataStderr.isEmpty()) {
-                filename = RESULT_SENDER.RESULT_FILE_STDERR_PREFIX + resultConfig.resultFilesSuffix;
-                error = FileUtils.writeTextToFile(filename, resultConfig.resultDirectoryPath + "/" + filename,
-                    null, resultDataStderr, false);
-                if (error != null) {
-                    return error;
-                }
-            }
-
-            // Write exitCode to file
-            if (!resultDataExitCode.isEmpty()) {
-                filename = RESULT_SENDER.RESULT_FILE_EXIT_CODE_PREFIX + resultConfig.resultFilesSuffix;
-                error = FileUtils.writeTextToFile(filename, resultConfig.resultDirectoryPath + "/" + filename,
-                    null, resultDataExitCode, false);
-                if (error != null) {
-                    return error;
-                }
-            }
-
-            // Write errmsg to file
-            if (resultData.isStateFailed() && !resultDataErrmsg.isEmpty()) {
-                filename = RESULT_SENDER.RESULT_FILE_ERRMSG_PREFIX + resultConfig.resultFilesSuffix;
-                error = FileUtils.writeTextToFile(filename, resultConfig.resultDirectoryPath + "/" + filename,
-                    null, resultDataErrmsg, false);
-                if (error != null) {
-                    return error;
-                }
-            }
-
-            // Write errCode to file
-            // This must be created after writing to other result files has already finished since
-            // caller should wait for this file to be created to be notified that the command has
-            // finished and should then start reading from the rest of the result files if they exist.
-            // Since there may be a delay between creation of errCode file and writing to it or flushing
-            // to disk, we create a temp file first and then move it to the final destination, since
-            // caller may otherwise read from an empty file in some cases.
-
-            // Write errCode to temp file
-            String temp_filename = RESULT_SENDER.RESULT_FILE_ERR_PREFIX + "-" + AndroidUtils.getCurrentMilliSecondLocalTimeStamp();
-            if (!resultConfig.resultFilesSuffix.isEmpty()) temp_filename = temp_filename + "-" + resultConfig.resultFilesSuffix;
-            error = FileUtils.writeTextToFile(temp_filename, resultConfig.resultDirectoryPath + "/" + temp_filename,
-                null, String.valueOf(resultData.getErrCode()), false);
-            if (error != null) {
-                return error;
-            }
-
-            // Move errCode temp file to final destination
-            filename = RESULT_SENDER.RESULT_FILE_ERR_PREFIX + resultConfig.resultFilesSuffix;
-            error = FileUtils.moveRegularFile(RESULT_SENDER.RESULT_FILE_ERR_PREFIX + " temp file", resultConfig.resultDirectoryPath + "/" + temp_filename,
-                resultConfig.resultDirectoryPath + "/" + filename, false);
-            if (error != null) {
-                return error;
-            }
+            return publishResult(resultConfig.resultDirectoryPath, resultConfig.resultFileBasename, error_or_output);
         }
 
-        return null;
+        String suffix = resultConfig.resultFilesSuffix;
+        if (suffix == null) suffix = resultConfig.resultFilesSuffix = "";
+        if (suffix.contains("/"))
+            return ResultSenderErrno.ERROR_RESULT_FILES_SUFFIX_INVALID.getError(suffix);
+
+        String directory = resultConfig.resultDirectoryPath;
+        error = writeResultPart(directory, RESULT_SENDER.RESULT_FILE_STDOUT_PREFIX + suffix, resultDataStdout);
+        if (error != null) return error;
+        error = writeResultPart(directory, RESULT_SENDER.RESULT_FILE_STDERR_PREFIX + suffix, resultDataStderr);
+        if (error != null) return error;
+        error = writeResultPart(directory, RESULT_SENDER.RESULT_FILE_EXIT_CODE_PREFIX + suffix, resultDataExitCode);
+        if (error != null) return error;
+        if (resultData.isStateFailed()) {
+            error = writeResultPart(directory, RESULT_SENDER.RESULT_FILE_ERRMSG_PREFIX + suffix, resultDataErrmsg);
+            if (error != null) return error;
+        }
+
+        // Clients watch for this marker. Publish it only after all other files succeeded.
+        return publishResult(directory, RESULT_SENDER.RESULT_FILE_ERR_PREFIX + suffix, String.valueOf(resultData.getErrCode()));
+    }
+
+    private static Error writeResultPart(String directory, String filename, String data) {
+        if (data.isEmpty()) return null;
+        String path = directory + "/" + filename;
+        FileType type = FileUtils.getFileType(path, false);
+        if (type != FileType.NO_EXIST && type != FileType.REGULAR)
+            return FileUtilsErrno.ERRNO_NON_REGULAR_FILE_FOUND.getError(filename + " file", path).setLabel(filename + " file");
+        return publishResult(directory, filename, data);
+    }
+
+    private static Error publishResult(String directory, String filename, String data) {
+        String destination = directory + "/" + filename;
+        try {
+            // Different commands can finish within the same millisecond. Never share staging files.
+            Path staged = Path.of(directory, ".result-" + UUID.randomUUID() + ".tmp");
+            // Use the same creation mode and umask as a normal result file, not temp-file 0600.
+            var writer = Files.newBufferedWriter(staged, Charset.defaultCharset(),
+                StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
+            try {
+                try (writer) {
+                    writer.write(data);
+                }
+                return FileUtils.moveRegularFile(filename, staged.toString(), destination, false);
+            } finally {
+                Files.deleteIfExists(staged);
+            }
+        } catch (IOException | RuntimeException e) {
+            return FileUtilsErrno.ERRNO_WRITING_TEXT_TO_FILE_FAILED_WITH_EXCEPTION.getError(
+                e, filename + " file", destination, e.getMessage());
+        }
     }
 
 }

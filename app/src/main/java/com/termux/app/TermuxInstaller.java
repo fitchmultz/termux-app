@@ -260,6 +260,10 @@ final class TermuxInstaller {
         PATH_NOT_DIRECTORY
     }
 
+    static boolean isBootstrapInstalled() {
+        return readBootstrapState() == BootstrapState.INSTALLED;
+    }
+
     private static BootstrapState readBootstrapState() {
         // A prefix directory that is a symlink to a valid directory counts as installed.
         if (FileUtils.directoryFileExists(TERMUX_PREFIX_DIR_PATH, true))

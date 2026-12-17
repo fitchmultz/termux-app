@@ -163,6 +163,10 @@ public class TermuxTerminalSessionActivityClient extends TermuxTerminalSessionCl
         }
     }
 
+    public boolean isSessionVisible(TerminalSession session) {
+        return mActivity.isVisible() && mActivity.isSessionVisible(session);
+    }
+
     @Override
     public void onSessionFinished(@NonNull TerminalSession finishedSession) {
         TermuxService service = mActivity.getTermuxService();

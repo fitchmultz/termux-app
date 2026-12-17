@@ -27,9 +27,11 @@ import org.robolectric.util.ReflectionHelpers;
 import org.robolectric.util.ReflectionHelpers.ClassParameter;
 
 import java.lang.reflect.Constructor;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 
@@ -93,6 +95,47 @@ public class TermuxServicePendingTest {
         TermuxShellManager.init(service);
         Robolectric.buildService(TermuxService.class).create();
         assertTrue(cancel.getAsBoolean());
+    }
+
+    @Test public void rejectedAndCancelledFileResultsDrainInOrderBeforeExplicitExit() throws Exception {
+        service.onStartCommand(new Intent(), 0, 1);
+        Path file = service.getCacheDir().toPath().resolve("result.txt");
+        Files.writeString(file, "previous");
+        Executor writer = ReflectionHelpers.getStaticField(TermuxService.class, "RESULT_WRITER");
+        CompletableFuture<Void> release = new CompletableFuture<>();
+        writer.execute(release::join);
+        try {
+            Intent request = request(ExecutionCommand.Runner.APP_SHELL)
+                .putExtra(TERMUX_SERVICE.EXTRA_RESULT_DIRECTORY, service.getCacheDir().getAbsolutePath())
+                .putExtra(TERMUX_SERVICE.EXTRA_RESULT_SINGLE_FILE, true)
+                .putExtra(TERMUX_SERVICE.EXTRA_RESULT_FILE_BASENAME, "result.txt")
+                .putExtra(TERMUX_SERVICE.EXTRA_RESULT_FILE_ERROR_FORMAT, "rejected");
+            execute(request.putExtra(TERMUX_SERVICE.EXTRA_SHELL_CREATE_MODE, "invalid"));
+            execute(request.putExtra(TERMUX_SERVICE.EXTRA_SHELL_CREATE_MODE,
+                ExecutionCommand.ShellCreateMode.NO_SHELL_WITH_NAME.getMode()));
+            execute(request.putExtra(TERMUX_SERVICE.EXTRA_RUNNER, "invalid"));
+            ExecutionCommand pending = new ExecutionCommand(42);
+            pending.isPluginExecutionCommand = true;
+            pending.resultConfig.resultDirectoryPath = service.getCacheDir().getAbsolutePath();
+            pending.resultConfig.resultSingleFile = true;
+            pending.resultConfig.resultFileBasename = "result.txt";
+            pending.resultConfig.resultFileErrorFormat = "cancelled";
+            manager.trackPending(pending);
+            service.onStartCommand(new Intent(TERMUX_SERVICE.ACTION_STOP_SERVICE), 0, 2);
+            assertEquals(4, (int) ReflectionHelpers.getField(service, "mPendingFileResults"));
+            assertEquals(0, results());
+            assertEquals("previous", Files.readString(file));
+            assertFalse(Shadows.shadowOf(service).isStoppedBySelf());
+            assertFalse(Shadows.shadowOf(service).isForegroundStopped());
+        } finally {
+            release.complete(null);
+            CompletableFuture.runAsync(() -> {}, writer).get(5, TimeUnit.SECONDS);
+        }
+        Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+        assertEquals(3, results());
+        assertEquals("cancelled", Files.readString(file));
+        assertTrue(Shadows.shadowOf(service).isForegroundStopped());
+        assertTrue(Shadows.shadowOf(service).isStoppedBySelf());
     }
 
     @Test public void rejectedCreateModesRetireBothRunnersBeforeShutdown() {

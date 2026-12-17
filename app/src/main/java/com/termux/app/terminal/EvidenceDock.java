@@ -40,6 +40,8 @@ public final class EvidenceDock {
     private final LinearLayout attachments;
     private final EvidenceStore store;
     private final Runnable storeChanged = this::refreshFromStore;
+    private final Runnable checkpoint = this::saveDraft;
+    private boolean checkpointScheduled;
     private TerminalSession session;
 
     /** The file picker in flight, or {@code null} when none was started. */
@@ -79,9 +81,16 @@ public final class EvidenceDock {
         editor.addTextChangedListener(new TextWatcher() {
             public void beforeTextChanged(CharSequence text, int start, int count, int after) {}
             public void onTextChanged(CharSequence text, int start, int before, int count) {
-                if (!bindingStoredText && session != null) draft(session.mHandle).text = text.toString();
+                if (bindingStoredText || session == null) return;
+                draft(session.mHandle).text = text.toString();
+                // Coalesce bursts without postponing persistence for the duration of a long edit.
+                if (!checkpointScheduled) checkpointScheduled = editor.postDelayed(checkpoint, 300);
             }
             public void afterTextChanged(Editable text) {}
+        });
+        editor.setOnFocusChangeListener((view, focused) -> {
+            if (activity.getTermuxTerminalExtraKeys() != null)
+                activity.getTermuxTerminalExtraKeys().onComposeFocusChanged();
         });
         activity.findViewById(R.id.evidence_add_files).setOnClickListener(v -> pickFiles());
         activity.findViewById(R.id.evidence_insert).setOnClickListener(v -> insert(false));
@@ -93,6 +102,8 @@ public final class EvidenceDock {
 
     private EvidenceDraft draft(String handle) { return store.get(handle); }
 
+    public EditText focusedEditor() { return editor.hasFocus() ? editor : null; }
+
     public void onStart() {
         store.listen(storeChanged);
         refreshFromStore();
@@ -100,6 +111,7 @@ public final class EvidenceDock {
     }
     public void onStop() { saveDraft(); dispose(); }
     public void dispose() {
+        if (checkpointScheduled) saveDraft();
         store.unlisten(storeChanged);
         if (shareDialog != null) { shareDialog.dismiss(); shareDialog = null; }
     }
@@ -141,7 +153,7 @@ public final class EvidenceDock {
         targetView.setText(store.isImporting() ? activity.getString(R.string.evidence_importing) : session == null
             ? activity.getString(R.string.evidence_no_session) : activity.getString(R.string.evidence_target, label(session)));
         boolean ready = session != null && session.isRunning() && !store.isImporting();
-        editor.setEnabled(session != null && !store.isImporting());
+        editor.setEnabled(session != null);
         activity.findViewById(R.id.evidence_insert).setEnabled(ready);
         activity.findViewById(R.id.evidence_send).setEnabled(ready);
         activity.findViewById(R.id.evidence_add_files).setEnabled(ready);
@@ -149,6 +161,10 @@ public final class EvidenceDock {
     }
 
     public void saveDraft() {
+        if (checkpointScheduled) {
+            editor.removeCallbacks(checkpoint);
+            checkpointScheduled = false;
+        }
         if (session == null) return;
         EvidenceDraft draft = draft(session.mHandle);
         draft.label = label(session);
@@ -157,7 +173,7 @@ public final class EvidenceDock {
 
     public void stageSelection(String text) {
         if (text == null || text.isEmpty() || session == null) return;
-        String combined = editor.length() == 0 ? text : editor.getText() + "\n\n" + text;
+        String combined = draft(session.mHandle).withTextAppended(text);
         if (combined.length() > EvidenceDraft.MAX_TEXT) { message(R.string.evidence_limits); return; }
         editor.setText(combined);
         saveDraft();
