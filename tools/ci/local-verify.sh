@@ -60,6 +60,44 @@ for dir in \
   fi
 done
 
+echo "==> Verifying Gradle wrapper against official Gradle checksum"
+verify_gradle_wrapper() {
+  local props="gradle/wrapper/gradle-wrapper.properties"
+  local jar="gradle/wrapper/gradle-wrapper.jar"
+  local dist_url gradle_ver cache_dir cache_file expected actual
+  dist_url="$(awk -F= '$1 == "distributionUrl" {print substr($0, index($0, "=") + 1); exit}' "$props" | sed 's/\\:/:/g')"
+  if [[ ! "$dist_url" =~ ^https://services\.gradle\.org/distributions/gradle-([0-9A-Za-z._-]+)-(bin|all)\.zip$ ]]; then
+    echo "Unexpected Gradle distributionUrl in $props: $dist_url" >&2
+    return 1
+  fi
+  gradle_ver="${BASH_REMATCH[1]}"
+  cache_dir="${GRADLE_USER_HOME:-$HOME/.gradle}/wrapper/fold-verified-checksums"
+  cache_file="$cache_dir/gradle-${gradle_ver}-wrapper.jar.sha256"
+  if [ ! -s "$cache_file" ]; then
+    mkdir -p "$cache_dir"
+    local tmp_file="${cache_file}.tmp.$$"
+    curl --disable --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --retry 3 \
+      "https://services.gradle.org/distributions/gradle-${gradle_ver}-wrapper.jar.sha256" --output "$tmp_file"
+    mv "$tmp_file" "$cache_file"
+  fi
+  expected="$(tr -d '[:space:]' < "$cache_file")"
+  if [[ ! "$expected" =~ ^[0-9a-f]{64}$ ]]; then
+    rm -f "$cache_file"
+    echo "Invalid official Gradle wrapper checksum for $gradle_ver" >&2
+    return 1
+  fi
+  if command -v sha256sum >/dev/null 2>&1; then
+    actual="$(sha256sum "$jar" | cut -d' ' -f1)"
+  else
+    actual="$(shasum -a 256 "$jar" | cut -d' ' -f1)"
+  fi
+  if [ "$actual" != "$expected" ]; then
+    echo "gradle-wrapper.jar SHA-256 mismatch: expected $expected (Gradle $gradle_ver), got $actual" >&2
+    return 1
+  fi
+}
+verify_gradle_wrapper
+
 echo "==> Static profile and bootstrap runner checks"
 PROFILE_ENV="$(bash tools/ci/check-static-profile.sh --print-env)"
 profile_val() {
