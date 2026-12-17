@@ -60,7 +60,7 @@ for dir in \
   fi
 done
 
-echo "==> Static profile, wrapper, and bootstrap runner checks"
+echo "==> Static profile and bootstrap runner checks"
 PROFILE_ENV="$(bash tools/ci/check-static-profile.sh --print-env)"
 profile_val() {
   awk -F= -v key="$1" '$1 == key {print substr($0, index($0, "=") + 1); exit}' <<<"$PROFILE_ENV"
