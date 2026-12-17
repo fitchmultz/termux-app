@@ -1,5 +1,7 @@
 package com.termux.app;
 
+import com.termux.shared.data.DataUtils;
+
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileOutputStream;
@@ -7,6 +9,13 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.nio.file.StandardCopyOption;
+import java.security.DigestInputStream;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -16,8 +25,32 @@ import java.util.Set;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
-/** Extracts a verified bootstrap into staging; no prefix replacement or package scripts run here. */
+/** Verifies recovery bytes before staging and publishes only complete prefixes. */
 final class BootstrapArchive {
+    /** A picker URI may be a single-use pipe and external files may change. Extract only this private copy. */
+    static InputStream verifiedRecovery(InputStream source, File cache, String expected)
+        throws IOException, NoSuchAlgorithmException {
+        Path copy = Files.createTempFile(cache.toPath(), "bootstrap-", ".zip");
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            Files.copy(new DigestInputStream(source, digest), copy, StandardCopyOption.REPLACE_EXISTING);
+            String actual = DataUtils.bytesToHex(digest.digest()).toLowerCase(java.util.Locale.ROOT);
+            if (!expected.isEmpty() && !expected.equals(actual))
+                throw new IOException("Bootstrap SHA-256 mismatch.\nExpected: " + expected.substring(0, 16)
+                    + "…\nActual: " + actual.substring(0, 16) + "…");
+            return Files.newInputStream(copy);
+        } finally {
+            // The open descriptor keeps the verified bytes alive until extraction closes it.
+            Files.deleteIfExists(copy);
+        }
+    }
+
+    static void install(InputStream input, File staging, File prefix) throws IOException {
+        for (Map.Entry<File, String> link : extract(input, staging).entrySet())
+            Files.createSymbolicLink(link.getKey().toPath(), Paths.get(link.getValue()));
+        Files.move(staging.toPath(), prefix.toPath(), StandardCopyOption.ATOMIC_MOVE);
+    }
+
     static Map<File, String> extract(InputStream input, File destination) throws IOException {
         File root = destination.getCanonicalFile();
         Map<File, String> symlinks = new LinkedHashMap<>();

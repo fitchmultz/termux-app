@@ -1,6 +1,18 @@
 # Locked Offline Bootstrap (`tools/bootstrap/`)
 
-Generates the reproducible `apt-android-7` `arm64-v8a` bootstrap ZIP embedded into fresh Termux Fold installations, adding `git`, `openssh`, `tmux`, `jq`, `ripgrep`, `fd`, `fzf`, `rsync`, `tree`, `zip`, `wget`, `zsh`, `zsh-completions`, `lsd`, `bat`, `git-delta`, `direnv`, `git-lfs`, `chezmoi`, and `termux-api` (121 total packages in `bootstrap.lock.json`) without first-launch network access.
+Generates the reproducible `apt-android-7` `arm64-v8a` recovery ZIP for fresh Termux Fold installations, adding `git`, `openssh`, `tmux`, `jq`, `ripgrep`, `fd`, `fzf`, `rsync`, `tree`, `zip`, `wget`, `zsh`, `zsh-completions`, `lsd`, `bat`, `git-delta`, `direnv`, `git-lfs`, `chezmoi`, and `termux-api` (121 total packages in `bootstrap.lock.json`) without first-launch network access.
+
+## Offline recovery
+
+Updates need only the thin APK. For a fresh install, save `termux-fold-bootstrap-aarch64.zip` from the same release. The app checks its external files directory for `bootstrap-aarch64.zip`, then Downloads for the release filename when readable. Otherwise tap **Select Bootstrap ZIP** in the app. To sideload after first launch, run:
+
+```sh
+adb push termux-fold-bootstrap-aarch64.zip /sdcard/Android/data/com.termux/files/bootstrap-aarch64.zip
+```
+
+Tap **Retry** to rescan. The installer streams external bytes into a private temporary file, verifies the SHA-256 pinned in the APK, then extracts that copy into staging and atomically renames it to `$PREFIX`. A mismatch leaves staging and the prefix untouched.
+
+For local recovery media, run `./gradlew :app:generateBootstrap` and rename `app/build/generated/bootstrap-assets/bootstrap-aarch64.zip` to the release filename. For a single APK containing the ZIP, use `./gradlew -PfoldEmbedBootstrap=true :app:assembleRelease` and pass `--embedded-bootstrap` to `tools/ci/verify-release-apk.sh`.
 
 ## Existing Installations & Boundaries
 
@@ -14,7 +26,8 @@ Generates the reproducible `apt-android-7` `arm64-v8a` bootstrap ZIP embedded in
 ## Delivery, Verification & Maintenance
 
 - `bootstrap.lock.InRelease` + `bootstrap.lock.json` pin PGP-authenticated Termux Releases metadata and every `.deb` URL, version, architecture, and SHA-256; `snapshots.json` provides a content-addressed public archive fallback (using the same-repo GitHub REST asset fallback on HTTP 5xx browser-URL failures) without relaxing any member hash check.
-- `bootstrap.py` validates package/control paths, dpkg `.md5sums`, ELF `arm64`/API closure, and manifest-preserved owner-execute bits, emitting deterministic ZIP archives.
+- `bootstrap.py` validates package/control paths, dpkg `.md5sums`, ELF `arm64`/API closure, and manifest-preserved owner-execute bits. It reads symlinks from the authenticated packages so case-insensitive macOS filesystems preserve distinct names such as `WINDOW` and `window`.
+- After a reviewed `refresh`, the first successful `build` records `archive_sha256`. Subsequent builds, cache reuse and `verify` require an exact match; use the release Python/zlib toolchain if compressed bytes differ.
 
 ```sh
 # Fast unit suites:
@@ -34,7 +47,8 @@ python3 tools/bootstrap/bootstrap.py build --cache build/bootstrap-review/downlo
   --output build/bootstrap-review/bootstrap-aarch64.zip
 python3 tools/bootstrap/snapshot.py create --metadata build/bootstrap-review \
   --cache build/bootstrap-review/downloads --output build/bootstrap-review/inputs.tar
-sha256sum build/bootstrap-review/inputs.tar tools/bootstrap/bootstrap.lock.json
+sha256sum build/bootstrap-review/inputs.tar
+tar -xOf build/bootstrap-review/inputs.tar metadata/bootstrap.lock.json | sha256sum
 ```
 
-Review the `bootstrap.lock.json`, `bootstrap.lock.InRelease`, and `FORK_CHANGES.md` diffs, upload `bootstrap-inputs-<archive-sha256>.tar` to the dedicated input prerelease without replacing existing assets, and record its SHA-256 under the lock SHA-256 in `tools/bootstrap/snapshots.json`.
+Review the `bootstrap.lock.json`, `bootstrap.lock.InRelease`, and `FORK_CHANGES.md` diffs, upload `bootstrap-inputs-<archive-sha256>.tar` to the dedicated input prerelease without replacing existing assets, and record its SHA-256 under the package-only lock SHA-256 (the second hash above, excluding the output ZIP pin) in `tools/bootstrap/snapshots.json`.

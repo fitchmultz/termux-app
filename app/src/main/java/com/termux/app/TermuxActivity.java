@@ -7,6 +7,7 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.ServiceConnection;
 import android.content.res.Configuration;
+import android.net.Uri;
 import android.os.Bundle;
 import android.os.IBinder;
 import android.util.TypedValue;
@@ -177,6 +178,23 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
     private boolean mIsActivityRecreated = false;
     /** This activity's bootstrap completion; the application owns the installation itself. */
     private Runnable mBootstrapCompletion;
+    private Uri mSelectedBootstrap;
+    private final ActivityResultLauncher<Intent> mBootstrapPicker =
+        registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), result -> {
+            Intent data = result.getData();
+            mSelectedBootstrap = result.getResultCode() == RESULT_OK && data != null ? data.getData() : null;
+            if (mBootstrapCompletion != null) setupBootstrap();
+        });
+
+    void selectBootstrap() {
+        mBootstrapPicker.launch(new Intent(Intent.ACTION_OPEN_DOCUMENT)
+            .addCategory(Intent.CATEGORY_OPENABLE).setType("application/zip"));
+    }
+
+    private void setupBootstrap() {
+        TermuxInstaller.setupBootstrapIfNeeded(this, mBootstrapCompletion, mSelectedBootstrap);
+        mSelectedBootstrap = null;
+    }
 
 
     private int mNavBarHeight;
@@ -318,7 +336,7 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         mLifecycle = Lifecycle.STARTED;
         if (mEvidenceDock != null) mEvidenceDock.onStart();
         if (mBootstrapCompletion != null)
-            TermuxInstaller.setupBootstrapIfNeeded(this, mBootstrapCompletion);
+            setupBootstrap();
 
         if (mTermuxTerminalSessionActivityClient != null)
             mTermuxTerminalSessionActivityClient.onStart();
@@ -471,7 +489,7 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
                         // Activity finished - ignore.
                     }
                 };
-                TermuxInstaller.setupBootstrapIfNeeded(TermuxActivity.this, mBootstrapCompletion);
+                setupBootstrap();
             } else {
                 // The service connected while not in foreground - just bail out.
                 finishActivityIfNotFinishing();

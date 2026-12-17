@@ -4,9 +4,9 @@ set -euo pipefail
 # Fast local verification for Termux Fold on macOS (Apple Silicon) and Linux.
 # Usage:
 #   tools/ci/local-verify.sh                     # static profile + host JNI check + unit tests
-#   tools/ci/local-verify.sh --apk               # also assemble debug APK
-#   tools/ci/local-verify.sh --release           # also assemble and verify unsigned release APK
-#   tools/ci/local-verify.sh --rebuild-bootstrap # force bootstrap regeneration
+#   tools/ci/local-verify.sh --apk               # also assemble thin debug APK
+#   tools/ci/local-verify.sh --release           # also assemble and verify thin unsigned release APK
+#   tools/ci/local-verify.sh --rebuild-bootstrap # regenerate the standalone recovery archive
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT"
@@ -50,15 +50,6 @@ if [ -z "${ANDROID_HOME:-}" ]; then
     export ANDROID_HOME="$HOME/Android/Sdk"
   fi
 fi
-
-for dir in \
-  /opt/homebrew/opt/binutils/bin \
-  /opt/homebrew/opt/gnu-tar/libexec/gnubin \
-  /opt/homebrew/opt/gnu-sed/libexec/gnubin; do
-  if [ -d "$dir" ]; then
-    export PATH="$dir:$PATH"
-  fi
-done
 
 echo "==> Verifying Gradle wrapper against official Gradle checksum"
 verify_gradle_wrapper() {
@@ -122,7 +113,7 @@ if [ "$REBUILD_BOOTSTRAP" -eq 1 ]; then
 fi
 
 TASKS=(testDebugUnitTest)
-if [ "$REBUILD_BOOTSTRAP" -eq 1 ] && [ "$BUILD_DEBUG_APK" -eq 0 ] && [ "$BUILD_RELEASE_APK" -eq 0 ]; then
+if [ "$REBUILD_BOOTSTRAP" -eq 1 ]; then
   TASKS+=(:app:generateBootstrap)
 fi
 if [ "$BUILD_DEBUG_APK" -eq 1 ]; then
@@ -143,5 +134,11 @@ if [ "$BUILD_RELEASE_APK" -eq 1 ]; then
     echo "Expected 1 release APK under app/build/outputs/apk/release, found $apk_count" >&2
     exit 1
   fi
-  bash tools/ci/verify-release-apk.sh "$release_apks" "$FOLD_VERSION_NAME" "$FOLD_VERSION_CODE"
+  verify_args=("$release_apks" "$FOLD_VERSION_NAME" "$FOLD_VERSION_CODE")
+  for arg in ${GRADLE_ARGS[@]+"${GRADLE_ARGS[@]}"}; do
+    if [ "$arg" = "-PfoldEmbedBootstrap=true" ]; then
+      verify_args=(--embedded-bootstrap "${verify_args[@]}")
+    fi
+  done
+  bash tools/ci/verify-release-apk.sh "${verify_args[@]}"
 fi

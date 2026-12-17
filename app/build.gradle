@@ -1,3 +1,4 @@
+import groovy.json.JsonSlurper
 import javax.inject.Inject
 import org.gradle.process.ExecOperations
 
@@ -13,6 +14,10 @@ java {
 
 def profile = rootProject.ext.foldProfile
 ext.packageVariant = profile.packageVariant
+def embedBootstrap = providers.gradleProperty("foldEmbedBootstrap").get().toBoolean()
+def bootstrapLock = rootProject.layout.projectDirectory.file("tools/bootstrap/bootstrap.lock.json")
+def bootstrapSha256 = new JsonSlurper().parseText(providers.fileContents(bootstrapLock).asText.get()).archive_sha256
+if (!(bootstrapSha256 ==~ /[0-9a-f]{64}/)) throw new GradleException("Invalid bootstrap archive_sha256")
 def bootstrapCacheDirectory = layout.buildDirectory.dir("bootstrap/downloads")
 def bootstrapAssetsDirectory = layout.buildDirectory.dir("generated/bootstrap-assets")
 
@@ -33,6 +38,7 @@ android {
         versionName = profile.versionName
         resValue "string", "application_name", profile.applicationLabel
         buildConfigField "String", "TERMUX_PACKAGE_VARIANT", "\"${project.ext.packageVariant}\""
+        buildConfigField "String", "FOLD_BOOTSTRAP_SHA256", "\"${bootstrapSha256}\""
 
         manifestPlaceholders.TERMUX_PACKAGE_NAME = "com.termux"
         manifestPlaceholders.TERMUX_APP_NAME = profile.applicationLabel
@@ -56,7 +62,7 @@ android {
     buildTypes {
         release {
             minifyEnabled = true
-            shrinkResources = false // Reproducible builds
+            shrinkResources = true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }
         debug {
@@ -70,7 +76,8 @@ android {
     }
 
     androidResources {
-        noCompress += "zip"
+        if (embedBootstrap) noCompress += "zip"
+        else ignoreAssetsPatterns.add("bootstrap-aarch64.zip")
     }
 
     lint {
@@ -173,30 +180,9 @@ def generateBootstrap = tasks.register("generateBootstrap", GenerateBootstrapTas
     outputs.upToDateWhen { false }
 }
 
-// Wire generated bootstrap assets unconditionally to every variant so any Gradle invocation
-// (including task abbreviations like :app:assDebug or aggregate :app:bundle) packages it, while
-// skipping generation on unit-test-only graphs that only merge assets for Robolectric resources.
-androidComponents {
-    onVariants(selector().all()) { variant ->
+// Standalone generation remains available without wiring the ZIP into thin variants.
+if (embedBootstrap) {
+    androidComponents.onVariants(androidComponents.selector().all()) { variant ->
         variant.sources.assets.addGeneratedSourceDirectory(generateBootstrap) { it.outputDirectory }
     }
-}
-
-gradle.taskGraph.whenReady { graph ->
-    boolean hasAppPackagingTask = graph.allTasks.any { Task task ->
-        if (task.project.path != project.path) return false
-        String name = task.name
-        (name.startsWith("compress") && name.endsWith("Assets")) ||
-            name == "packageDebug" ||
-            name == "packageRelease" ||
-            (name.startsWith("package") && name.endsWith("Bundle")) ||
-            (name.startsWith("build") && name.endsWith("PreBundle"))
-    }
-    boolean directGenerateOnly = graph.allTasks.any { it.project.path == project.path && it.name == "generateBootstrap" } &&
-        !graph.allTasks.any { it.project.path == project.path && it.name.startsWith("merge") && it.name.endsWith("Assets") }
-    boolean explicitlyRequested = gradle.startParameter.taskNames.any { String raw ->
-        String name = raw.contains(":") ? raw.substring(raw.lastIndexOf(":") + 1) : raw
-        name == "generateBootstrap"
-    }
-    generateBootstrap.get().enabled = hasAppPackagingTask || directGenerateOnly || explicitlyRequested
 }

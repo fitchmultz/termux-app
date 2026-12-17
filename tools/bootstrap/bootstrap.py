@@ -224,7 +224,7 @@ def delivered_packages(lock):
 
 def check_debs(packages, files):
     """Check extraction paths before upstream tar runs; no target code is executed."""
-    paths, links = set(), set()
+    paths, links = set(), {}
     for record, deb in zip(packages, files):
         with subprocess.Popen(["dpkg-deb", "--ctrl-tarfile", str(deb)], stdout=subprocess.PIPE) as process:
             with tarfile.open(fileobj=process.stdout, mode="r|") as archive:
@@ -251,7 +251,7 @@ def check_debs(packages, files):
                     require(member.isfile() or member.isdir() or member.issym() or member.islnk(),
                             f"Unsupported package entry: {name}")
                     if member.issym():
-                        links.add(name)
+                        links[name] = member.linkname
                     if member.islnk():
                         target = member.linkname.removeprefix("./")
                         require(target.startswith(PREFIX.lstrip("/")) and ".." not in PurePosixPath(target).parts,
@@ -261,16 +261,21 @@ def check_debs(packages, files):
     for name in paths:
         require(not any(str(parent) in links for parent in PurePosixPath(name).parents),
                 f"Package extraction would traverse a symlink: {name}")
+    # Preserve the package's case-sensitive names even on macOS, where e.g. a
+    # man page named "window" overwrites a distinct "WINDOW" symlink during tar extraction.
+    return [target + "←./" + name.removeprefix(PREFIX.lstrip("/")) for name, target in links.items()]
 
 
-def canonicalize(source, output):
+def canonicalize(source, output, links):
     with zipfile.ZipFile(source) as archive, zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as result:
         require("EXECUTABLES.txt" not in archive.namelist(), "Reserved executable manifest already exists")
         executables = {entry.filename for entry in archive.infolist()
                        if not entry.is_dir() and entry.filename != "SYMLINKS.txt" and (entry.external_attr >> 16) & 0o111}
         for name in sorted(archive.namelist() + ["EXECUTABLES.txt"]):
             data = ("\n".join(sorted(executables)) + "\n").encode() if name == "EXECUTABLES.txt" else archive.read(name)
-            if name == "SYMLINKS.txt" or (name.startswith("var/lib/dpkg/info/") and name.endswith(".md5sums")):
+            if name == "SYMLINKS.txt":
+                data = ("\n".join(sorted(links)) + "\n").encode()
+            elif name.startswith("var/lib/dpkg/info/") and name.endswith(".md5sums"):
                 data = ("\n".join(sorted(data.decode().splitlines())) + "\n").encode()
             info = zipfile.ZipInfo(name, (1980, 1, 1, 0, 0, 0))
             info.create_system = 3
@@ -310,6 +315,11 @@ def elf_contract(data, name):
 
 
 def verify(archive_path, lock):
+    require(sha(archive_path) == lock.get("archive_sha256"), "Bootstrap archive SHA-256 differs from lock")
+    verify_payload(archive_path, lock)
+
+
+def verify_payload(archive_path, lock):
     packages = delivered_packages(lock)
     with zipfile.ZipFile(archive_path) as archive:
         names = archive.namelist()
@@ -403,7 +413,7 @@ def build(args):
     files = [fetch(LSOF_BACKPORT["url"] if r["Package"] == "lsof" else PROFILE["repository"] + "/" + r["Filename"],
                    r["SHA256"], args.cache, args.offline, None if r["Package"] == "lsof" else recover)
              for r in packages]
-    check_debs(packages, files)
+    links = check_debs(packages, files)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="generate-", dir=args.output.parent) as directory:
         work = Path(directory).resolve()
@@ -427,12 +437,22 @@ def build(args):
             (work / name).mkdir()
         environment = {"PATH": os.environ["PATH"], "HOME": str(work / "home"), "TMPDIR": str(work / "tmp"),
                        "LC_ALL": "C", "TZ": "UTC"}
+        if sys.platform == "darwin":
+            # The upstream script needs GNU ar to unpack .debs, plus GNU sed and tar.
+            environment["PATH"] = ("/opt/homebrew/opt/binutils/bin:/opt/homebrew/opt/gnu-sed/libexec/gnubin:"
+                                   "/opt/homebrew/opt/gnu-tar/libexec/gnubin:" + environment["PATH"])
         subprocess.run(["bash", str(work / "upstream/scripts/generate-bootstraps.sh"), "--pm", "apt",
                         "--architectures", "aarch64", "--add", ",".join(PROFILE["additional_packages"] + PROFILE["supplemental_packages"]),
                         "--repository", repo.as_uri()], cwd=work, env=environment, umask=0o077, check=True)
         canonical = work / "canonical.zip"
-        canonicalize(work / "bootstrap-aarch64.zip", canonical)
-        verify(canonical, lock)
+        canonicalize(work / "bootstrap-aarch64.zip", canonical, links)
+        # Only a newly refreshed package lock lacks the output digest. Never repin a mismatch.
+        if "archive_sha256" not in lock:
+            verify_payload(canonical, lock)
+            lock["archive_sha256"] = sha(canonical)
+            atomic_write(args.lock, (json.dumps(lock, indent=2) + "\n").encode())
+        else:
+            verify(canonical, lock)
         os.replace(canonical, args.output)
     print(f"bootstrap sha256={sha(args.output)}; Python={sys.version.split()[0]}; zlib={zlib.ZLIB_RUNTIME_VERSION}")
 

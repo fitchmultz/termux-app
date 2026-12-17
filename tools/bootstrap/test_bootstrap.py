@@ -120,14 +120,16 @@ class BootstrapRunnerTests(unittest.TestCase):
                     for name in names:
                         info = zipfile.ZipInfo(name, (2020 + number, 2, 3, 4, 5, 6))
                         info.external_attr = ((0o100600 if name == "bin/plain" else 0o100700) | (0o040 if number else 0)) << 16
-                        links = "b←./b\na←./a\n" if number == 0 else "a←./a\nb←./b\n"
+                        # A case-insensitive staging filesystem may have lost the TOOL link.
+                        links = "b←./b\na←./a\n" if number == 0 else "a←./a\nb←./b\ntool←./bin/TOOL\n"
                         data = links.encode() if name == "SYMLINKS.txt" else b"payload"
                         archive.writestr(info, data)
-                b.canonicalize(work / f"input{number}.zip", work / f"output{number}.zip")
+                b.canonicalize(work / f"input{number}.zip", work / f"output{number}.zip",
+                               ["b←./b", "tool←./bin/TOOL", "a←./a"])
             self.assertEqual((work / "output0.zip").read_bytes(), (work / "output1.zip").read_bytes())
             with zipfile.ZipFile(work / "output0.zip") as archive:
                 self.assertEqual(archive.read("bin/tool"), b"payload")
-                self.assertEqual(archive.read("SYMLINKS.txt").decode(), "a←./a\nb←./b\n")
+                self.assertEqual(archive.read("SYMLINKS.txt").decode(), "a←./a\nb←./b\ntool←./bin/TOOL\n")
                 self.assertEqual(archive.read("EXECUTABLES.txt").decode(), "bin/tool\n")
                 self.assertEqual((archive.getinfo("bin/tool").external_attr >> 16) & 0o777, 0o700)
                 self.assertEqual((archive.getinfo("bin/plain").external_attr >> 16) & 0o777, 0o600)
@@ -153,6 +155,15 @@ class BootstrapRunnerTests(unittest.TestCase):
                            cwd=work, check=True)
             with self.assertRaisesRegex(ValueError, "Unsafe control archive entry"):
                 b.check_debs([{"Package": "fixture", "Version": "1", "Architecture": "all"}], [work / "fixture.deb"])
+
+    def test_output_pin_preserves_input_snapshot_and_rejects_changed_bytes(self):
+        lock = b.HERE / "bootstrap.lock.json"
+        _, key, members = b.snapshot.expected_members(lock, b.HERE / "profile.json")
+        package_lock = {k: v for k, v in self.lock.items() if k != "archive_sha256"}
+        self.assertEqual(b.snapshot.input_lock(lock), (json.dumps(package_lock, indent=2) + "\n").encode())
+        self.assertEqual(members["metadata/bootstrap.lock.json"], key)
+        with self.assertRaisesRegex(ValueError, "archive SHA-256 differs"):
+            b.verify(lock, self.lock)
 
     def test_reuse_verified_skips_rebuild_only_when_existing_archive_passes_verify(self):
         with tempfile.TemporaryDirectory(dir=self.work) as directory:
