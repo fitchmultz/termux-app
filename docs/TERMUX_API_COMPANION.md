@@ -1,15 +1,18 @@
-# Fold-Compatible Termux:API Companion
+# Termux:API for Termux Fold
 
-`.github/workflows/termux_api_companion.yml` builds (and optionally Fold-signs) a compatible `com.termux.api` APK. Android API access (e.g. `termux-clipboard-get`/`set` without the OSC 52 shim) requires **both**:
-1. The `termux-api` CLI package inside `$PREFIX` (included in fresh Fold bootstraps; install via `pkg install termux-api` on existing prefixes).
-2. The `com.termux.api` Android APK signed with the **exact same Fold certificate** as `com.termux` (`sharedUserId="com.termux"` + unexported broadcast receiver). Never mix stock F-Droid/GitHub plugin APKs with Termux Fold.
+Android commands such as `termux-battery-status` and `termux-clipboard-get` need both the CLI and a separately installed companion APK:
 
-## Pinned Source & Exact-Source Library Chain
+1. Fresh Fold prefixes include the `termux-api` package. On existing prefixes, run `pkg install termux-api` if it is missing.
+2. Install the Fold-signed `com.termux.api` APK and grant the Android permissions needed by the commands you use. The companion and `com.termux` must share the **same signing certificate** and `sharedUserId="com.termux"`. A stock F-Droid or GitHub plugin cannot be mixed with Termux Fold.
 
-Audited upstream `termux/termux-api` `v0.53.0` (`6c8eaa223bcc387e6b28146d340acb20712aa3e7`, tree `f7262e96f32bb63c654396a1adc370c89395bec8`, `versionCode 1002`, SDK `24`/`28`/`35`, Java 11 bytecode on Java 21, AGP `8.7.3` / Gradle `8.9`).
+`$PREFIX/libexec/termux-api` sends `api_method` to the non-exported `com.termux.api.TermuxApiReceiver`. The companion also retains the upstream same-UID socket listener and CLI result protocol.
 
-Because upstream's `com.termux.termux-app:termux-shared:7bceab88e2` JitPack artifact returns 404, the workflow builds the exact pinned upstream producer sources into an isolated job-local Maven repo across two independent clean rounds (requiring byte-identical unsigned APKs before optional signing in `termux-fold-signing` on `fold/main`).
+## Build and verify
 
-## Boundary
+The in-tree `:termux-api` module is based on [termux/termux-api v0.54.1](https://github.com/termux/termux-api/tree/7d907a41dc4812a0177c0afa1afe2263c7bd165c) (GPLv3). Fold version `0.54.1-fold.1` increments the upstream version code from `1004` to `1005`. It uses this checkout’s `:termux-shared` directly, with the same Java 21, Android SDK and ARM64 [Fold profile](../FOLD_PROFILE.md) as `:app`. R8 shrinks code and resources while retaining named notification icons. No JNI libraries are packaged.
 
-Workflow dispatch does not auto-publish a GitHub Release, install `com.termux.api`, or grant Android runtime permissions; install the verified signed artifact explicitly and grant only the Android permissions required by the APIs you use.
+```sh
+./gradlew :termux-api:testDebugUnitTest :termux-api:assembleRelease
+```
+
+This produces `termux-api/build/outputs/apk/release/termux-api-release-unsigned.apk`. For an installable artifact, dispatch **Termux API companion** on `fold/main` with `sign_companion` enabled. The workflow checks the APK and passes it to the isolated `termux-fold-signing` job, which verifies its digest, signs it and checks the Fold certificate. Download `termux-api-signed` from that run. The workflow does not publish a release, install an APK or grant permissions.
