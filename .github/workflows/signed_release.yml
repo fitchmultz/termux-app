@@ -125,48 +125,24 @@ jobs:
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           SOURCE_COMMIT: ${{ steps.source.outputs.commit }}
-          SOURCE_TREE: ${{ steps.source.outputs.tree }}
         with:
           script: |
             const { owner, repo } = context.repo;
             const commit = process.env.SOURCE_COMMIT;
-            const tree = process.env.SOURCE_TREE;
             const { data } = await github.rest.actions.listWorkflowRuns({
               owner,
               repo,
               workflow_id: 'run_tests.yml',
               branch: 'fold/main',
+              head_sha: commit,
               status: 'success',
               per_page: 30,
             });
-            const eligible = data.workflow_runs.filter(
-              (r) => r.event === 'workflow_dispatch' || r.event === 'push'
+            const candidates = data.workflow_runs.filter(
+              (r) =>
+                r.head_sha === commit &&
+                (r.event === 'workflow_dispatch' || r.event === 'push')
             );
-            const candidates = [];
-            for (const run of eligible) {
-              if (run.head_sha === commit) {
-                candidates.push(run);
-                continue;
-              }
-              if (run.head_commit && run.head_commit.tree_id === tree) {
-                candidates.push(run);
-                continue;
-              }
-              if (candidates.length === 0 && eligible.indexOf(run) < 15) {
-                try {
-                  const gitCommit = await github.rest.git.getCommit({
-                    owner,
-                    repo,
-                    commit_sha: run.head_sha,
-                  });
-                  if (gitCommit.data.tree && gitCommit.data.tree.sha === tree) {
-                    candidates.push(run);
-                  }
-                } catch (err) {
-                  core.info(`Skipping commit lookup for ${run.head_sha}: ${err.message}`);
-                }
-              }
-            }
             for (const run of candidates) {
               const artifacts = await github.paginate(github.rest.actions.listWorkflowRunArtifacts, {
                 owner,
