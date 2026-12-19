@@ -163,9 +163,11 @@ public final class TerminalView extends View {
         private long generation;
         private long queuedRestartGeneration = -1;
         private boolean composingEnabled;
-        /** Carry feature-connection restart intent through temporary null and rapid session changes. */
+        /** Every served connection is session-bound, including ordinary OFF editors. */
         private boolean restartAfterSessionChange;
-        /** Defer feature rebinding after a known window-focus loss until the matching gain callback. */
+        /** Only composing and Honeyboard editors need invalidation on window-focus loss alone. */
+        private boolean invalidateOnWindowFocusLoss;
+        /** Defer rebinding after a known window-focus loss until the matching gain callback. */
         private boolean windowFocusLost;
         private String previewText;
         private char[] previewChars;
@@ -185,11 +187,12 @@ public final class TerminalView extends View {
         void adopt(BaseInputConnection served, boolean composing, boolean honeyboard) {
             connection = served;
             composingEnabled = composing;
-            restartAfterSessionChange = composing || honeyboard;
+            restartAfterSessionChange = served != null;
+            invalidateOnWindowFocusLoss = composing || honeyboard;
         }
 
         boolean needsRestart(boolean enableComposing) {
-            return connection == null ? restartAfterSessionChange || enableComposing : composingEnabled != enableComposing;
+            return connection == null ? restartAfterSessionChange : composingEnabled != enableComposing;
         }
 
         /** Queue at most one restart per generation. @return whether a restart was queued. */
@@ -204,7 +207,7 @@ public final class TerminalView extends View {
         mIme.invalidate();
     }
 
-    private void restartInvalidatedFeatureInputConnection() {
+    private void restartInvalidatedInputConnection() {
         if ((mIme.windowFocusLost && !hasWindowFocus()) ||
             mTermSession == null || !hasFocus() || !isAttachedToWindow() ||
             !mIme.needsRestart(mClient.shouldEnableImeComposing())) return;
@@ -275,7 +278,7 @@ public final class TerminalView extends View {
             (mIme.windowFocusLost && !hasWindowFocus())) return;
         // Keep an ordinary OFF editor current until a requested ON restart is actually admitted.
         if (mIme.composingEnabled && !mClient.shouldEnableImeComposing()) invalidateInputConnection();
-        restartInvalidatedFeatureInputConnection();
+        restartInvalidatedInputConnection();
     }
 
     /** Only terminal-delivered physical keys may produce a matching release. */
@@ -642,8 +645,8 @@ public final class TerminalView extends View {
         // Wait with enabling the scrollbar until we have a terminal to get scroll position from.
         setVerticalScrollBarEnabled(session != null);
         invalidate();
-        // Rebind only feature editors after null/rapid session changes; never request keyboard showing.
-        restartInvalidatedFeatureInputConnection();
+        // Rebind the served editor after null/rapid session changes without showing the keyboard.
+        restartInvalidatedInputConnection();
 
         return true;
     }
@@ -1716,12 +1719,12 @@ public final class TerminalView extends View {
             mIme.windowFocusLost = true;
             clearKittyKeyPresses();
             // Android can keep serving the same ordinary OFF editor across a window focus round trip.
-            if (mIme.restartAfterSessionChange) invalidateInputConnection();
+            if (mIme.invalidateOnWindowFocusLoss) invalidateInputConnection();
         } else {
             boolean restoreInvalidatedInput = mIme.windowFocusLost;
             mIme.windowFocusLost = false;
             // Non-IME windows can leave Android serving the invalidated connection on return.
-            // Rebind the selected feature editor without asking the keyboard to become visible.
+            // Rebind the selected editor without asking the keyboard to become visible.
             if (restoreInvalidatedInput && hasWindowFocus()) refreshImeComposingPreference();
         }
     }

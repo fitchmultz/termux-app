@@ -38,19 +38,22 @@ public class TerminalImeComposingTest extends TerminalImeComposingFixture {
         assertNull(preview());
     }
 
-    @Test public void offDoesNotAddLegacyImeRestartAndStaleHoneyboardCloseCannotFlushIntoNewSession() {
-        Settings.Secure.putString(activity.getContentResolver(), Settings.Secure.DEFAULT_INPUT_METHOD, "com.example.ime/.Keyboard");
-        InputConnection legacy = terminal.onCreateInputConnection(new EditorInfo());
-        legacy.setComposingText("legacy draft", 1);
-        RecordingImm.clear();
+    @Test public void sessionNavigationDoesNotRestartAnUnservedView() {
+        controller.windowFocusChanged(true);
+        assertTrue(terminal.hasFocus());
         terminal.attachSession(otherSession);
         idle();
-        assertTrue("OFF non-Honeyboard input must not gain session-change restarts", RecordingImm.restarts.isEmpty());
-        Settings.Secure.putString(activity.getContentResolver(), Settings.Secure.DEFAULT_INPUT_METHOD,
-            "com.samsung.android.honeyboard/.service.HoneyBoardService");
+        assertTrue(RecordingImm.restarts.isEmpty());
+        enabled = true;
+        terminal.attachSession(session);
+        idle();
+        assertTrue(RecordingImm.restarts.isEmpty());
+    }
+
+    @Test public void staleHoneyboardCloseCannotFlushIntoNewSession() {
         InputConnection honeyboard = terminal.onCreateInputConnection(new EditorInfo());
         honeyboard.setComposingText("old Honeyboard draft", 1);
-        terminal.attachSession(session);
+        terminal.attachSession(otherSession);
         honeyboard.closeConnection();
         idle();
         assertEquals("", received(session));
