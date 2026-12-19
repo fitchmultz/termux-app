@@ -252,22 +252,32 @@ public class TerminalHoneyboardInputTest {
         assertEquals("", received(otherSession));
     }
 
-    @Test public void nonHoneyboardSessionNavigationKeepsLegacyRestartAndCloseBehavior() {
+    @Test public void nonHoneyboardSessionNavigationRebindsOffInputToTheNewSession() {
         Settings.Secure.putString(activity.getContentResolver(), Settings.Secure.DEFAULT_INPUT_METHOD,
             "com.example.keyboard/.Ime");
+        controller.windowFocusChanged(true);
         InputConnection input = terminal.onCreateInputConnection(new EditorInfo());
         input.setComposingText("normal close", 1);
         input.closeConnection();
         assertEquals("normal close", received(session));
-        input = terminal.onCreateInputConnection(new EditorInfo());
-        input.setComposingText("legacy draft", 1);
+        InputConnection old = terminal.onCreateInputConnection(new EditorInfo());
+        old.setComposingText("legacy draft", 1);
         RecordingImm.clear();
-        terminal.attachSession(otherSession);
+        assertTrue(terminal.attachSession(otherSession));
+        assertFalse(old.commitText("stale", 1));
         idle();
-        assertTrue(RecordingImm.restarts.isEmpty());
-        assertEquals("legacy draft", input.getTextBeforeCursor(100, 0).toString());
+        assertEquals(1, RecordingImm.restarts.size());
+        assertSame(terminal, RecordingImm.restarts.get(0));
+
+        // Supply Android's replacement callback only for the view that requested a restart.
+        EditorInfo attrs = new EditorInfo();
+        InputConnection current = RecordingImm.restarts.get(0).onCreateInputConnection(attrs);
+        assertEquals(-1, attrs.initialSelStart);
+        assertFalse(old.commitText("late", 1));
+        old.closeConnection();
+        assertTrue(current.commitText("abc", 1));
         assertEquals("", received(session));
-        assertEquals("", received(otherSession));
+        assertEquals("abc", received(otherSession));
     }
 
     @Test public void otherInputMethodsRetainRealEditableSelectionAndComposition() {

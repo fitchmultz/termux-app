@@ -23,6 +23,7 @@ Canonical concise inventory of intentional differences from `termux/termux-app` 
 
 ## Terminal Protocols, Input & Graphics
 
+- **IME session switching (pending):** Rebinds the focused terminal’s existing keyboard connection after a session switch even with composing preview off and a non-Samsung keyboard. Stale connections cannot write to either session.
 - **Selective ports since `0.119.0-fold.20`:** `TerminalRow.clear()` resets line wrapping so copied rows keep their line breaks after scrolling or resizing. Inline images draw in contiguous row runs with translucent selection and cursor overlays, including on completed synchronized frames.
 - **Synchronized output (DEC mode 2026):** Immutable completed-frame snapshots owning visible rows, palette, deferred cursor state, and OSC 8 URI tables with a session watchdog.
 - **Inline graphics:** Sixel DCS, iTerm OSC 1337 single/multipart (including narrow classic uncompressed RGBA8 TIFF fallback for `chafa --format iterm`), and direct Kitty graphics (`t=d`, `a=t/T/p/q/d`, `f=100/24/32`, unsigned IDs, crops, `C=1`) sharing checked `TerminalBitmap` geometry/byte bounds.
