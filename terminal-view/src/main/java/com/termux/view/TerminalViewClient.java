@@ -24,10 +24,11 @@ public interface TerminalViewClient {
 
 
 
-    /**
-     * On a single tap, after forwarding any touch-generated terminal mouse reports.
-     */
+    /** A touch tap when terminal mouse tracking is off. */
     void onSingleTapUp(MotionEvent e);
+
+    /** A touch tap already reported to the terminal. Clients may adjust keyboard focus. */
+    default void onTrackedSingleTapUp(MotionEvent e) {}
 
     boolean shouldBackButtonBeMappedToEscape();
 
@@ -43,6 +44,9 @@ public interface TerminalViewClient {
 
 
     void copyModeChanged(boolean copyMode);
+
+    /** Paste is available even if an asynchronous Copy has not reached the clipboard yet. */
+    default boolean hasPendingCopy() { return false; }
 
     /** Return true to take ownership of completing this action, otherwise use the captured text. */
     default boolean onSelectionAction(TerminalView view, TerminalSelectionSnapshot snapshot) {

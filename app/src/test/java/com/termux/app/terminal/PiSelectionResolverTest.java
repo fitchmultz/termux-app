@@ -27,6 +27,7 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
@@ -375,6 +376,32 @@ public class PiSelectionResolverTest {
             result.run();
         }
         assertEquals(List.of("source", "raw"), completed);
+    }
+
+    @Test
+    public void moreFlushesBlockedCopyAndSurvivesAnUnrelatedPaste() throws Exception {
+        put(0, 0, "raw");
+        CountDownLatch copying = new CountDownLatch(1);
+        CompletableFuture<String> copyReply = new CompletableFuture<>();
+        createResolver((lookup, path, request) -> {
+            if (copying.getCount() == 0) return "menu source";
+            copying.countDown();
+            return copyReply.join();
+        });
+        TerminalSelectionSnapshot more = new TerminalSelectionSnapshot(TerminalSelectionSnapshot.Action.MORE,
+            session, session.getEmulator().getRendererState(), 0, true, 0, 0, 2, 0);
+        try {
+            assertTrue(resolver.resolveAsync(select(0, 0, 2, 0), completed::add));
+            assertTrue(copying.await(5, TimeUnit.SECONDS));
+            assertTrue(resolver.resolveAsync(more, completed::add));
+            assertEquals(List.of("raw"), completed);
+            resolver.flushPendingCopy();
+        } finally {
+            copyReply.complete("late source");
+        }
+        nextPost().run();
+        assertEquals(List.of("raw", "menu source"), completed);
+        assertTrue(posted.isEmpty());
     }
 
     @Test

@@ -2,8 +2,6 @@ package com.termux.view;
 
 import android.annotation.SuppressLint;
 import android.app.Activity;
-import android.content.ClipData;
-import android.content.ClipboardManager;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Typeface;
@@ -488,7 +486,7 @@ public final class TerminalView extends View {
                     if (event.isFromSource(InputDevice.SOURCE_MOUSE)) return true;
                     sendMouseEventCode(event, TerminalEmulator.MOUSE_LEFT_BUTTON, true);
                     sendMouseEventCode(event, TerminalEmulator.MOUSE_LEFT_BUTTON, false);
-                    // Still let the client handle a recognized touch tap for links and keyboard focus.
+                    // A recognized touch tap may still adjust keyboard focus.
                 }
                 scrolledWithFinger = false;
                 scrolledHorizontally = false;
@@ -504,7 +502,10 @@ public final class TerminalView extends View {
                     return true;
                 }
                 requestFocus();
-                mClient.onSingleTapUp(event);
+                if (!event.isFromSource(InputDevice.SOURCE_MOUSE)) {
+                    if (mEmulator.isMouseTrackingActive()) mClient.onTrackedSingleTapUp(event);
+                    else mClient.onSingleTapUp(event);
+                }
                 return true;
             }
 
@@ -1255,15 +1256,8 @@ public final class TerminalView extends View {
                 if (action == MotionEvent.ACTION_DOWN) showContextMenu();
                 return true;
             } else if (event.isButtonPressed(MotionEvent.BUTTON_TERTIARY)) {
-                ClipboardManager clipboardManager = (ClipboardManager) getContext().getSystemService(Context.CLIPBOARD_SERVICE);
-                ClipData clipData = clipboardManager.getPrimaryClip();
-                if (clipData != null) {
-                    ClipData.Item clipItem = clipData.getItemAt(0);
-                    if (clipItem != null) {
-                        CharSequence text = clipItem.coerceToText(getContext());
-                        if (!TextUtils.isEmpty(text)) mEmulator.paste(text.toString());
-                    }
-                }
+                if (action == MotionEvent.ACTION_DOWN) mTermSession.onPasteTextFromClipboard();
+                return true;
             } else if (mEmulator.isMouseTrackingActive()) { // BUTTON_PRIMARY.
                 switch (event.getAction()) {
                     case MotionEvent.ACTION_DOWN:

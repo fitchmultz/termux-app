@@ -98,7 +98,7 @@ public class KeyboardNavigationTest extends KeyboardNavigationFixture {
         assertTrue(imeRequested(activity));
     }
 
-    @Test public void trackedLinksOnlySendMouseReportsEvenWhenUrlOpeningIsEnabled() {
+    @Test public void trackedLinksFocusKeyboardWithoutOpeningUrlsEvenWhenUrlOpeningIsEnabled() {
         TerminalSession session = session("Pi");
         TermuxActivity activity = start().get();
         idle();
@@ -110,8 +110,12 @@ public class KeyboardNavigationTest extends KeyboardNavigationFixture {
             byte[] frame = ("\033[?1000h\033[?1006h\033[Hhttps://ordinary.example"
                 + "\033[2;1H\033]8;;https://linked.example\033\\label\033]8;;\033\\").getBytes(StandardCharsets.UTF_8);
             session.getEmulator().append(frame, frame.length);
+            activity.getWindow().getInsetsController().hide(WindowInsets.Type.ime());
+            publishIme(activity, false);
+            assertFalse(imeRequested(activity));
             tap(activity.getTerminalView(), 0, InputDevice.SOURCE_TOUCHSCREEN);
             tap(activity.getTerminalView(), 1, InputDevice.SOURCE_TOUCHSCREEN);
+            assertTrue(imeRequested(activity));
             assertEquals("\033[<0;3;1M\033[<0;3;1m\033[<0;3;2M\033[<0;3;2m", input(session));
             assertNull(Shadows.shadowOf(activity).getNextStartedActivity());
         } finally {
@@ -125,6 +129,8 @@ public class KeyboardNavigationTest extends KeyboardNavigationFixture {
         idle();
         activity.getWindow().getInsetsController().hide(WindowInsets.Type.ime());
         publishIme(activity, false);
+        assertFalse(imeRequested(activity));
+        tap(activity.getTerminalView(), 1, InputDevice.SOURCE_MOUSE);
         assertFalse(imeRequested(activity));
         tap(activity.getTerminalView(), 1, InputDevice.SOURCE_TOUCHSCREEN);
         assertTrue(imeRequested(activity));

@@ -95,9 +95,10 @@ public final class PiSelectionResolver {
         return thread;
     }
 
-    /** UI thread. Even a synchronous copy supersedes a previously queued result. */
+    /** A newer Copy replaces the previous one. More must preserve the requested clipboard write. */
     public boolean resolveAsync(TerminalSelectionSnapshot snapshot, Consumer<String> onComplete) {
-        cancelAll();
+        if (snapshot.action == Action.MORE) flushCopyAndCancelMore();
+        else cancelAll();
         if (!snapshot.hasVisibleRows() || worker.isShutdown()) return false;
         int pid = snapshot.session.getPid();
         if (pid <= 0) return false;
@@ -108,6 +109,14 @@ public final class PiSelectionResolver {
 
     public void cancelPendingMore() {
         if (active != null && active.action == Action.MORE) cancelAll();
+    }
+
+    public boolean hasPendingCopy() {
+        return active != null && active.action == Action.COPY;
+    }
+
+    public void flushPendingCopy() {
+        if (hasPendingCopy()) flushCopyAndCancelMore();
     }
 
     /** Commit a requested copy while the activity can still write to the clipboard. */

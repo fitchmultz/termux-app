@@ -5,6 +5,7 @@ import android.content.ClipboardManager;
 import android.content.Intent;
 import android.os.SystemClock;
 import android.view.ContextMenu;
+import android.view.InputDevice;
 import android.view.MotionEvent;
 import android.widget.EditText;
 
@@ -23,6 +24,9 @@ import org.robolectric.util.ReflectionHelpers;
 
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -56,7 +60,12 @@ public class TermuxPiSelectionActionTest extends KeyboardNavigationFixture {
             activity.onCreateContextMenu(menu, view, info);
             contextMenu = menu;
         });
-        String size = pi.getEmulator().getColumns() + ":::" + pi.getEmulator().getRows();
+        installResolver((lookup, path, request) -> reply);
+        output("\033[?1000h\033[H" + RAW);
+    }
+
+    private PiSelectionResolver installResolver(PiSelectionResolver.SocketClient socket) {
+        String size = terminal.mEmulator.getColumns() + ":::" + terminal.mEmulator.getRows();
         PiSelectionResolver resolver = new PiSelectionResolver(pid -> {
             lookups.incrementAndGet();
             return "/dev/pts/9";
@@ -64,9 +73,9 @@ public class TermuxPiSelectionActionTest extends KeyboardNavigationFixture {
             case "list-clients" -> "/dev/pts/9:::@1:::" + size + ":::" + size + ":::off:::bottom::::::";
             case "list-panes" -> "%7:::0:::0:::" + size + ":::0:::0:::node:::/tmp/pmx-aB0Xz9/s:::sid";
             default -> null;
-        }, (lookup, path, request) -> reply, posted::add, SystemClock::elapsedRealtime);
+        }, socket, posted::add, SystemClock::elapsedRealtime);
         activity.getTermuxTerminalViewClient().setPiSelectionResolverForTesting(resolver);
-        output("\033[?1000h\033[H" + RAW);
+        return resolver;
     }
 
     private void output(String text) {
@@ -111,6 +120,82 @@ public class TermuxPiSelectionActionTest extends KeyboardNavigationFixture {
         select(Action.COPY);
         output("\033[Hchanged!");
         nextCompletion().run();
+        assertEquals(RAW, clipboardText());
+    }
+
+    @Test public void pasteImmediatelyAfterCopyUsesNewTextAndIgnoresLateSource() throws Exception {
+        clipboard.setPrimaryClip(ClipData.newPlainText("text", "stale"));
+        CountDownLatch copying = new CountDownLatch(1);
+        CompletableFuture<String> reply = new CompletableFuture<>();
+        PiSelectionResolver resolver = installResolver((lookup, path, request) -> {
+            copying.countDown();
+            return reply.join();
+        });
+        try {
+            select(Action.COPY);
+            assertTrue(copying.await(5, TimeUnit.SECONDS));
+            assertEquals("stale", clipboardText());
+            TextSelectionCursorController selection = startSelection();
+            assertTrue(selection.getActionMode().getMenu().performIdentifierAction(selection.ACTION_PASTE, 0));
+            assertEquals(RAW, input(terminal.getCurrentSession()));
+            assertEquals(RAW, clipboardText());
+        } finally {
+            reply.complete(SOURCE);
+        }
+        // Wait for the late result to pass through the single worker before checking the UI queue.
+        ExecutorService worker = ReflectionHelpers.getField(resolver, "worker");
+        worker.submit(() -> {}).get(5, TimeUnit.SECONDS);
+        assertTrue(posted.isEmpty());
+        assertEquals(RAW, clipboardText());
+    }
+
+    @Test public void pendingCopyEnablesSelectionPasteEvenWithAnEmptyClipboard() throws Exception {
+        clipboard.clearPrimaryClip();
+        select(Action.COPY);
+        Runnable late = nextCompletion();
+        TextSelectionCursorController selection = startSelection();
+        assertTrue(selection.getActionMode().getMenu().performIdentifierAction(selection.ACTION_PASTE, 0));
+        assertEquals(RAW, input(terminal.getCurrentSession()));
+        late.run();
+        assertEquals(RAW, clipboardText());
+    }
+
+    private void assertPasteFlushesCopy(Runnable paste) throws InterruptedException {
+        clipboard.setPrimaryClip(ClipData.newPlainText("text", "stale"));
+        select(Action.COPY);
+        Runnable late = nextCompletion();
+        paste.run();
+        assertEquals(RAW, input(terminal.getCurrentSession()));
+        late.run();
+        assertEquals(RAW, clipboardText());
+    }
+
+    @Test public void menuExtraKeyAndMiddleClickPasteFlushAlreadyPostedCopies() throws Exception {
+        assertPasteFlushesCopy(activity.getTermuxTerminalViewClient()::doPaste);
+        assertPasteFlushesCopy(() -> activity.getTermuxTerminalExtraKeys()
+            .onTerminalExtraKeyButtonClick(null, "PASTE", false, false, false, false));
+        assertPasteFlushesCopy(() -> {
+            long now = SystemClock.uptimeMillis();
+            MotionEvent.PointerProperties mouse = new MotionEvent.PointerProperties();
+            mouse.id = 0;
+            mouse.toolType = MotionEvent.TOOL_TYPE_MOUSE;
+            MotionEvent click = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, 1,
+                new MotionEvent.PointerProperties[]{mouse}, new MotionEvent.PointerCoords[]{new MotionEvent.PointerCoords()},
+                0, MotionEvent.BUTTON_TERTIARY, 1, 1, 0, 0, InputDevice.SOURCE_MOUSE, 0);
+            terminal.onTouchEvent(click);
+            click.recycle();
+        });
+    }
+
+    @Test public void composePasteKeyAlsoFlushesPendingCopy() throws Exception {
+        select(Action.COPY);
+        Runnable late = nextCompletion();
+        activity.toggleTerminalToolbarTextInput();
+        idle();
+        activity.getTermuxTerminalExtraKeys().onTerminalExtraKeyButtonClick(null, "PASTE", false, false, false, false);
+        EditText editor = activity.findViewById(R.id.terminal_toolbar_stacked_text_input);
+        assertEquals(RAW, editor.getText().toString());
+        late.run();
         assertEquals(RAW, clipboardText());
     }
 

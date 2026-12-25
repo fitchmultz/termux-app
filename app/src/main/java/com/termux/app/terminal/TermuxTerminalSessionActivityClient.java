@@ -3,9 +3,6 @@ package com.termux.app.terminal;
 import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.AlertDialog;
-import android.content.ClipData;
-import android.content.ClipboardManager;
-import android.content.Context;
 import android.graphics.Typeface;
 import android.media.AudioAttributes;
 import android.media.SoundPool;
@@ -212,6 +209,8 @@ public class TermuxTerminalSessionActivityClient extends TermuxTerminalSessionCl
     public void onPasteTextFromClipboard(@Nullable TerminalSession session) {
         if (!mActivity.isVisible()) return;
 
+        TermuxTerminalViewClient viewClient = mActivity.getTermuxTerminalViewClient();
+        if (viewClient != null) viewClient.flushPendingCopy();
         String text = ShareUtils.getTextStringFromClipboardIfSet(mActivity, true);
         TerminalSession target = session == null ? mActivity.getCurrentSession() : session;
         if (text != null && target != null && target.isRunning() && target.getEmulator() != null)
