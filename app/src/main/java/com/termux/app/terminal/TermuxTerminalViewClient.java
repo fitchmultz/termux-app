@@ -34,8 +34,11 @@ import com.termux.shared.view.KeyboardUtils;
 import com.termux.terminal.KeyHandler;
 import com.termux.terminal.TerminalEmulator;
 import com.termux.terminal.TerminalBuffer;
+import com.termux.terminal.TerminalRendererState;
 import com.termux.terminal.TerminalSession;
+import com.termux.view.TerminalTextInputDetector;
 import com.termux.view.TerminalView;
+import com.termux.view.textselection.TerminalSelectionSnapshot;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -51,6 +54,8 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
     final TermuxActivity mActivity;
 
     final TermuxTerminalSessionActivityClient mTermuxTerminalSessionActivityClient;
+
+    private PiSelectionResolver mPiSelectionResolver = new PiSelectionResolver();
 
     /** Keeping track of the special keys acting as Ctrl and Fn for the soft keyboard and other hardware keys. */
     boolean mVirtualControlKeyDown, mVirtualFnKeyDown;
@@ -196,8 +201,34 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
      * Should be called when mActivity.onStop() is called
      */
     public void onStop() {
+        mPiSelectionResolver.flushCopyAndCancelMore();
         // Stop terminal cursor blinking if enabled
         setTerminalCursorBlinkerState(false);
+    }
+
+    public void onDestroy() {
+        mPiSelectionResolver.shutdown();
+    }
+
+    public void cancelPendingMore() {
+        mPiSelectionResolver.cancelPendingMore();
+    }
+
+    void setPiSelectionResolverForTesting(PiSelectionResolver resolver) {
+        mPiSelectionResolver.shutdown();
+        mPiSelectionResolver = resolver;
+    }
+
+    @Override
+    public boolean onSelectionAction(TerminalView view, TerminalSelectionSnapshot snapshot) {
+        return mPiSelectionResolver.resolveAsync(snapshot, resolved -> {
+            if (mActivity.isFinishing() || mActivity.isDestroyed()) return;
+            // Copy targets the captured session, even when its pane has since been retargeted.
+            if (snapshot.action == TerminalSelectionSnapshot.Action.MORE
+                && (!mActivity.isVisible() || mActivity.getTerminalView() != view || view.isSelectingText()
+                    || view.getCurrentSession() != snapshot.session || !view.isAttachedToWindow())) return;
+            view.completeSelectionAction(snapshot, resolved);
+        });
     }
 
     public void onWindowFocusChanged(boolean hasFocus) {
@@ -267,21 +298,26 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
 
     @Override
     public void onSingleTapUp(MotionEvent e) {
+        cancelPendingMore();
         TerminalSession session = mActivity.getCurrentSession();
-        if (session == null || session.getEmulator() == null) return;
+        if (session == null) return;
         TerminalEmulator term = session.getEmulator();
+        if (term == null) return;
+        TerminalView terminal = mActivity.getTerminalView();
+        TerminalRendererState state = term.getRendererState();
+        int[] columnAndRow = terminal.getColumnAndRow(e, false);
+        int tapCol = columnAndRow[0], tapRow = columnAndRow[1];
 
-        if (mActivity.getProperties().shouldOpenTerminalTranscriptURLOnClick()) {
-            TerminalView terminal = mActivity.getTerminalView();
-            TerminalBuffer screen = term.getRendererState().getScreen();
-            int[] columnAndRow = terminal.getColumnAndRow(e, false);
-            columnAndRow[1] += Math.max(terminal.getTopRow(), -screen.getActiveTranscriptRows());
-            String hyperlink = term.getHyperlinkAt(columnAndRow[0], columnAndRow[1]);
+        boolean tracking = term.isMouseTrackingActive();
+        if (!tracking && mActivity.getProperties().shouldOpenTerminalTranscriptURLOnClick()) {
+            TerminalBuffer screen = state.getScreen();
+            int screenRow = tapRow + Math.max(terminal.getTopRow(), -screen.getActiveTranscriptRows());
+            String hyperlink = term.getHyperlinkAt(tapCol, screenRow);
             if (hyperlink != null) {
                 ShareUtils.openUrl(mActivity, hyperlink);
                 return;
             }
-            String wordAtTap = screen.getWordAtLocation(columnAndRow[0], columnAndRow[1]);
+            String wordAtTap = screen.getWordAtLocation(tapCol, screenRow);
             LinkedHashSet<CharSequence> urlSet = TermuxUrlUtils.extractUrls(wordAtTap);
 
             if (!urlSet.isEmpty()) {
@@ -291,7 +327,22 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
             }
         }
 
-        if (!term.isMouseTrackingActive() && !e.isFromSource(InputDevice.SOURCE_MOUSE)) {
+        if (!e.isFromSource(InputDevice.SOURCE_MOUSE)) {
+            if (tracking) {
+                tapCol = Math.max(0, Math.min(tapCol, state.getColumns() - 1));
+                tapRow = Math.max(0, Math.min(tapRow, state.getRows() - 1));
+                TerminalTextInputDetector.TextInputRegion region = terminal.getPresentedTopRow() == 0
+                    ? TerminalTextInputDetector.detectActiveTextInputRegion(state) : null;
+                if (TerminalTextInputDetector.shouldInterceptMouseTrackedTap(state, region, tapCol, tapRow)) {
+                    mKeyboard.cancelPendingShow();
+                    if (!TerminalTextInputDetector.isReplyActionTap(state, region, tapCol, tapRow)) {
+                        // Keep the keyboard open for autocomplete choices below the editor.
+                        if (mKeyboard.visible && (region == null || tapRow < region.topRow()))
+                            KeyboardUtils.hideSoftKeyboard(mActivity, mActivity.getTerminalInputView());
+                        return;
+                    }
+                }
+            }
             if (!KeyboardUtils.areDisableSoftKeyboardFlagsSet(mActivity))
                 KeyboardUtils.showSoftKeyboard(mActivity, mActivity.getTerminalInputView());
             else

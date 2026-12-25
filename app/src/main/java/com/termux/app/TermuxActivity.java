@@ -393,6 +393,8 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
 
         if (isInvalid()) return;
 
+        // Clipboard delivery checks isVisible(), so flush pending Copy before switching to CREATED.
+        if (mTermuxTerminalViewClient != null) mTermuxTerminalViewClient.onStop();
         mLifecycle = Lifecycle.CREATED;
         TermuxInstaller.detachBootstrapObserver(this);
         if (mTermuxService != null) mTermuxService.saveWorkbench(mTermuxTerminalSessionActivityClient, saveWorkbench());
@@ -400,9 +402,6 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
 
         if (mTermuxTerminalSessionActivityClient != null)
             mTermuxTerminalSessionActivityClient.onStop();
-
-        if (mTermuxTerminalViewClient != null)
-            mTermuxTerminalViewClient.onStop();
 
         unregisterTermuxActivityBroadcastReceiver();
         getDrawer().closeDrawers();
@@ -414,6 +413,7 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
 
         Logger.logDebug(LOG_TAG, "onDestroy");
         setEscapeBackOverlayRegistered(false);
+        if (mTermuxTerminalViewClient != null) mTermuxTerminalViewClient.onDestroy();
 
         if (isInvalid()) return;
         TermuxInstaller.detachBootstrapObserver(this);
@@ -1133,6 +1133,7 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
     }
 
     private void onTerminalPaneChanged(TerminalView terminal) {
+        if (mTermuxTerminalViewClient != null) mTermuxTerminalViewClient.cancelPendingMore();
         mTerminalView = terminal;
         updateBackCallback();
         if (mTermuxTerminalExtraKeys != null) mTermuxTerminalExtraKeys.setTerminalView(terminal);

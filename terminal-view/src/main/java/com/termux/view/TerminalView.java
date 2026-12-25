@@ -51,6 +51,7 @@ import com.termux.terminal.TerminalRow;
 import com.termux.terminal.TerminalEmulator;
 import com.termux.terminal.TerminalRendererState;
 import com.termux.terminal.TerminalSession;
+import com.termux.view.textselection.TerminalSelectionSnapshot;
 import com.termux.view.textselection.TextSelectionCursorController;
 
 /** View displaying and interacting with a {@link TerminalSession}. */
@@ -487,7 +488,7 @@ public final class TerminalView extends View {
                     if (event.isFromSource(InputDevice.SOURCE_MOUSE)) return true;
                     sendMouseEventCode(event, TerminalEmulator.MOUSE_LEFT_BUTTON, true);
                     sendMouseEventCode(event, TerminalEmulator.MOUSE_LEFT_BUTTON, false);
-                    return true;
+                    // Still let the client handle a recognized touch tap for links and keyboard focus.
                 }
                 scrolledWithFinger = false;
                 scrolledHorizontally = false;
@@ -2190,6 +2191,16 @@ public final class TerminalView extends View {
         mClient.copyModeChanged(isSelectingText());
 
         invalidate();
+    }
+
+    /** Complete a dismissed selection on the UI thread, using its original session for Copy. */
+    public void completeSelectionAction(TerminalSelectionSnapshot snapshot, String resolvedText) {
+        if (snapshot.action == TerminalSelectionSnapshot.Action.COPY) {
+            snapshot.session.onCopyTextToClipboard(resolvedText);
+        } else {
+            getTextSelectionCursorController().setStoredSelectedText(resolvedText);
+            showContextMenu();
+        }
     }
 
     public void stopTextSelectionMode() {

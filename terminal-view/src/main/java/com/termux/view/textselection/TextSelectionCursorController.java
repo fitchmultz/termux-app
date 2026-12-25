@@ -170,23 +170,14 @@ public class TextSelectionCursorController implements CursorController {
 
                 switch (item.getItemId()) {
                     case ACTION_COPY:
-                        String selectedText = getSelectedText();
-                        terminalView.mTermSession.onCopyTextToClipboard(selectedText);
-                        terminalView.stopTextSelectionMode();
+                        performSelectionAction(TerminalSelectionSnapshot.Action.COPY);
                         break;
                     case ACTION_PASTE:
                         terminalView.stopTextSelectionMode();
                         terminalView.mTermSession.onPasteTextFromClipboard();
                         break;
                     case ACTION_MORE:
-                        // We first store the selected text in case TerminalViewClient needs the
-                        // selected text before MORE button was pressed since we are going to
-                        // stop selection mode
-                        mStoredSelectedText = getSelectedText();
-                        // The text selection needs to be stopped before showing context menu,
-                        // otherwise handles will show above popup
-                        terminalView.stopTextSelectionMode();
-                        terminalView.showContextMenu();
+                        performSelectionAction(TerminalSelectionSnapshot.Action.MORE);
                         break;
                 }
 
@@ -284,6 +275,20 @@ public class TextSelectionCursorController implements CursorController {
         sel[1] = mSelY2;
         sel[2] = mSelX1;
         sel[3] = mSelX2;
+    }
+
+    private void performSelectionAction(TerminalSelectionSnapshot.Action action) {
+        TerminalSelectionSnapshot snapshot = new TerminalSelectionSnapshot(action, terminalView.mTermSession,
+            terminalView.mEmulator.getRendererState(), terminalView.getPresentedTopRow(),
+            terminalView.mEmulator.isMouseTrackingActive(), mSelX1, mSelY1, mSelX2, mSelY2);
+        terminalView.stopTextSelectionMode();
+        if (!terminalView.mClient.onSelectionAction(terminalView, snapshot)) {
+            terminalView.completeSelectionAction(snapshot, snapshot.rawFallbackText);
+        }
+    }
+
+    public void setStoredSelectedText(String text) {
+        mStoredSelectedText = text;
     }
 
     /** Get the currently selected text. */

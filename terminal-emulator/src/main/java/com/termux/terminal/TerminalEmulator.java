@@ -886,9 +886,11 @@ public final class TerminalEmulator implements TerminalRendererState {
 
 
 
+    @Override
     public boolean isCursorEnabled() {
         return isDecsetInternalBitSet(DECSET_BIT_CURSOR_ENABLED);
     }
+
     @Override
     public boolean shouldCursorBeVisible() {
         if (!isCursorEnabled())
@@ -4223,6 +4225,7 @@ public final class TerminalEmulator implements TerminalRendererState {
         private final int mCursorCol;
         private final int mCursorStyle;
         private final boolean mReverseVideo;
+        private final boolean mCursorEnabled;
         private final boolean mCursorVisible;
         private final TerminalBuffer mScreen;
         private final int[] mPalette;
@@ -4236,6 +4239,7 @@ public final class TerminalEmulator implements TerminalRendererState {
             mCursorCol = emulator.mCursorCol;
             mCursorStyle = emulator.mCursorStyle;
             mReverseVideo = emulator.isReverseVideo();
+            mCursorEnabled = emulator.isCursorEnabled();
             mCursorVisible = emulator.shouldCursorBeVisible();
             mScreen = emulator.mScreen.snapshotVisibleScreen();
             mPalette = emulator.mColors.snapshotPalette();
@@ -4261,6 +4265,9 @@ public final class TerminalEmulator implements TerminalRendererState {
 
         @Override
         public boolean isReverseVideo() { return mReverseVideo; }
+
+        @Override
+        public boolean isCursorEnabled() { return mCursorEnabled; }
 
         @Override
         public boolean shouldCursorBeVisible() { return mCursorVisible; }

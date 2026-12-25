@@ -22,6 +22,9 @@ public interface TerminalRendererState {
 
     boolean isReverseVideo();
 
+    /** Logical DECSET 25 state, independent of the cursor's blink phase. */
+    boolean isCursorEnabled();
+
     boolean shouldCursorBeVisible();
 
     /**
