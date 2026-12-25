@@ -137,6 +137,36 @@ public class KeyboardNavigationTest extends KeyboardNavigationFixture {
         assertEquals("", input(session));
     }
 
+    @Test public void untrackedPhysicalMouseClickStillOpensLinksWithoutShowingKeyboard() {
+        TerminalSession session = session("shell");
+        TermuxActivity activity = start().get();
+        idle();
+        Object properties = ReflectionHelpers.getField(activity.getProperties(), "mSharedProperties");
+        Map<String, Object> values = ReflectionHelpers.getField(properties, "mMap");
+        String key = TermuxPropertyConstants.KEY_TERMINAL_ONCLICK_URL_OPEN;
+        Object previous = values.put(key, true);
+        try {
+            byte[] frame = ("\033[Hhttps://ordinary.example"
+                + "\033[2;1H\033]8;;https://linked.example\033\\label\033]8;;\033\\").getBytes(StandardCharsets.UTF_8);
+            session.getEmulator().append(frame, frame.length);
+            activity.getWindow().getInsetsController().hide(WindowInsets.Type.ime());
+            publishIme(activity, false);
+            assertFalse(imeRequested(activity));
+            tap(activity.getTerminalView(), 0, InputDevice.SOURCE_MOUSE);
+            Intent first = Shadows.shadowOf(activity).getNextStartedActivity();
+            assertNotNull(first);
+            assertEquals("https://ordinary.example", first.getDataString());
+            assertFalse(imeRequested(activity));
+            tap(activity.getTerminalView(), 1, InputDevice.SOURCE_MOUSE);
+            Intent second = Shadows.shadowOf(activity).getNextStartedActivity();
+            assertNotNull(second);
+            assertEquals("https://linked.example", second.getDataString());
+            assertFalse(imeRequested(activity));
+        } finally {
+            if (previous == null) values.remove(key); else values.put(key, previous);
+        }
+    }
+
     @Test public void composeOwnsEditingPasteAndMacrosUntilTheTerminalIsFocused() throws Exception {
         TerminalSession terminal = session("shell");
         TermuxActivity activity = start().get();

@@ -332,7 +332,7 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
             }
         }
 
-        showKeyboardAfterTap();
+        if (!e.isFromSource(InputDevice.SOURCE_MOUSE)) showKeyboardAfterTap();
     }
 
     @Override

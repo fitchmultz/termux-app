@@ -502,9 +502,10 @@ public final class TerminalView extends View {
                     return true;
                 }
                 requestFocus();
-                if (!event.isFromSource(InputDevice.SOURCE_MOUSE)) {
-                    if (mEmulator.isMouseTrackingActive()) mClient.onTrackedSingleTapUp(event);
-                    else mClient.onSingleTapUp(event);
+                if (mEmulator.isMouseTrackingActive()) {
+                    if (!event.isFromSource(InputDevice.SOURCE_MOUSE)) mClient.onTrackedSingleTapUp(event);
+                } else {
+                    mClient.onSingleTapUp(event);
                 }
                 return true;
             }
