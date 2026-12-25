@@ -2,8 +2,6 @@ package com.termux.view;
 
 import android.annotation.SuppressLint;
 import android.app.Activity;
-import android.content.ClipData;
-import android.content.ClipboardManager;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Typeface;
@@ -51,6 +49,7 @@ import com.termux.terminal.TerminalRow;
 import com.termux.terminal.TerminalEmulator;
 import com.termux.terminal.TerminalRendererState;
 import com.termux.terminal.TerminalSession;
+import com.termux.view.textselection.TerminalSelectionSnapshot;
 import com.termux.view.textselection.TextSelectionCursorController;
 
 /** View displaying and interacting with a {@link TerminalSession}. */
@@ -487,7 +486,7 @@ public final class TerminalView extends View {
                     if (event.isFromSource(InputDevice.SOURCE_MOUSE)) return true;
                     sendMouseEventCode(event, TerminalEmulator.MOUSE_LEFT_BUTTON, true);
                     sendMouseEventCode(event, TerminalEmulator.MOUSE_LEFT_BUTTON, false);
-                    return true;
+                    // A recognized touch tap may still adjust keyboard focus.
                 }
                 scrolledWithFinger = false;
                 scrolledHorizontally = false;
@@ -503,7 +502,11 @@ public final class TerminalView extends View {
                     return true;
                 }
                 requestFocus();
-                mClient.onSingleTapUp(event);
+                if (mEmulator.isMouseTrackingActive()) {
+                    if (!event.isFromSource(InputDevice.SOURCE_MOUSE)) mClient.onTrackedSingleTapUp(event);
+                } else {
+                    mClient.onSingleTapUp(event);
+                }
                 return true;
             }
 
@@ -1254,15 +1257,8 @@ public final class TerminalView extends View {
                 if (action == MotionEvent.ACTION_DOWN) showContextMenu();
                 return true;
             } else if (event.isButtonPressed(MotionEvent.BUTTON_TERTIARY)) {
-                ClipboardManager clipboardManager = (ClipboardManager) getContext().getSystemService(Context.CLIPBOARD_SERVICE);
-                ClipData clipData = clipboardManager.getPrimaryClip();
-                if (clipData != null) {
-                    ClipData.Item clipItem = clipData.getItemAt(0);
-                    if (clipItem != null) {
-                        CharSequence text = clipItem.coerceToText(getContext());
-                        if (!TextUtils.isEmpty(text)) mEmulator.paste(text.toString());
-                    }
-                }
+                if (action == MotionEvent.ACTION_DOWN) mTermSession.onPasteTextFromClipboard();
+                return true;
             } else if (mEmulator.isMouseTrackingActive()) { // BUTTON_PRIMARY.
                 switch (event.getAction()) {
                     case MotionEvent.ACTION_DOWN:
@@ -2190,6 +2186,16 @@ public final class TerminalView extends View {
         mClient.copyModeChanged(isSelectingText());
 
         invalidate();
+    }
+
+    /** Complete a dismissed selection on the UI thread, using its original session for Copy. */
+    public void completeSelectionAction(TerminalSelectionSnapshot snapshot, String resolvedText) {
+        if (snapshot.action == TerminalSelectionSnapshot.Action.COPY) {
+            snapshot.session.onCopyTextToClipboard(resolvedText);
+        } else {
+            getTextSelectionCursorController().setStoredSelectedText(resolvedText);
+            showContextMenu();
+        }
     }
 
     public void stopTextSelectionMode() {

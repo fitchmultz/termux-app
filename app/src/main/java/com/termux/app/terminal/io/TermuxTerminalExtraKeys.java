@@ -135,9 +135,12 @@ public class TermuxTerminalExtraKeys extends TerminalExtraKeys {
         super.onExtraKeyButtonClick(view, info, button);
     }
 
-    private static void editDraft(EditText editor, String key) {
+    private void editDraft(EditText editor, String key) {
         switch (key) {
-            case ExtraKeysConstants.ACTION_PASTE -> editor.onTextContextMenuItem(android.R.id.pasteAsPlainText);
+            case ExtraKeysConstants.ACTION_PASTE -> {
+                if (mTermuxTerminalViewClient != null) mTermuxTerminalViewClient.flushPendingCopy();
+                editor.onTextContextMenuItem(android.R.id.pasteAsPlainText);
+            }
             case "ENTER", "TAB" -> {
                 int start = editor.getSelectionStart(), end = editor.getSelectionEnd();
                 editor.getText().replace(Math.min(start, end), Math.max(start, end), key.equals("ENTER") ? "\n" : "\t");

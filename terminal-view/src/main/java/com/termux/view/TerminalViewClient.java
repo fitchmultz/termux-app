@@ -6,6 +6,7 @@ import android.view.ScaleGestureDetector;
 import android.view.View;
 
 import com.termux.terminal.TerminalSession;
+import com.termux.view.textselection.TerminalSelectionSnapshot;
 
 /**
  * The interface for communication between {@link TerminalView} and its client. It allows for getting
@@ -23,10 +24,11 @@ public interface TerminalViewClient {
 
 
 
-    /**
-     * On a single tap on the terminal if terminal mouse reporting not enabled.
-     */
+    /** A touch tap when terminal mouse tracking is off. */
     void onSingleTapUp(MotionEvent e);
+
+    /** A touch tap already reported to the terminal. Clients may adjust keyboard focus. */
+    default void onTrackedSingleTapUp(MotionEvent e) {}
 
     boolean shouldBackButtonBeMappedToEscape();
 
@@ -43,6 +45,13 @@ public interface TerminalViewClient {
 
     void copyModeChanged(boolean copyMode);
 
+    /** Paste is available even if an asynchronous Copy has not reached the clipboard yet. */
+    default boolean hasPendingCopy() { return false; }
+
+    /** Return true to take ownership of completing this action, otherwise use the captured text. */
+    default boolean onSelectionAction(TerminalView view, TerminalSelectionSnapshot snapshot) {
+        return false;
+    }
 
 
     boolean onKeyDown(int keyCode, KeyEvent e, TerminalSession session);

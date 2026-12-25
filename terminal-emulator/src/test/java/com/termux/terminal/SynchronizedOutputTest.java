@@ -122,6 +122,23 @@ public class SynchronizedOutputTest extends TestCase {
         assertEquals("NEW", firstCompletedLine(mEmulator.getRendererState()));
     }
 
+    public void testRendererFreezesCursorEnablementIndependentlyOfBlinkPhase() {
+        mEmulator.setCursorBlinkingEnabled(true);
+        mEmulator.setCursorBlinkState(false);
+        append("\033[?2026h\033[?25l");
+        TerminalRendererState completed = mEmulator.getRendererState();
+        assertTrue(completed.isCursorEnabled());
+        assertFalse(completed.shouldCursorBeVisible());
+        assertFalse(mEmulator.isCursorEnabled());
+
+        mEmulator.setCursorBlinkState(true);
+        append("\033[?2026l\033[?2026h\033[?25h");
+        assertFalse(mEmulator.getRendererState().isCursorEnabled());
+        assertTrue(mEmulator.shouldCursorBeVisible());
+        append("\033[?2026l");
+        assertTrue(mEmulator.getRendererState().isCursorEnabled());
+    }
+
     public void testRepeatedSetRetainsOriginalCompletedSnapshot() {
         append("old\033[?2026h");
         TerminalRendererState completed = mEmulator.getRendererState();

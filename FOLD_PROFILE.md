@@ -9,7 +9,7 @@ Layouts adapt to actual window geometry and font scale with no device-model allo
 ## Defaults
 
 The integrated Fold profile:
-- identifies itself as `Termux Fold` version `0.119.0-fold.23` with monotonic version code `2026121723`;
+- identifies itself as `Termux Fold` version `0.119.0-fold.24` with monotonic version code `2026122524`;
 - packages only `arm64-v8a` and pins a separate `apt-android-7` recovery ZIP (`minSdk 28`, `compileSdk 37.2`, Java 21 toolchain / Java 21 bytecode, [`targetSdk 28`](docs/TARGET_SDK.md) retained for direct prefix `execve()`);
 - enables character-based terminal input for Samsung Keyboard while keeping the soft keyboard closed on app return or session switches (`show-soft-keyboard-on-navigation = true` restores automatic requests);
 - follows Android DayNight mode (Catppuccin Latte in light mode, Termux dark in dark mode; `night-mode = system|true|false`) unless `~/.termux/colors.properties` overrides it (use Pi's `system` theme to follow);
