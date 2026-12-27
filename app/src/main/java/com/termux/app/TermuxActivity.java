@@ -598,6 +598,9 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         mTerminalView = mTerminalPanes.getActiveTerminal();
         for (TerminalView terminal : getTerminalViews()) terminal.setTerminalViewClient(mTermuxTerminalViewClient);
         mTerminalPanes.setOnActiveChanged(this::onTerminalPaneChanged);
+        mTerminalPanes.setOnPaneVisibilityChanged(() -> {
+            if (mTermuxTerminalViewClient != null) mTermuxTerminalViewClient.setTerminalCursorBlinkerState(isVisible());
+        });
 
         if (mTermuxTerminalViewClient != null)
             mTermuxTerminalViewClient.onCreate();

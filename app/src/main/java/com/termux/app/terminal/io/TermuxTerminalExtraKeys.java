@@ -1,5 +1,6 @@
 package com.termux.app.terminal.io;
 
+import android.text.Editable;
 import android.view.KeyEvent;
 import android.view.View;
 import android.widget.EditText;
@@ -142,8 +143,13 @@ public class TermuxTerminalExtraKeys extends TerminalExtraKeys {
                 editor.onTextContextMenuItem(android.R.id.pasteAsPlainText);
             }
             case "ENTER", "TAB" -> {
+                Editable text = editor.getText();
+                if (text == null) return;
+                int len = text.length();
                 int start = editor.getSelectionStart(), end = editor.getSelectionEnd();
-                editor.getText().replace(Math.min(start, end), Math.max(start, end), key.equals("ENTER") ? "\n" : "\t");
+                int from = (start >= 0 && end >= 0) ? Math.min(Math.min(start, end), len) : len;
+                int to = (start >= 0 && end >= 0) ? Math.min(Math.max(start, end), len) : len;
+                text.replace(from, to, key.equals("ENTER") ? "\n" : "\t");
             }
             case "BACKSPACE", "BKSP", "DEL", "LEFT", "RIGHT", "UP", "DOWN", "HOME", "END", "PGUP", "PGDN", "SPACE" -> {
                 int code = ExtraKeysConstants.PRIMARY_KEY_CODES_FOR_STRINGS.get(key.equals("BACKSPACE") ? "BKSP" : key);

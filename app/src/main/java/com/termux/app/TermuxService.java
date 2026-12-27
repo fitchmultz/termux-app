@@ -371,10 +371,19 @@ public final class TermuxService extends Service implements AppShell.AppShellCli
         PowerManager.WakeLock wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, TermuxConstants.TERMUX_APP_NAME.toLowerCase(Locale.ROOT) + ":service-wakelock");
         wakeLock.acquire();
 
-        // http://tools.android.com/tech-docs/lint-in-studio-2-3#TOC-WifiManager-Leak
-        WifiManager wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
-        WifiManager.WifiLock wifiLock = wm.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, TermuxConstants.TERMUX_APP_NAME.toLowerCase(Locale.ROOT));
-        wifiLock.acquire();
+        WifiManager.WifiLock wifiLock;
+        try {
+            // http://tools.android.com/tech-docs/lint-in-studio-2-3#TOC-WifiManager-Leak
+            // Preserve WIFI_MODE_FULL_HIGH_PERF so Wi-Fi stays active during screen-off/background terminal sessions.
+            WifiManager wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+            wifiLock = wm.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, TermuxConstants.TERMUX_APP_NAME.toLowerCase(Locale.ROOT));
+            wifiLock.acquire();
+        } catch (Throwable t) {
+            if (wakeLock.isHeld()) {
+                wakeLock.release();
+            }
+            throw t;
+        }
 
         mWakeLocks = new WakeLocks(wakeLock, wifiLock);
 
@@ -399,8 +408,11 @@ public final class TermuxService extends Service implements AppShell.AppShellCli
         Logger.logDebug(LOG_TAG, "Releasing WakeLocks");
 
         mWakeLocks = null;
-        wakeLocks.power.release();
-        wakeLocks.wifi.release();
+        try {
+            if (wakeLocks.power.isHeld()) wakeLocks.power.release();
+        } finally {
+            if (wakeLocks.wifi.isHeld()) wakeLocks.wifi.release();
+        }
 
         if (updateNotification)
             updateNotification();

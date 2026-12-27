@@ -189,8 +189,14 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
         }
     }
 
+    private void clearVirtualKeys() {
+        mVirtualControlKeyDown = false;
+        mVirtualFnKeyDown = false;
+    }
+
     /** Should be called when mActivity.onPause() is called. */
     public void onPause() {
+        clearVirtualKeys();
         if (!mActivity.getProperties().shouldShowSoftKeyboardOnNavigation()) {
             mKeyboard.beginReturn();
             setKeyboardHiddenOnWindowFocus();
@@ -201,6 +207,7 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
      * Should be called when mActivity.onStop() is called
      */
     public void onStop() {
+        clearVirtualKeys();
         mPiSelectionResolver.flushCopyAndCancelMore();
         // Stop terminal cursor blinking if enabled
         setTerminalCursorBlinkerState(false);
@@ -241,7 +248,11 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
     }
 
     public void onWindowFocusChanged(boolean hasFocus) {
-        if (!hasFocus || !mKeyboard.hideOnReturn) return;
+        if (!hasFocus) {
+            clearVirtualKeys();
+            return;
+        }
+        if (!mKeyboard.hideOnReturn) return;
         // Clear a carried-over IME request after Android binds this window, then restore its normal mode.
         mActivity.getWindow().getDecorView().post(() -> {
             if (!mActivity.hasWindowFocus() || !mKeyboard.hideOnReturn) return;
@@ -796,6 +807,7 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
         for (TerminalView terminal : mActivity.getTerminalViews()) {
             terminal.setOnFocusChangeListener((view, hasFocus) -> {
                 if (hasFocus) mActivity.getTerminalPanes().activate((TerminalView) view);
+                else clearVirtualKeys();
                 boolean suppressShow = mKeyboard.suppressesAutomaticShow();
                 view.post(() -> {
                     boolean paneFocused = false;

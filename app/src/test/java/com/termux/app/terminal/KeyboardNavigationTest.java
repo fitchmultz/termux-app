@@ -411,4 +411,32 @@ public class KeyboardNavigationTest extends KeyboardNavigationFixture {
             if (previous == null) values.remove(key); else values.put(key, previous);
         }
     }
+
+    @Test public void composeExtraKeysGuardUnsetSelectionAndFocusLossClearsVirtualModifiers() {
+        TerminalSession terminal = session("one");
+        TermuxActivity activity = start().get();
+        activity.toggleTerminalToolbarTextInput();
+        EditText editor = activity.getFocusedComposeEditor();
+        editor.setText("draft");
+        android.text.Selection.removeSelection(editor.getText());
+        assertEquals(-1, editor.getSelectionStart());
+        TermuxTerminalExtraKeys keys = activity.getTermuxTerminalExtraKeys();
+        keys.onTerminalExtraKeyButtonClick(null, "ENTER", false, false, false, false);
+        android.text.Selection.removeSelection(editor.getText());
+        keys.onTerminalExtraKeyButtonClick(null, "TAB", false, false, false, false);
+        assertEquals("draft\n\t", editor.getText().toString());
+
+        TermuxTerminalViewClient client = activity.getTermuxTerminalViewClient();
+        client.onKeyDown(KeyEvent.KEYCODE_VOLUME_DOWN, new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_VOLUME_DOWN), terminal);
+        client.onKeyDown(KeyEvent.KEYCODE_VOLUME_UP, new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_VOLUME_UP), terminal);
+        assertTrue(client.readControlKey());
+        assertTrue(client.mVirtualFnKeyDown);
+        client.onWindowFocusChanged(false);
+        assertFalse(client.readControlKey());
+        assertFalse(client.mVirtualFnKeyDown);
+
+        client.onKeyDown(KeyEvent.KEYCODE_VOLUME_DOWN, new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_VOLUME_DOWN), terminal);
+        client.onPause();
+        assertFalse(client.readControlKey());
+    }
 }
