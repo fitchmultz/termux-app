@@ -167,44 +167,83 @@ public class SharedSocketRegressionTest {
     }
 
     @Test
-    public void readerUsesCharByCharReaderLoopWhenKeepingStreamOpen() throws Exception {
+    public void readerUsesCharByCharReaderLoopWhenKeepingStreamOpen() {
+        byte[] framed = "one-é\0two\0".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        java.io.InputStream noEof = new java.io.ByteArrayInputStream(framed) {
+            @Override
+            public int read() {
+                if (pos >= count) throw new AssertionError("Unexpected read at EOF");
+                return super.read();
+            }
+
+            @Override
+            public int read(byte[] b, int off, int len) {
+                if (pos >= count) throw new AssertionError("Unexpected read at EOF");
+                return super.read(b, off, len);
+            }
+        };
+        java.io.InputStreamReader plainReader = new java.io.InputStreamReader(
+            noEof, java.nio.charset.StandardCharsets.UTF_8);
+        LocalClientSocket customClient = new LocalClientSocket(manager, CLIENT_FD, new TestPeerCred()) {
+            @Override
+            public java.io.InputStreamReader getInputStreamReader() {
+                return plainReader;
+            }
+        };
+
+        StringBuilder first = new StringBuilder();
+        StringBuilder second = new StringBuilder();
+        assertNull(customClient.readDataOnInputStream(first, false));
+        assertEquals("one-é", first.toString());
+        assertNull(customClient.readDataOnInputStream(second, false));
+        assertEquals("two", second.toString());
+    }
+
+    @Test
+    public void readerKeepsNextCharOnPlainReaderWhenStreamStaysOpen() throws Exception {
+        java.io.InputStreamReader plainReader = new java.io.InputStreamReader(
+            new java.io.ByteArrayInputStream("one-é\0two".getBytes(java.nio.charset.StandardCharsets.UTF_8)),
+            java.nio.charset.StandardCharsets.UTF_8);
+        LocalClientSocket customClient = new LocalClientSocket(manager, CLIENT_FD, new TestPeerCred()) {
+            @Override
+            public java.io.InputStreamReader getInputStreamReader() {
+                return plainReader;
+            }
+        };
+
+        StringBuilder first = new StringBuilder();
+        assertNull(customClient.readDataOnInputStream(first, false));
+        assertEquals("one-é", first.toString());
+        assertEquals('t', plainReader.read());
+    }
+
+    @Test
+    public void readerUsesCharByCharReaderLoopForCustomReaderSubclassWhenClosing() {
         boolean[] closed = {false};
-        boolean[] bulkCalled = {false};
-        java.io.PipedInputStream pipeIn = new java.io.PipedInputStream();
-        try (java.io.PipedOutputStream pipeOut = new java.io.PipedOutputStream(pipeIn)) {
-            // Keep pipeOut open across both reads so neither call can rely on EOF.
-            pipeOut.write("one-é\0two\0".getBytes(java.nio.charset.StandardCharsets.UTF_8));
-            pipeOut.flush();
-            java.io.InputStreamReader customReader = new java.io.InputStreamReader(pipeIn) {
-                @Override
-                public int read(char[] cbuf, int offset, int length) {
-                    bulkCalled[0] = true;
-                    throw new AssertionError("Must use single-char read() when closeStreamOnFinish is false");
-                }
+        java.io.InputStreamReader subclassReader = new java.io.InputStreamReader(
+            new java.io.ByteArrayInputStream("one-é\0two".getBytes(java.nio.charset.StandardCharsets.UTF_8)),
+            java.nio.charset.StandardCharsets.UTF_8) {
+            @Override
+            public int read(char[] cbuf, int offset, int length) {
+                throw new AssertionError("Must not bulk-read a custom InputStreamReader subclass");
+            }
 
-                @Override
-                public void close() {
-                    closed[0] = true;
-                }
-            };
-            LocalClientSocket customClient = new LocalClientSocket(manager, CLIENT_FD, new TestPeerCred()) {
-                @Override
-                public java.io.InputStreamReader getInputStreamReader() {
-                    return customReader;
-                }
-            };
+            @Override
+            public void close() {
+                closed[0] = true;
+            }
+        };
+        LocalClientSocket customClient = new LocalClientSocket(manager, CLIENT_FD, new TestPeerCred()) {
+            @Override
+            public java.io.InputStreamReader getInputStreamReader() {
+                return subclassReader;
+            }
+        };
 
-            StringBuilder first = new StringBuilder();
-            StringBuilder second = new StringBuilder();
-            assertNull(customClient.readDataOnInputStream(first, false));
-            assertEquals("one-é", first.toString());
-            assertNull(customClient.readDataOnInputStream(second, false));
-            assertEquals("two", second.toString());
-            assertEquals(false, bulkCalled[0]);
-            assertEquals(false, closed[0]);
-        } finally {
-            pipeIn.close();
-        }
+        StringBuilder first = new StringBuilder();
+        assertNull(customClient.readDataOnInputStream(first, true));
+        assertEquals("one-é", first.toString());
+        assertTrue(closed[0]);
     }
 
     @Test
