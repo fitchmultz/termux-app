@@ -9,12 +9,14 @@ import com.termux.shared.logger.Logger;
 import com.termux.shared.markdown.MarkdownUtils;
 
 import java.io.BufferedWriter;
+import java.io.ByteArrayOutputStream;
 import java.io.Closeable;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.io.OutputStreamWriter;
+import java.nio.charset.StandardCharsets;
 import java.util.Objects;
 
 /** The client socket for {@link LocalSocketManager}. */
@@ -34,6 +36,9 @@ public class LocalClientSocket implements Closeable {
      */
     protected volatile int mFD;
     private int mInFlight;
+
+    /** Cached JNI log title (`<defaultTag>.<title> (client)`). */
+    @NonNull protected final String mLogTitle;
 
     /** The creation time of {@link LocalClientSocket}. This is also used for deadline. */
     protected final long mCreationTime;
@@ -57,6 +62,7 @@ public class LocalClientSocket implements Closeable {
     LocalClientSocket(@NonNull LocalSocketManager localSocketManager, int fd, @NonNull PeerCred peerCred) {
         mLocalSocketManager = localSocketManager;
         mLocalSocketRunConfig = localSocketManager.getLocalSocketRunConfig();
+        mLogTitle = mLocalSocketRunConfig.getLogTitle() + " (client)";
         mCreationTime = System.currentTimeMillis();
         mOutputStream = new SocketOutputStream();
         mInputStream = new SocketInputStream();
@@ -98,12 +104,12 @@ public class LocalClientSocket implements Closeable {
         mFD = -1;
         if (mInFlight != 0) {
             // Wake blocked I/O, but keep the number reserved until the last JNI call returns.
-            JniResult shutdown = LocalSocketManager.shutdownSocket(mLocalSocketRunConfig.getLogTitle() + " (client)", fd);
+            JniResult shutdown = LocalSocketManager.shutdownSocket(mLogTitle, fd);
             if (shutdown == null || shutdown.retval != 0)
                 throw new IOException(JniResult.getErrorString(shutdown));
             return;
         }
-        JniResult result = LocalSocketManager.closeSocket(mLocalSocketRunConfig.getLogTitle() + " (client)", fd);
+        JniResult result = LocalSocketManager.closeSocket(mLogTitle, fd);
         if (result == null || result.retval != 0)
             throw new IOException(JniResult.getErrorString(result));
         if (Logger.getLogLevel() >= Logger.LOG_LEVEL_VERBOSE)
@@ -156,7 +162,7 @@ public class LocalClientSocket implements Closeable {
 
         JniResult result;
         try {
-            result = LocalSocketManager.read(mLocalSocketRunConfig.getLogTitle() + " (client)",
+            result = LocalSocketManager.read(mLogTitle,
                 fd, data, offset, length, deadline(), readAll);
         } finally {
             endIO(fd);
@@ -203,7 +209,7 @@ public class LocalClientSocket implements Closeable {
 
         JniResult result;
         try {
-            result = LocalSocketManager.send(mLocalSocketRunConfig.getLogTitle() + " (client)",
+            result = LocalSocketManager.send(mLogTitle,
                 fd, data, offset, length, deadline());
         } finally {
             endIO(fd);
@@ -229,11 +235,40 @@ public class LocalClientSocket implements Closeable {
      * error {@link String}, otherwise {@code null}.
      */
     public Error readDataOnInputStream(@NonNull StringBuilder data, boolean closeStreamOnFinish) {
-        int c;
-        InputStreamReader inputStreamReader = getInputStreamReader();
+        byte[] buffer = new byte[8192];
+        ByteArrayOutputStream pending = null;
+        InputStream inputStream = getInputStream();
         try {
-            while ((c = inputStreamReader.read()) > 0) {
-                data.append((char) c);
+            int count;
+            while ((count = inputStream.read(buffer, 0, buffer.length)) != -1) {
+                int nul = -1;
+                for (int i = 0; i < count; i++) {
+                    if (buffer[i] == 0) {
+                        nul = i;
+                        break;
+                    }
+                }
+                if (nul >= 0) {
+                    // 0x00 never appears inside a multi-byte UTF-8 sequence, so bytes strictly
+                    // after it belong to subsequent reads on the same stream.
+                    if (!closeStreamOnFinish && nul + 1 < count && inputStream == mInputStream) {
+                        mInputStream.unread(buffer, nul + 1, count - nul - 1);
+                    }
+                    if (pending == null) {
+                        if (nul > 0) data.append(new String(buffer, 0, nul, StandardCharsets.UTF_8));
+                    } else {
+                        if (nul > 0) pending.write(buffer, 0, nul);
+                        data.append(new String(pending.toByteArray(), StandardCharsets.UTF_8));
+                    }
+                    return null;
+                }
+                if (count > 0) {
+                    if (pending == null) pending = new ByteArrayOutputStream(Math.max(count, 256));
+                    pending.write(buffer, 0, count);
+                }
+            }
+            if (pending != null && pending.size() > 0) {
+                data.append(new String(pending.toByteArray(), StandardCharsets.UTF_8));
             }
         } catch (IOException e) {
             // The SocketInputStream.read() throws the Error message in an IOException,
@@ -246,7 +281,7 @@ public class LocalClientSocket implements Closeable {
                 e, mLocalSocketRunConfig.getTitle(), e.getMessage());
         } finally {
             if (closeStreamOnFinish) {
-                try { inputStreamReader.close();
+                try { inputStream.close();
                 } catch (IOException e) {
                     // Ignore
                 }
@@ -318,7 +353,7 @@ public class LocalClientSocket implements Closeable {
             return null;
         }
 
-        JniResult result = LocalSocketManager.available(mLocalSocketRunConfig.getLogTitle() + " (client)", mFD);
+        JniResult result = LocalSocketManager.available(mLogTitle, mFD);
         if (result == null || result.retval != 0) {
             return LocalSocketErrno.ERRNO_CHECK_AVAILABLE_DATA_ON_CLIENT_SOCKET_FAILED.getError(
                 mLocalSocketRunConfig.getTitle(), JniResult.getErrorString(result));
@@ -333,7 +368,7 @@ public class LocalClientSocket implements Closeable {
     /** Set {@link LocalClientSocket} receiving (SO_RCVTIMEO) timeout to value returned by {@link LocalSocketRunConfig#getReceiveTimeout()}. */
     public synchronized Error setReadTimeout() {
         if (mFD >= 0) {
-            JniResult result = LocalSocketManager.setSocketReadTimeout(mLocalSocketRunConfig.getLogTitle() + " (client)",
+            JniResult result = LocalSocketManager.setSocketReadTimeout(mLogTitle,
                 mFD, mLocalSocketRunConfig.getReceiveTimeout());
             if (result == null || result.retval != 0) {
                 return LocalSocketErrno.ERRNO_SET_CLIENT_SOCKET_READ_TIMEOUT_FAILED.getError(
@@ -346,7 +381,7 @@ public class LocalClientSocket implements Closeable {
     /** Set {@link LocalClientSocket} sending (SO_SNDTIMEO) timeout to value returned by {@link LocalSocketRunConfig#getSendTimeout()}. */
     public synchronized Error setWriteTimeout() {
         if (mFD >= 0) {
-            JniResult result = LocalSocketManager.setSocketSendTimeout(mLocalSocketRunConfig.getLogTitle() + " (client)",
+            JniResult result = LocalSocketManager.setSocketSendTimeout(mLogTitle,
                 mFD, mLocalSocketRunConfig.getSendTimeout());
             if (result == null || result.retval != 0) {
                 return LocalSocketErrno.ERRNO_SET_CLIENT_SOCKET_SEND_TIMEOUT_FAILED.getError(
@@ -446,6 +481,27 @@ public class LocalClientSocket implements Closeable {
     /** The {@link InputStream} implementation for the {@link LocalClientSocket}. */
     protected class SocketInputStream extends InputStream {
         private final byte[] mBytes = new byte[1];
+        private byte[] mUnread;
+        private int mUnreadPos;
+        private int mUnreadEnd;
+
+        synchronized void unread(byte[] bytes, int offset, int length) {
+            if (length <= 0) return;
+            int remaining = mUnreadEnd - mUnreadPos;
+            if (remaining == 0) {
+                if (mUnread == null || mUnread.length < length) mUnread = new byte[length];
+                System.arraycopy(bytes, offset, mUnread, 0, length);
+                mUnreadPos = 0;
+                mUnreadEnd = length;
+                return;
+            }
+            byte[] combined = new byte[length + remaining];
+            System.arraycopy(bytes, offset, combined, 0, length);
+            System.arraycopy(mUnread, mUnreadPos, combined, length, remaining);
+            mUnread = combined;
+            mUnreadPos = 0;
+            mUnreadEnd = combined.length;
+        }
 
         @Override
         public int read() throws IOException {
@@ -456,6 +512,16 @@ public class LocalClientSocket implements Closeable {
         public int read(byte[] bytes, int offset, int length) throws IOException {
             Objects.checkFromIndexSize(offset, length, bytes.length);
             if (length == 0) return 0;
+            synchronized (this) {
+                int remaining = mUnreadEnd - mUnreadPos;
+                if (remaining > 0) {
+                    int copy = Math.min(length, remaining);
+                    System.arraycopy(mUnread, mUnreadPos, bytes, offset, copy);
+                    mUnreadPos += copy;
+                    if (mUnreadPos == mUnreadEnd) mUnreadPos = mUnreadEnd = 0;
+                    return copy;
+                }
+            }
 
             // A peer may wait for our reply without closing its write end.
             MutableInt count = new MutableInt(0);
@@ -466,6 +532,11 @@ public class LocalClientSocket implements Closeable {
 
         @Override
         public int available() throws IOException {
+            int buffered;
+            synchronized (this) {
+                buffered = mUnreadEnd - mUnreadPos;
+            }
+            if (buffered > 0) return buffered;
             MutableInt available = new MutableInt(0);
             Error error = LocalClientSocket.this.available(available);
             if (error != null) {

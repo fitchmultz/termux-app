@@ -115,6 +115,68 @@ public class SharedSocketRegressionTest {
     }
 
     @Test
+    public void readerBuffersLargeStreamsAndStopsAtFirstNul() {
+        String prefix = "x".repeat(8190) + "é";
+        byte[] prefixBytes = prefix.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        byte[] tail = new byte[]{'A', 0, 'B', 'C'};
+        byte[] combined = new byte[prefixBytes.length + tail.length];
+        System.arraycopy(prefixBytes, 0, combined, 0, prefixBytes.length);
+        System.arraycopy(tail, 0, combined, prefixBytes.length, tail.length);
+
+        NativeAvailability.fragments = new java.util.ArrayDeque<>();
+        NativeAvailability.fragments.add(combined);
+        NativeAvailability.fragments.add(new byte[]{'Z'});
+        StringBuilder text = new StringBuilder();
+        assertNull(client(CLIENT_FD).readDataOnInputStream(text, true));
+        assertEquals(prefix + "A", text.toString());
+        assertEquals("8193-byte message takes two 8192-byte reads without fetching the trailing frame",
+            2, NativeAvailability.calls);
+        assertEquals(1, NativeAvailability.fragments.size());
+
+        // Leading NUL appends nothing and stops immediately.
+        NativeAvailability.calls = 0;
+        NativeAvailability.fragments = new java.util.ArrayDeque<>();
+        NativeAvailability.fragments.add(new byte[]{0, 'Y'});
+        StringBuilder empty = new StringBuilder();
+        assertNull(client(CLIENT_FD).readDataOnInputStream(empty, true));
+        assertEquals("", empty.toString());
+        assertEquals(1, NativeAvailability.calls);
+
+        // EOF without NUL appends all bytes.
+        NativeAvailability.calls = 0;
+        NativeAvailability.fragments = new java.util.ArrayDeque<>();
+        NativeAvailability.fragments.add(new byte[]{'o', 'k'});
+        StringBuilder eof = new StringBuilder();
+        assertNull(client(CLIENT_FD).readDataOnInputStream(eof, true));
+        assertEquals("ok", eof.toString());
+        assertEquals(2, NativeAvailability.calls);
+    }
+
+    @Test
+    public void readerPreservesBackToBackNulDelimitedMessagesWhenStreamStaysOpen() throws Exception {
+        byte[] framed = "first-é\0second-漢\0tail".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        NativeAvailability.calls = 0;
+        NativeAvailability.fragments = new java.util.ArrayDeque<>();
+        NativeAvailability.fragments.add(framed);
+        LocalClientSocket client = client(CLIENT_FD);
+
+        StringBuilder first = new StringBuilder();
+        StringBuilder second = new StringBuilder();
+        assertNull(client.readDataOnInputStream(first, false));
+        assertEquals("first-é", first.toString());
+        assertEquals("second-漢\0tail".getBytes(java.nio.charset.StandardCharsets.UTF_8).length,
+            client.getInputStream().available());
+        assertNull(client.readDataOnInputStream(second, false));
+        assertEquals("second-漢", second.toString());
+        assertEquals("Must serve both messages from the single buffered read", 1, NativeAvailability.calls);
+
+        byte[] rest = new byte[4];
+        assertEquals(4, client.getInputStream().read(rest));
+        assertEquals("tail", new String(rest, java.nio.charset.StandardCharsets.UTF_8));
+        assertEquals(-1, client.getInputStream().read());
+    }
+
+    @Test
     public void availableQueriesConnectedClientFdAndCopiesNativeIntData() {
         LocalClientSocket client = client(CLIENT_FD);
         LocalClientSocket.MutableInt available = new LocalClientSocket.MutableInt(-99);
@@ -403,7 +465,12 @@ public class SharedSocketRegressionTest {
             deadline = timeout;
             byte[] next = fragments.poll();
             if (next == null) return new JniResult(0, 0, null, 0);
-            assertTrue(next.length <= length);
+            if (next.length > length) {
+                System.arraycopy(next, 0, data, offset, length);
+                byte[] remainder = java.util.Arrays.copyOfRange(next, length, next.length);
+                ((java.util.ArrayDeque<byte[]>) fragments).addFirst(remainder);
+                return new JniResult(0, 0, null, length);
+            }
             System.arraycopy(next, 0, data, offset, next.length);
             return new JniResult(0, 0, null, next.length);
         }

@@ -337,10 +337,14 @@ public final class TerminalRow {
 
     /** Combining marks attach to the existing glyph; only an immediate VS16 may widen it. */
     public void setChar(int column, int codePoint, long style, int link, boolean allowVariationWidening) {
+        setChar(column, codePoint, style, link, allowVariationWidening, WcWidth.width(codePoint));
+    }
+
+    /** Package-private overload when the caller already computed {@code WcWidth.width(codePoint)}. */
+    void setChar(int column, int codePoint, long style, int link, boolean allowVariationWidening, int width) {
         if (column < 0 || column >= mColumns)
             throw new IllegalArgumentException("TerminalRow.setChar(): column=" + column + ", codePoint=" + codePoint);
 
-        int width = WcWidth.width(codePoint);
         int units = Character.charCount(codePoint);
         if (width == 1 && units == 1 && !hasNonSimpleChars()) {
             mText[column] = (char) codePoint;

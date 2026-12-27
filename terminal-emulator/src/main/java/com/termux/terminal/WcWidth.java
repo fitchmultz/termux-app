@@ -527,8 +527,16 @@ public final class WcWidth {
     /** U+FE0F VARIATION SELECTOR-16, which requests an emoji-style presentation of the preceding character. */
     public static final char VARIATION_SELECTOR_16 = 0xFE0F;
 
+    private static final long[] BMP_EMOJI_VARIATION_BASE = new long[(Character.MAX_VALUE + 1) >>> 6];
+
     /** Whether {@code codePoint} is narrow by default and widens to 2 columns when followed by {@link #VARIATION_SELECTOR_16}. */
     public static boolean isEmojiVariationSequenceBase(int codePoint) {
+        return (codePoint >>> 16) == 0
+            ? (BMP_EMOJI_VARIATION_BASE[codePoint >>> 6] & (1L << codePoint)) != 0
+            : intable(EMOJI_VARIATION_SEQUENCE_BASE, codePoint);
+    }
+
+    static boolean intervalIsEmojiVariationSequenceBase(int codePoint) {
         return intable(EMOJI_VARIATION_SEQUENCE_BASE, codePoint);
     }
 
@@ -557,6 +565,11 @@ public final class WcWidth {
 
     static {
         for (int c = 0; c < BMP_WIDTH.length; c++) BMP_WIDTH[c] = (byte) intervalWidth(c);
+        for (int[] range : EMOJI_VARIATION_SEQUENCE_BASE) {
+            if (range[0] > Character.MAX_VALUE) break;
+            int end = Math.min(range[1], Character.MAX_VALUE);
+            for (int c = range[0]; c <= end; c++) BMP_EMOJI_VARIATION_BASE[c >>> 6] |= 1L << c;
+        }
     }
 
     /** Return the terminal display width of a code point: 0, 1 or 2. */

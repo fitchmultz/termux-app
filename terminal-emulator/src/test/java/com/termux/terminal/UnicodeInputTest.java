@@ -196,4 +196,19 @@ public class UnicodeInputTest extends TerminalTestCase {
 		enterString("a枝").assertLinesAre("枝a", "   ", "   ");
 	}
 
+	public void testPrintableNonAsciiFastPathParity() {
+		// Box-drawing, Pi/tmux status glyphs, CJK, and emoji bypass control dispatch cleanly.
+		withTerminalSized(12, 3)
+			.enterString("│─●✓漢🚀\u0080\u009f")
+			.assertLinesAre("│─●✓漢🚀    ", "            ", "            ");
+		// Unassigned code point (U+C2541) and surrogate bytes still normalize to U+FFFD.
+		withTerminalSized(5, 1);
+		byte[] bad = new byte[]{(byte) 0xf3, (byte) 0x82, (byte) 0x95, (byte) 0x81, (byte) 0xed, (byte) 0xa0, (byte) 0x80, '!'};
+		mTerminal.append(bad, bad.length);
+		assertLineIs(0, "\uFFFD\uFFFD!  ");
+		// Non-ASCII inside an OSC title must stay inside OSC parsing instead of printing.
+		withTerminalSized(8, 1).enterString("\033]2;漢🚀│\007ok").assertLinesAre("ok      ");
+		assertEquals("漢🚀│", mTerminal.getTitle());
+	}
+
 }
