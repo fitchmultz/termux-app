@@ -55,6 +55,7 @@ public class SharedSocketRegressionTest {
         NativeAvailability.title = null;
         NativeAvailability.result = new JniResult(0, 0, null, 37);
         NativeAvailability.failure = null;
+        NativeAvailability.sentChunks = new java.io.ByteArrayOutputStream();
         AmExecution.calls = 0;
         AmExecution.context = null;
         AmExecution.arguments = null;
@@ -244,6 +245,65 @@ public class SharedSocketRegressionTest {
         assertNull(customClient.readDataOnInputStream(first, true));
         assertEquals("one-é", first.toString());
         assertTrue(closed[0]);
+    }
+
+    @Test
+    public void sendDataToOutputStreamHonorsCloseStreamOnFinishFlag() {
+        // Exercise the real LocalClientSocket output stream & persistent OutputStreamWriter across chunks,
+        // including a UTF-16 surrogate pair split across chunk boundaries and post-close write rejection.
+        LocalClientSocket realClient = client(CLIENT_FD);
+        assertNull(realClient.sendDataToOutputStream("first-\uD83D", false));
+        assertNull(realClient.sendDataToOutputStream("\uDE00-second", true));
+        assertEquals("first-\uD83D\uDE00-second",
+            NativeAvailability.sentChunks.toString(java.nio.charset.StandardCharsets.UTF_8));
+
+        Error afterClose = realClient.sendDataToOutputStream("third", false);
+        assertNotNull("Writes after closeStreamOnFinish=true must fail cleanly", afterClose);
+        assertThrows(java.io.IOException.class, () -> realClient.getOutputStream().write('x'));
+        Error sendBytesAfterClose = realClient.send(new byte[]{'z'});
+        assertNotNull("client.send(byte[]) after closeStreamOnFinish=true must fail cleanly",
+            sendBytesAfterClose);
+
+        // Closing the raw output stream directly must reject even a lone high surrogate immediately.
+        LocalClientSocket rawClosedClient = client(CLIENT_FD);
+        try {
+            rawClosedClient.getOutputStream().close();
+        } catch (java.io.IOException e) {
+            throw new AssertionError(e);
+        }
+        Error surrogateAfterRawClose = rawClosedClient.sendDataToOutputStream("\uD83D", false);
+        assertNotNull("Lone high surrogate after raw output stream close must fail immediately",
+            surrogateAfterRawClose);
+
+        // Closing the LocalClientSocket itself must also reject a lone high surrogate immediately.
+        NativeAvailability.closed = new CountDownLatch(1);
+        NativeAvailability.closeCalls = new AtomicInteger();
+        LocalClientSocket socketClosedClient = client(CLIENT_FD);
+        try {
+            socketClosedClient.close();
+        } catch (java.io.IOException e) {
+            throw new AssertionError(e);
+        }
+        Error surrogateAfterSocketClose = socketClosedClient.sendDataToOutputStream("\uD83D", false);
+        assertNotNull("Lone high surrogate after client.close() must fail immediately",
+            surrogateAfterSocketClose);
+
+        java.io.OutputStreamWriter failingCloseWriter = new java.io.OutputStreamWriter(
+            new java.io.ByteArrayOutputStream(), java.nio.charset.StandardCharsets.UTF_8) {
+            @Override
+            public void close() throws java.io.IOException {
+                throw new java.io.IOException("simulated close failure");
+            }
+        };
+        LocalClientSocket failingCloseClient = new LocalClientSocket(manager, CLIENT_FD, new TestPeerCred()) {
+            @Override
+            public java.io.OutputStreamWriter getOutputStreamWriter() {
+                return failingCloseWriter;
+            }
+        };
+        Error closeError = failingCloseClient.sendDataToOutputStream("payload", true);
+        assertNotNull("Close IOException must be reported when closeStreamOnFinish is true", closeError);
+        assertTrue(closeError.getMessage().contains("simulated close failure"));
     }
 
     @Test
@@ -527,6 +587,7 @@ public class SharedSocketRegressionTest {
         static int failReadAfter = -1;
         static long deadline;
         static byte[] sent;
+        static java.io.ByteArrayOutputStream sentChunks = new java.io.ByteArrayOutputStream();
 
         @Implementation
         protected static JniResult readNative(String title, int socket, byte[] data, int offset,
@@ -557,6 +618,7 @@ public class SharedSocketRegressionTest {
             assertEquals(CLIENT_FD, socket);
             deadline = timeout;
             sent = java.util.Arrays.copyOfRange(data, offset, offset + length);
+            if (sentChunks != null) sentChunks.write(data, offset, length);
             return new JniResult(0, 0, null, 0);
         }
 

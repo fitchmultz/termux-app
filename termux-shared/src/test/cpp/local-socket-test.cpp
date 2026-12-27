@@ -45,8 +45,12 @@ thread_local NativeResult result;
 static thread_local bool lookupException;
 static int methodLookups;
 static int fieldLookups;
-static int newStringCalls;
+static std::atomic<int> newStringCalls;
+static std::atomic<int> newStringUtfCalls;
+static std::atomic<int> liveLocalRefs;
+static thread_local std::vector<jchar> lastNewString;
 static jclass JNICALL findClass(JNIEnv*, const char*) {
+    ++liveLocalRefs;
     return reinterpret_cast<jclass>(1);
 }
 static jmethodID JNICALL getMethodID(JNIEnv*, jclass, const char*, const char*) {
@@ -58,8 +62,22 @@ static jmethodID JNICALL getMethodID(JNIEnv*, jclass, const char*, const char*) 
 }
 static jboolean JNICALL exceptionCheck(JNIEnv*) { return lookupException; }
 static jstring JNICALL newStringUTF(JNIEnv*, const char*) {
-    ++newStringCalls;
+    ++newStringUtfCalls;
+    ++liveLocalRefs;
     return reinterpret_cast<jstring>(1);
+}
+static jstring JNICALL newString(JNIEnv*, const jchar* unicode, jsize len) {
+    ++newStringCalls;
+    ++liveLocalRefs;
+    lastNewString.assign(unicode, unicode + static_cast<size_t>(len));
+    return reinterpret_cast<jstring>(1);
+}
+static void JNICALL deleteLocalRef(JNIEnv*, jobject ref) {
+    if (ref != nullptr) {
+        int prev = liveLocalRefs.fetch_sub(1);
+        (void) prev;
+        assert(prev > 0);
+    }
 }
 static jobject JNICALL newObjectV(JNIEnv*, jclass, jmethodID, va_list arguments) {
     result.retval = va_arg(arguments, int);
@@ -90,9 +108,11 @@ static JNIEnv environment() {
             return reinterpret_cast<jfieldID>(1);
         };
         table.DeleteGlobalRef = [](JNIEnv*, jobject) {};
+        table.DeleteLocalRef = deleteLocalRef;
         table.ExceptionClear = [](JNIEnv*) { lookupException = false; };
         table.ExceptionCheck = exceptionCheck;
         table.NewStringUTF = newStringUTF;
+        table.NewString = newString;
         table.NewObjectV = newObjectV;
         table.GetByteArrayElements = getByteArrayElements;
         table.GetArrayLength = getArrayLength;
@@ -143,6 +163,7 @@ static void closeWakesBlockedAccept() {
         &env, nullptr, nullptr, reinterpret_cast<jbyteArray>(&path), 1);
     assert(result.retval == 0);
     int server = result.data;
+    assert((fcntl(server, F_GETFD) & FD_CLOEXEC) == FD_CLOEXEC);
     std::promise<pid_t> listenerTid;
     auto tid = listenerTid.get_future();
     auto accepted = std::async(std::launch::async, [&] {
@@ -236,9 +257,33 @@ int main(int argc, char** argv) {
     assert(getJniResult(&env, nullptr));
     assert(result.retval == 0 && result.message == nullptr);
     assert(newStringCalls == 0);
+    assert(newStringUtfCalls == 0);
     assert(getJniResult(&env, nullptr, -1, "boom"));
     assert(result.retval == -1 && result.message != nullptr);
     assert(newStringCalls == 1);
+    assert(newStringUtfCalls == 0);
+    assert(liveLocalRefs == 0);
+    assert(lastNewString == std::vector<jchar>({'b', 'o', 'o', 'm'}));
+    // Verify non-BMP UTF-8 (U+1F600) -> surrogate pair and invalid raw bytes -> U+FFFD without NewStringUTF.
+    std::string rawBytes = "ok\xF0\x9F\x98\x80\xFF\xFE\xC0\xAF\xED\xA0\x80";
+    assert(getJniResult(&env, nullptr, -1, rawBytes));
+    assert(newStringUtfCalls == 0);
+    assert(liveLocalRefs == 0);
+    assert(lastNewString == std::vector<jchar>({'o', 'k', 0xD83D, 0xDE00, 0xFFFD, 0xFFFD, 0xFFFD, 0xFFFD, 0xFFFD, 0xFFFD, 0xFFFD}));
+    // Verify null array and invalid fd guards.
+    result.retval = 0;
+    assert(Java_com_termux_shared_net_socket_local_LocalSocketManager_createServerSocketNative(&env, nullptr, nullptr, nullptr, 1) != nullptr);
+    assert(result.retval == -1);
+    result.retval = 0;
+    assert(Java_com_termux_shared_net_socket_local_LocalSocketManager_readNative(&env, nullptr, nullptr, 0, nullptr, 0, 1, 0, JNI_FALSE) != nullptr);
+    assert(result.retval == -1);
+    result.retval = 0;
+    assert(Java_com_termux_shared_net_socket_local_LocalSocketManager_sendNative(&env, nullptr, nullptr, 0, nullptr, 0, 1, 0) != nullptr);
+    assert(result.retval == -1);
+    result.retval = 0;
+    assert(Java_com_termux_shared_net_socket_local_LocalSocketManager_shutdownSocketNative(&env, nullptr, nullptr, -1) != nullptr);
+    assert(result.retval == -1);
+    assert(liveLocalRefs == 0);
     assert(methodLookups == 2);
     assert(get_string_till_first_delim("", '\0').empty());
     assert(get_string_till_first_delim(std::string("\0foo", 4), '\0').empty());

@@ -7,6 +7,7 @@
  */
 #define _GNU_SOURCE
 #include <dirent.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <jni.h>
 #include <signal.h>
@@ -341,6 +342,51 @@ static pid_t fake_fork(void)
     return state.native_fault == FORK_FAIL ? (pid_t) -1 : (pid_t) CHILD_PID;
 }
 
+struct ExecMock {
+    int calls;
+    const char* target_path;
+    int eloop_once_for_loop_dir;
+    int enoexec_once;
+    char last_path[256];
+    char last_argv0[256];
+    char last_argv1[256];
+    char last_argv2[256];
+};
+static __attribute__((unused)) struct ExecMock exec_mock;
+
+static __attribute__((unused)) int fake_execve(const char* path, char* const argv[], char* const envp[])
+{
+    (void) envp;
+    ++exec_mock.calls;
+    snprintf(exec_mock.last_path, sizeof(exec_mock.last_path), "%s", path ? path : "");
+    snprintf(exec_mock.last_argv0, sizeof(exec_mock.last_argv0), "%s", (argv && argv[0]) ? argv[0] : "");
+    snprintf(exec_mock.last_argv1, sizeof(exec_mock.last_argv1), "%s", (argv && argv[0] && argv[1]) ? argv[1] : "");
+    snprintf(exec_mock.last_argv2, sizeof(exec_mock.last_argv2), "%s", (argv && argv[0] && argv[1] && argv[2]) ? argv[2] : "");
+    if (exec_mock.eloop_once_for_loop_dir && strncmp(path, "/loop/", 6) == 0) {
+        errno = ELOOP;
+        return -1;
+    }
+    if (strncmp(path, "/dir/", 5) == 0) {
+        errno = EISDIR;
+        return -1;
+    }
+    if (strncmp(path, "/long/", 6) == 0) {
+        errno = ENAMETOOLONG;
+        return -1;
+    }
+    if (exec_mock.target_path && strcmp(path, exec_mock.target_path) == 0) {
+        if (exec_mock.enoexec_once) {
+            exec_mock.enoexec_once = 0;
+            errno = ENOEXEC;
+            return -1;
+        }
+        errno = 0;
+        return 0;
+    }
+    errno = ENOENT;
+    return -1;
+}
+
 #define malloc checked_malloc
 #define calloc checked_calloc
 #define strdup checked_strdup
@@ -354,6 +400,7 @@ static pid_t fake_fork(void)
 #define tcsetattr fake_tcsetattr
 #define ioctl fake_ioctl
 #define fork fake_fork
+#define execve fake_execve
 #ifndef TERMUX_JNI_SOURCE
 #define TERMUX_JNI_SOURCE "../../terminal-emulator/src/main/jni/termux.c"
 #endif
@@ -371,6 +418,7 @@ static pid_t fake_fork(void)
 #undef tcsetattr
 #undef ioctl
 #undef fork
+#undef execve
 
 static void reset(const char* name)
 {
@@ -494,6 +542,58 @@ int main(int argc, char** argv)
     CHECK(state.pending == OUT_OF_MEMORY && state.find_class_calls == 0 && state.throw_calls == 0);
     CHECK(state.active_blocks == 0 && state.active_utf == 0 && state.local_refs == 0 && !state.ptm_open);
     puts("PASS pending-exception-helper");
+#ifdef TERMUX_BSHELL
+    /* Verify async-signal-safe PATH lookup: empty cmd -> ENOENT without exec, ELOOP/EISDIR/ENAMETOOLONG skipped. */
+    reset("execve-path-async-safe");
+    memset(&exec_mock, 0, sizeof(exec_mock));
+    char* empty_sh_argv[] = { NULL, "", NULL };
+    char* path_env[] = { "PATH=/loop:/dir:/long:/good", NULL };
+    errno = 0;
+    execve_with_path_async_safe("", empty_sh_argv, path_env);
+    CHECK(errno == ENOENT && exec_mock.calls == 0);
+    errno = 0;
+    execve_with_path_async_safe(NULL, empty_sh_argv, path_env);
+    CHECK(errno == ENOENT && exec_mock.calls == 0);
+
+    memset(&exec_mock, 0, sizeof(exec_mock));
+    exec_mock.eloop_once_for_loop_dir = 1;
+    exec_mock.target_path = "/good/tool";
+    char* tool_sh_argv[] = { NULL, "tool", "--ok", NULL };
+    execve_with_path_async_safe("tool", tool_sh_argv, path_env);
+    CHECK(exec_mock.calls == 4);
+    CHECK(strcmp(exec_mock.last_path, "/good/tool") == 0);
+    CHECK(strcmp(exec_mock.last_argv0, "tool") == 0);
+    CHECK(strcmp(exec_mock.last_argv1, "--ok") == 0);
+
+    memset(&exec_mock, 0, sizeof(exec_mock));
+    exec_mock.target_path = "/good/script";
+    exec_mock.enoexec_once = 1;
+    char* script_sh_argv[] = { NULL, "script", "--flag", NULL };
+    execve_with_path_async_safe("script", script_sh_argv, path_env);
+    CHECK(strcmp(exec_mock.last_path, TERMUX_BSHELL) == 0);
+    CHECK(strcmp(exec_mock.last_argv0, TERMUX_BSHELL) == 0);
+    CHECK(strcmp(exec_mock.last_argv1, "/good/script") == 0);
+    CHECK(strcmp(exec_mock.last_argv2, "--flag") == 0);
+
+    /* Exhausted PATH without EACCES matches Bionic exec.cpp: returns last candidate's errno. */
+    memset(&exec_mock, 0, sizeof(exec_mock));
+    exec_mock.eloop_once_for_loop_dir = 1;
+    char* missing_then_loop_env[] = { "PATH=/missing:/loop", NULL };
+    char* loop_sh_argv[] = { NULL, "tool", NULL };
+    errno = 0;
+    execve_with_path_async_safe("tool", loop_sh_argv, missing_then_loop_env);
+    CHECK(exec_mock.calls == 2);
+    CHECK(errno == ELOOP);
+
+    memset(&exec_mock, 0, sizeof(exec_mock));
+    exec_mock.eloop_once_for_loop_dir = 1;
+    char* loop_then_missing_env[] = { "PATH=/loop:/missing", NULL };
+    errno = 0;
+    execve_with_path_async_safe("tool", loop_sh_argv, loop_then_missing_env);
+    CHECK(exec_mock.calls == 2);
+    CHECK(errno == ENOENT);
+    puts("PASS execve-path-async-safe");
+#endif
     printf("%zu included-source JNI fault cases passed; no real JVM, PTY or fork\n", count + 1);
     return 0;
 }

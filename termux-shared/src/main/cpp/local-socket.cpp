@@ -1,11 +1,17 @@
 #include <atomic>
 #include <cerrno>
+#include <climits>
+#include <cstddef>
+#include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <ctime>
+#include <fcntl.h>
 #include <jni.h>
 #include <mutex>
 #include <string>
 #include <unistd.h>
+#include <vector>
 
 #include <android/log.h>
 
@@ -18,17 +24,204 @@
 
 using namespace std;
 
+/* Decode arbitrary UTF-8 bytes into valid UTF-16 jchar units, replacing ill-formed sequences with U+FFFD. */
+static std::vector<jchar> utf8_to_utf16(const std::string& input) {
+    std::vector<jchar> out;
+    out.reserve(input.size());
+    const size_t n = input.size();
+    size_t i = 0;
+    while (i < n) {
+        const uint8_t b0 = static_cast<uint8_t>(input[i]);
+        if (b0 < 0x80u) {
+            out.push_back(static_cast<jchar>(b0));
+            ++i;
+            continue;
+        }
+        uint32_t cp = 0xFFFDu;
+        if (b0 >= 0xC2u && b0 <= 0xDFu) {
+            if (i + 1 < n) {
+                const uint8_t b1 = static_cast<uint8_t>(input[i + 1]);
+                if ((b1 & 0xC0u) == 0x80u) {
+                    cp = ((b0 & 0x1Fu) << 6) | (b1 & 0x3Fu);
+                    i += 2;
+                } else {
+                    ++i;
+                }
+            } else {
+                ++i;
+            }
+        } else if (b0 >= 0xE0u && b0 <= 0xEFu) {
+            if (i + 1 < n) {
+                const uint8_t b1 = static_cast<uint8_t>(input[i + 1]);
+                const bool valid_b1 =
+                    (b0 == 0xE0u) ? (b1 >= 0xA0u && b1 <= 0xBFu) :
+                    (b0 == 0xEDu) ? (b1 >= 0x80u && b1 <= 0x9Fu) :
+                                    ((b1 & 0xC0u) == 0x80u);
+                if (valid_b1) {
+                    if (i + 2 < n) {
+                        const uint8_t b2 = static_cast<uint8_t>(input[i + 2]);
+                        if ((b2 & 0xC0u) == 0x80u) {
+                            cp = ((b0 & 0x0Fu) << 12) | ((b1 & 0x3Fu) << 6) | (b2 & 0x3Fu);
+                            i += 3;
+                        } else {
+                            i += 2;
+                        }
+                    } else {
+                        i += 2;
+                    }
+                } else {
+                    ++i;
+                }
+            } else {
+                ++i;
+            }
+        } else if (b0 >= 0xF0u && b0 <= 0xF4u) {
+            if (i + 1 < n) {
+                const uint8_t b1 = static_cast<uint8_t>(input[i + 1]);
+                const bool valid_b1 =
+                    (b0 == 0xF0u) ? (b1 >= 0x90u && b1 <= 0xBFu) :
+                    (b0 == 0xF4u) ? (b1 >= 0x80u && b1 <= 0x8Fu) :
+                                    ((b1 & 0xC0u) == 0x80u);
+                if (valid_b1) {
+                    if (i + 2 < n) {
+                        const uint8_t b2 = static_cast<uint8_t>(input[i + 2]);
+                        if ((b2 & 0xC0u) == 0x80u) {
+                            if (i + 3 < n) {
+                                const uint8_t b3 = static_cast<uint8_t>(input[i + 3]);
+                                if ((b3 & 0xC0u) == 0x80u) {
+                                    cp = ((b0 & 0x07u) << 18) | ((b1 & 0x3Fu) << 12) |
+                                         ((b2 & 0x3Fu) << 6) | (b3 & 0x3Fu);
+                                    i += 4;
+                                } else {
+                                    i += 3;
+                                }
+                            } else {
+                                i += 3;
+                            }
+                        } else {
+                            i += 2;
+                        }
+                    } else {
+                        i += 2;
+                    }
+                } else {
+                    ++i;
+                }
+            } else {
+                ++i;
+            }
+        } else {
+            ++i;
+        }
 
-/* Convert a jstring to a std:string. */
+        if (cp <= 0xFFFFu) {
+            out.push_back(static_cast<jchar>(cp));
+        } else {
+            cp -= 0x10000u;
+            out.push_back(static_cast<jchar>(0xD800u | (cp >> 10)));
+            out.push_back(static_cast<jchar>(0xDC00u | (cp & 0x3FFu)));
+        }
+    }
+    return out;
+}
+
+/* Construct a Java String via UTF-16 NewString so non-BMP or invalid UTF-8 never triggers CheckJNI SIGABRT. */
+static jstring utf8_to_jstring(JNIEnv *env, const std::string& input) {
+    static const jchar kEmpty = 0;
+    std::vector<jchar> utf16 = utf8_to_utf16(input);
+    if (utf16.size() > static_cast<size_t>(INT32_MAX)) return nullptr;
+    return env->NewString(utf16.empty() ? &kEmpty : utf16.data(), static_cast<jsize>(utf16.size()));
+}
+
+/* Convert a jstring to a UTF-8 std::string without creating Java local references. */
 string jstring_to_stdstr(JNIEnv *env, jstring jString) {
-    jclass stringClass = env->FindClass("java/lang/String");
-    jmethodID getBytes = env->GetMethodID(stringClass, "getBytes", "()[B");
-    jbyteArray jStringBytesArray = (jbyteArray) env->CallObjectMethod(jString, getBytes);
-    jsize length = env->GetArrayLength(jStringBytesArray);
-    jbyte* jStringBytes = env->GetByteArrayElements(jStringBytesArray, nullptr);
-    std::string stdString((char *)jStringBytes, length);
-    env->ReleaseByteArrayElements(jStringBytesArray, jStringBytes, JNI_ABORT);
-    return stdString;
+    if (!jString) return "";
+    jsize length = env->GetStringLength(jString);
+    if (length <= 0) return "";
+    const jchar* chars = env->GetStringChars(jString, nullptr);
+    if (!chars) return "";
+    std::string out;
+    out.reserve(static_cast<size_t>(length));
+    for (jsize i = 0; i < length; ++i) {
+        uint32_t cp = chars[i];
+        if (cp >= 0xD800u && cp <= 0xDBFFu && i + 1 < length) {
+            uint32_t low = chars[i + 1];
+            if (low >= 0xDC00u && low <= 0xDFFFu) {
+                cp = 0x10000u + (((cp - 0xD800u) << 10) | (low - 0xDC00u));
+                ++i;
+            } else {
+                cp = 0xFFFDu;
+            }
+        } else if (cp >= 0xD800u && cp <= 0xDFFFu) {
+            cp = 0xFFFDu;
+        }
+        if (cp <= 0x7Fu) {
+            out.push_back(static_cast<char>(cp));
+        } else if (cp <= 0x7FFu) {
+            out.push_back(static_cast<char>(0xC0u | (cp >> 6)));
+            out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+        } else if (cp <= 0xFFFFu) {
+            out.push_back(static_cast<char>(0xE0u | (cp >> 12)));
+            out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+            out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+        } else {
+            out.push_back(static_cast<char>(0xF0u | (cp >> 18)));
+            out.push_back(static_cast<char>(0x80u | ((cp >> 12) & 0x3Fu)));
+            out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+            out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+        }
+    }
+    env->ReleaseStringChars(jString, chars);
+    return out;
+}
+
+static int set_fd_cloexec(int fd) {
+    int flags = fcntl(fd, F_GETFD);
+    if (flags == -1) return -1;
+    return fcntl(fd, F_SETFD, flags | FD_CLOEXEC);
+}
+
+static int create_unix_stream_socket() {
+#ifdef SOCK_CLOEXEC
+    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (fd != -1 || errno != EINVAL) return fd;
+#endif
+    int fd_fallback = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd_fallback != -1 && set_fd_cloexec(fd_fallback) == -1) {
+        int saved = errno;
+        close(fd_fallback);
+        errno = saved;
+        return -1;
+    }
+    return fd_fallback;
+}
+
+static int accept_cloexec(int fd) {
+    while (true) {
+        int clientFd = -1;
+#if defined(SOCK_CLOEXEC) && (defined(__linux__) || defined(__ANDROID__))
+        clientFd = accept4(fd, nullptr, nullptr, SOCK_CLOEXEC);
+        if (clientFd == -1 && (errno == ENOSYS || errno == EINVAL)) {
+            clientFd = accept(fd, nullptr, nullptr);
+            if (clientFd != -1 && set_fd_cloexec(clientFd) == -1) {
+                int saved = errno;
+                close(clientFd);
+                errno = saved;
+                return -1;
+            }
+        }
+#else
+        clientFd = accept(fd, nullptr, nullptr);
+        if (clientFd != -1 && set_fd_cloexec(clientFd) == -1) {
+            int saved = errno;
+            close(clientFd);
+            errno = saved;
+            return -1;
+        }
+#endif
+        if (clientFd == -1 && errno == EINTR) continue;
+        return clientFd;
+    }
 }
 
 /* Get characters before first occurrence of the delim in a std::string. */
@@ -132,6 +325,7 @@ bool checkJniException(JNIEnv *env) {
         if (throwable != NULL) {
             env->ExceptionClear();
             env->Throw(throwable);
+            env->DeleteLocalRef(throwable);
             return true;
         }
     }
@@ -157,7 +351,10 @@ struct JniIds {
         std::lock_guard<std::mutex> guard(lock);
         if (ready.load(std::memory_order_relaxed)) return true;
         jclass local = env->FindClass(name);
-        if (local) clazz = static_cast<jclass>(env->NewGlobalRef(local));
+        if (local) {
+            clazz = static_cast<jclass>(env->NewGlobalRef(local));
+            env->DeleteLocalRef(local);
+        }
         if (!clazz || !lookup() || env->ExceptionCheck()) {
             if (env->ExceptionCheck()) env->ExceptionClear();
             if (clazz) env->DeleteGlobalRef(clazz);
@@ -203,10 +400,12 @@ jobject getJniResult(JNIEnv *env, jstring title, const int retvalParam, const in
     jstring message = nullptr;
     if (!errmsgParam.empty()) {
         errmsgParam = get_title_and_message(env, title, string(errmsgParam));
-        message = env->NewStringUTF(errmsgParam.c_str());
+        if (env->ExceptionCheck()) return nullptr;
+        message = utf8_to_jstring(env, errmsgParam);
         if (!message) return nullptr;
     }
     jobject obj = env->NewObject(resultIds.clazz, resultIds.constructor, retvalParam, errnoParam, message, intDataParam);
+    if (message) env->DeleteLocalRef(message);
     if (checkJniException(env)) return NULL;
     if (obj == NULL) {
         log_error(get_title_and_message(env, title,
@@ -251,38 +450,41 @@ Java_com_termux_shared_net_socket_local_LocalSocketManager_createServerSocketNat
                                                to_string(backlog) + "\" is not between 1-500");
     }
 
-    // Create server socket
-    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
-    if (fd == -1) {
-        return getJniResult(env, logTitle, -1, errno, "createServerSocketNative(): Create local socket failed");
+    if (pathArray == nullptr) {
+        return getJniResult(env, logTitle, -1, "createServerSocketNative(): Path passed is null");
+    }
+
+    // On Linux, sun_path is 108 bytes (UNIX_PATH_MAX) in size
+    jsize chars = env->GetArrayLength(pathArray);
+    if (checkJniException(env)) return NULL;
+    if (chars < 0 || chars >= 108 || static_cast<size_t>(chars) >= sizeof(struct sockaddr_un) - offsetof(struct sockaddr_un, sun_path)) {
+        return getJniResult(env, logTitle, -1, "createServerSocketNative(): Path passed is too long");
     }
 
     jbyte* path = env->GetByteArrayElements(pathArray, nullptr);
     if (checkJniException(env)) return NULL;
     if (path == nullptr) {
-        close(fd);
         return getJniResult(env, logTitle, -1, "createServerSocketNative(): Path passed is null");
-    }
-
-    // On Linux, sun_path is 108 bytes (UNIX_PATH_MAX) in size
-    int chars = env->GetArrayLength(pathArray);
-    if (checkJniException(env)) return NULL;
-    if (chars < 0 || chars >= 108 || static_cast<size_t>(chars) >= sizeof(struct sockaddr_un) - sizeof(sa_family_t)) {
-        env->ReleaseByteArrayElements(pathArray, path, JNI_ABORT);
-        if (checkJniException(env)) return NULL;
-        close(fd);
-        return getJniResult(env, logTitle, -1, "createServerSocketNative(): Path passed is too long");
     }
 
     struct sockaddr_un adr = {};
     adr.sun_family = AF_UNIX;
-    memcpy(&adr.sun_path, path, chars);
+    if (chars > 0) {
+        memcpy(&adr.sun_path, path, static_cast<size_t>(chars));
+    }
+
+    env->ReleaseByteArrayElements(pathArray, path, JNI_ABORT);
+    if (checkJniException(env)) return NULL;
+
+    // Create server socket with SOCK_CLOEXEC (fallback fcntl(FD_CLOEXEC)).
+    int fd = create_unix_stream_socket();
+    if (fd == -1) {
+        return getJniResult(env, logTitle, -1, errno, "createServerSocketNative(): Create local socket failed");
+    }
 
     // Bind path to server socket
     if (::bind(fd, reinterpret_cast<struct sockaddr*>(&adr), sizeof(adr)) == -1) {
         int errnoBackup = errno;
-        env->ReleaseByteArrayElements(pathArray, path, JNI_ABORT);
-        if (checkJniException(env)) return NULL;
         close(fd);
         return getJniResult(env, logTitle, -1, errnoBackup,
                             "createServerSocketNative(): Bind to local socket at path \"" + string(adr.sun_path) + "\" with fd " + to_string(fd) + " failed");
@@ -291,18 +493,15 @@ Java_com_termux_shared_net_socket_local_LocalSocketManager_createServerSocketNat
     // Start listening for client sockets on server socket
     if (listen(fd, backlog) == -1) {
         int errnoBackup = errno;
-        env->ReleaseByteArrayElements(pathArray, path, JNI_ABORT);
-        if (checkJniException(env)) return NULL;
         close(fd);
         return getJniResult(env, logTitle, -1, errnoBackup,
                             "createServerSocketNative(): Listen on local socket at path \"" + string(adr.sun_path) + "\" with fd " + to_string(fd) + " failed");
     }
 
-    env->ReleaseByteArrayElements(pathArray, path, JNI_ABORT);
-    if (checkJniException(env)) return NULL;
-
     // Return success and server socket fd in JniResult.intData field
-    return getJniResult(env, logTitle, fd);
+    jobject result = getJniResult(env, logTitle, fd);
+    if (!result) close(fd);
+    return result;
 }
 
 extern "C"
@@ -327,6 +526,10 @@ extern "C"
 JNIEXPORT jobject JNICALL
 Java_com_termux_shared_net_socket_local_LocalSocketManager_shutdownSocketNative(JNIEnv *env, jclass,
                                                                                 jstring logTitle, jint fd) {
+    if (fd < 0) {
+        return getJniResult(env, logTitle, -1, "shutdownSocketNative(): Invalid fd \"" + to_string(fd) + "\" passed");
+    }
+
     if (shutdown(fd, SHUT_RDWR) == -1) {
         return getJniResult(env, logTitle, -1, errno, "shutdownSocketNative(): Failed to shut down socket fd " + to_string(fd));
     }
@@ -341,14 +544,16 @@ Java_com_termux_shared_net_socket_local_LocalSocketManager_acceptNative(JNIEnv *
         return getJniResult(env, logTitle, -1, "acceptNative(): Invalid fd \"" + to_string(fd) + "\" passed");
     }
 
-    // Accept client socket
-    int clientFd = accept(fd, nullptr, nullptr);
+    // Accept client socket with SOCK_CLOEXEC (fallback fcntl(FD_CLOEXEC)) and EINTR retry.
+    int clientFd = accept_cloexec(fd);
     if (clientFd == -1) {
         return getJniResult(env, logTitle, -1, errno, "acceptNative(): Failed to accept client on fd " + to_string(fd));
     }
 
     // Return success and client socket fd in JniResult.intData field
-    return getJniResult(env, logTitle, clientFd);
+    jobject result = getJniResult(env, logTitle, clientFd);
+    if (!result) close(clientFd);
+    return result;
 }
 
 extern "C"
@@ -362,7 +567,12 @@ Java_com_termux_shared_net_socket_local_LocalSocketManager_readNative(JNIEnv *en
         return getJniResult(env, logTitle, -1, "readNative(): Invalid fd \"" + to_string(fd) + "\" passed");
     }
 
-    if (offset < 0 || bytes < 0 || offset > env->GetArrayLength(dataArray) - bytes) {
+    if (dataArray == nullptr) {
+        return getJniResult(env, logTitle, -1, "readNative(): data passed is null");
+    }
+    jsize arrayLength = env->GetArrayLength(dataArray);
+    if (checkJniException(env)) return NULL;
+    if (offset < 0 || bytes < 0 || offset > arrayLength - bytes) {
         return getJniResult(env, logTitle, -1, "readNative(): Invalid buffer range");
     }
     if (bytes == 0) return getJniResult(env, logTitle, 0);
@@ -394,19 +604,20 @@ Java_com_termux_shared_net_socket_local_LocalSocketManager_readNative(JNIEnv *en
         }
 
         // Read data from socket
-        int ret = read(fd, current, bytes - bytesRead);
+        ssize_t ret = read(fd, current, static_cast<size_t>(bytes - bytesRead));
         if (ret == -1) {
+            if (errno == EINTR) continue;
             int errnoBackup = errno;
             env->ReleaseByteArrayElements(dataArray, data, 0);
             if (checkJniException(env)) return NULL;
-            return getJniResult(env, logTitle, -1, errnoBackup, "readNative(): Failed to read on fd "  + to_string(fd));
+            return getJniResult(env, logTitle, -1, errnoBackup, "readNative(): Failed to read on fd " + to_string(fd));
         }
         // EOF, peer closed writing end
         if (ret == 0) {
             break;
         }
 
-        bytesRead += ret;
+        bytesRead += static_cast<int>(ret);
         if (!readAll) break;
         current += ret;
     }
@@ -429,7 +640,12 @@ Java_com_termux_shared_net_socket_local_LocalSocketManager_sendNative(JNIEnv *en
         return getJniResult(env, logTitle, -1, "sendNative(): Invalid fd \"" + to_string(fd) + "\" passed");
     }
 
-    if (offset < 0 || bytes < 0 || offset > env->GetArrayLength(dataArray) - bytes) {
+    if (dataArray == nullptr) {
+        return getJniResult(env, logTitle, -1, "sendNative(): data passed is null");
+    }
+    jsize arrayLength = env->GetArrayLength(dataArray);
+    if (checkJniException(env)) return NULL;
+    if (offset < 0 || bytes < 0 || offset > arrayLength - bytes) {
         return getJniResult(env, logTitle, -1, "sendNative(): Invalid buffer range");
     }
     if (bytes == 0) return getJniResult(env, logTitle, 0);
@@ -460,15 +676,21 @@ Java_com_termux_shared_net_socket_local_LocalSocketManager_sendNative(JNIEnv *en
         }
 
         // Send data to socket
-        int ret = send(fd, current, bytes, MSG_NOSIGNAL);
+        ssize_t ret = send(fd, current, static_cast<size_t>(bytes), MSG_NOSIGNAL);
         if (ret == -1) {
+            if (errno == EINTR) continue;
             int errnoBackup = errno;
             env->ReleaseByteArrayElements(dataArray, data, JNI_ABORT);
             if (checkJniException(env)) return NULL;
             return getJniResult(env, logTitle, -1, errnoBackup, "sendNative(): Failed to send on fd " + to_string(fd));
         }
+        if (ret == 0) {
+            env->ReleaseByteArrayElements(dataArray, data, JNI_ABORT);
+            if (checkJniException(env)) return NULL;
+            return getJniResult(env, logTitle, -1, EPIPE, "sendNative(): Failed to send on fd " + to_string(fd));
+        }
 
-        bytes -= ret;
+        bytes -= static_cast<jint>(ret);
         current += ret;
     }
 
@@ -488,7 +710,11 @@ Java_com_termux_shared_net_socket_local_LocalSocketManager_availableNative(JNIEn
     }
 
     int available = 0;
-    if (ioctl(fd, SIOCINQ, &available) == -1) {
+    int ioctlRet;
+    do {
+        ioctlRet = ioctl(fd, SIOCINQ, &available);
+    } while (ioctlRet == -1 && errno == EINTR);
+    if (ioctlRet == -1) {
         return getJniResult(env, logTitle, -1, errno,
                             "availableNative(): Failed to get number of unread bytes in the receive buffer of fd " + to_string(fd));
     }
@@ -575,16 +801,21 @@ Java_com_termux_shared_net_socket_local_LocalSocketManager_getPeerCredNative(JNI
     env->SetIntField(peerCred, peerIds.gid, cred.gid);
     if (env->ExceptionCheck()) return nullptr;
 
-    string cmdline = get_process_cmdline(cred.pid);
-    if (!cmdline.empty()) {
-        jstring pname = env->NewStringUTF(get_process_name_from_cmdline(cmdline).c_str());
-        if (!pname) return nullptr;
-        env->SetObjectField(peerCred, peerIds.name, pname);
-        if (env->ExceptionCheck()) return nullptr;
-        jstring args = env->NewStringUTF(get_process_cmdline_spaced(cmdline).c_str());
-        if (!args) return nullptr;
-        env->SetObjectField(peerCred, peerIds.command, args);
-        if (env->ExceptionCheck()) return nullptr;
+    if (cred.pid > 0) {
+        string cmdline = get_process_cmdline(cred.pid);
+        if (!cmdline.empty()) {
+            jstring pname = utf8_to_jstring(env, get_process_name_from_cmdline(cmdline));
+            if (!pname) return nullptr;
+            env->SetObjectField(peerCred, peerIds.name, pname);
+            env->DeleteLocalRef(pname);
+            if (env->ExceptionCheck()) return nullptr;
+
+            jstring args = utf8_to_jstring(env, get_process_cmdline_spaced(cmdline));
+            if (!args) return nullptr;
+            env->SetObjectField(peerCred, peerIds.command, args);
+            env->DeleteLocalRef(args);
+            if (env->ExceptionCheck()) return nullptr;
+        }
     }
 
     // Return success since PeerCred was filled successfully
