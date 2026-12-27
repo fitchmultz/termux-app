@@ -191,8 +191,11 @@ public class SharedSocketRegressionTest {
         };
 
         StringBuilder first = new StringBuilder();
+        StringBuilder second = new StringBuilder();
         assertNull(customClient.readDataOnInputStream(first, false));
         assertEquals("one-é", first.toString());
+        assertNull(customClient.readDataOnInputStream(second, false));
+        assertEquals("two", second.toString());
         assertEquals(false, bulkCalled[0]);
         assertEquals(false, closed[0]);
     }
