@@ -47,7 +47,6 @@ public final class TerminalPaneLayout extends LinearLayout {
     private final View divider;
     private Consumer<TerminalView> onActiveChanged;
     private Runnable onPaneVisibilityChanged;
-    private final boolean[] pausedBlinker = new boolean[2];
     private int active;
     /**
      * What the user asked the layout to show. {@link #DUAL_COMPACT_FORCED} keeps both panes on a
@@ -454,9 +453,6 @@ public final class TerminalPaneLayout extends LinearLayout {
         for (int i = 0; i < 2; i++) {
             int visibility = both || i == active ? VISIBLE : GONE;
             if (panes[i].getVisibility() != visibility) {
-                if (visibility != VISIBLE) {
-                    pausedBlinker[i] = terminals[i].isTerminalCursorBlinkerRunning();
-                }
                 panes[i].setVisibility(visibility);
                 visibilityChanged = true;
             }
@@ -472,25 +468,7 @@ public final class TerminalPaneLayout extends LinearLayout {
             setGeometry(panes[i], horizontal ? 0 : LayoutParams.MATCH_PARENT,
                 horizontal ? LayoutParams.MATCH_PARENT : 0, weight);
         }
-        if (visibilityChanged) {
-            for (int i = 0; i < 2; i++) {
-                if (panes[i].getVisibility() != VISIBLE) {
-                    terminals[i].setTerminalCursorBlinkerState(false, true);
-                }
-            }
-            if (onPaneVisibilityChanged != null) {
-                pausedBlinker[0] = false;
-                pausedBlinker[1] = false;
-                onPaneVisibilityChanged.run();
-            } else {
-                for (int i = 0; i < 2; i++) {
-                    if (panes[i].getVisibility() == VISIBLE && pausedBlinker[i]) {
-                        pausedBlinker[i] = false;
-                        terminals[i].setTerminalCursorBlinkerState(true, true);
-                    }
-                }
-            }
-        }
+        if (visibilityChanged && onPaneVisibilityChanged != null) onPaneVisibilityChanged.run();
         refreshTitles();
     }
 

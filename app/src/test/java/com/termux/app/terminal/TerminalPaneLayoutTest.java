@@ -228,10 +228,6 @@ public class TerminalPaneLayoutTest extends TerminalPaneLayoutFixture {
         panes.setOnPaneVisibilityChanged(() -> {
             visibilityCallbacks[0]++;
             for (TerminalView terminal : panes.getTerminals()) {
-                if (!terminal.isShown()) {
-                    assertFalse("Hidden pane blinker must already be paused before visibility callback runs",
-                        terminal.isTerminalCursorBlinkerRunning());
-                }
                 terminal.setTerminalCursorBlinkerRate(500);
                 terminal.setTerminalCursorBlinkerState(terminal.isShown(), true);
             }
@@ -244,7 +240,7 @@ public class TerminalPaneLayoutTest extends TerminalPaneLayoutFixture {
         assertTrue(first.isTerminalCursorBlinkerRunning());
         assertTrue(second.isTerminalCursorBlinkerRunning());
 
-        // Maximizing hides the inactive pane (first), pauses its blinker, and notifies visibility listener.
+        // Maximizing hides the inactive pane (first) and notifies visibility listener to reconcile blinkers.
         panes.toggleMaximize();
         assertFalse(panes.isShowingBoth());
         assertEquals(1, visibilityCallbacks[0]);
