@@ -18,9 +18,20 @@ This fork adds native terminal splits, adaptive controls, per-session drafts and
 - Always pass `-R fitchmultz/termux-app` to repo-scoped `gh` commands (and use explicit `repos/fitchmultz/termux-app/...` paths for `gh api`) so commands never target `upstream`.
 - Never commit APKs, signing material, credentials, device backups, screen recordings, or private host data.
 
+## Fork Engineering Baseline
+
+Follow the [Agentic Engineering Baseline](https://fitchhub.com/standards/agent-baseline.md) for fork-owned changes and the [ownership contracts](docs/OWNERSHIP.md) for shared resources.
+
+For C/JNI or local-socket changes, run both checks on Linux. A macOS skip never satisfies this requirement.
+
+```bash
+python3 tools/ci/check-jni-cleanup.py --sanitizers require
+python3 tools/ci/check-local-sockets.py
+```
+
 ## Dependency & Release Boundaries
 
 - Proactively maintain app dependencies, Gradle/AGP, Android SDK/NDK, locked bootstrap packages ([tools/bootstrap/README.md](tools/bootstrap/README.md)), and pinned GitHub Actions using verified stable releases (no unapproved prereleases or speculative churn).
 - Preserve package ID `com.termux`, prefix `/data/data/com.termux/files/usr`, `minSdk 28`, [`targetSdk 28`](docs/TARGET_SDK.md), and `arm64-v8a`-only packaging unless explicitly authorized by the owner.
-- Routine verification uses `tools/ci/local-verify.sh` on Apple Silicon macOS or Linux (plus Linux runs of `tools/ci/check-jni-cleanup.py` and `tools/ci/check-local-sockets.py` when C/JNI or socket code changes) and automatic PR review. On ARM64 Termux, never execute Linux `x86_64` SDK/NDK binaries.
+- Routine verification uses `tools/ci/local-verify.sh` on Apple Silicon macOS or Linux and automatic PR review. The Linux run includes both native checks above. On ARM64 Termux, never execute Linux `x86_64` SDK/NDK binaries.
 - GitHub Actions workflows (`run_tests.yml`, `bootstrap_validation.yml`, `termux_api_companion.yml`, `signed_release.yml`) are manual `workflow_dispatch` gates ([docs/CI_RUNNER.md](docs/CI_RUNNER.md)). Maintenance authorization never authorizes automatic merging, release tagging/publication, or physical APK installation.

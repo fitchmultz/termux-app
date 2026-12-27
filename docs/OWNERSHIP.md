@@ -22,5 +22,7 @@ Paths are relative to each module's `src/main/java` (`app` paths default to `com
 
 ## Borrowed API Contracts
 
-- **`TerminalRendererState`:** Caller-read-only by convention—never mutate the returned `TerminalBuffer`, palette `int[]`, or shared `Bitmap` pixels.
-- **Extra-key & preference collections:** Treat arrays/lists/sets passed across `ExtraKeysInfo`, `SharedPreferences.getStringSet`, `TermuxShellManager`, and `EvidenceStore` as unmodifiable snapshots; copy before mutating.
+Fork-owned APIs must enforce immutability mechanically. Use `List.copyOf` or `Set.copyOf` for snapshots and read-only views for live data. Rely on a documented read-only convention only on measured allocation hot paths or at upstream ABI boundaries.
+
+- **`TerminalRendererState`:** Never mutate the borrowed `TerminalBuffer`, palette `int[]`, or shared `Bitmap` pixels.
+- **Extra-key & preference collections:** Copy borrowed arrays, lists, and sets from `ExtraKeysInfo`, `SharedPreferences.getStringSet`, `TermuxShellManager`, and `EvidenceStore` before mutating them.
