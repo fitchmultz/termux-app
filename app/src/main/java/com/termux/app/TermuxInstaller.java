@@ -49,6 +49,9 @@ final class TermuxInstaller {
     private static final String RECOVERY = "termux-fold-bootstrap-aarch64.zip";
     private final Context mContext;
     private BootstrapJob mJob;
+    // The recovery prompt can outlive the worker and must still detach when the activity stops.
+    private Observer mObserver;
+    private String mFailure;
 
     TermuxInstaller(Context context) {
         mContext = context.getApplicationContext();
@@ -63,12 +66,12 @@ final class TermuxInstaller {
     @MainThread
     static void setupBootstrapIfNeeded(Activity activity, Runnable whenDone, Uri selected) {
         TermuxInstaller installer = ((TermuxApplication) activity.getApplication()).getBootstrapInstaller();
-        if (selected != null && installer.mJob != null && installer.mJob.failure != null) {
-            installer.mJob.dismissObserver();
-            installer.mJob = null;
+        if (selected != null && installer.mFailure != null) {
+            installer.dismissObserver();
+            installer.mFailure = null;
         }
-        if (installer.mJob != null) {
-            installer.mJob.attach(activity, whenDone);
+        if (installer.mJob != null || installer.mFailure != null) {
+            installer.attach(activity, whenDone);
             return;
         }
 
@@ -127,7 +130,7 @@ final class TermuxInstaller {
 
         BootstrapJob job = installer.new BootstrapJob();
         installer.mJob = job;
-        job.attach(activity, whenDone);
+        installer.attach(activity, whenDone);
         new Thread(() -> job.run(selected), "TermuxBootstrap").start();
     }
 
@@ -135,7 +138,7 @@ final class TermuxInstaller {
     @MainThread
     static void detachBootstrapObserver(Activity activity) {
         TermuxInstaller installer = ((TermuxApplication) activity.getApplication()).getBootstrapInstaller();
-        if (installer.mJob != null) installer.mJob.detach(activity);
+        if (installer.mObserver != null && installer.mObserver.activity == activity) installer.dismissObserver();
     }
 
     private static final class Observer {
@@ -179,29 +182,45 @@ final class TermuxInstaller {
         }
     }
 
+    void attach(Activity activity, Runnable whenDone) {
+        dismissObserver();
+        mObserver = new Observer(activity, whenDone);
+        if (mFailure == null)
+            mObserver.dialog = ProgressDialog.show(activity, null, activity.getString(R.string.bootstrap_installer_body), true, false);
+        else showFailure(mObserver);
+    }
+
+    private void dismissObserver() {
+        if (mObserver == null) return;
+        Observer previous = mObserver;
+        mObserver = null;
+        previous.dismiss();
+    }
+
+    private void showFailure(Observer current) {
+        current.dialog = new AlertDialog.Builder(current.activity)
+            .setTitle(R.string.bootstrap_error_title).setMessage(mFailure)
+            .setCancelable(false)
+            .setPositiveButton(R.string.bootstrap_select, (dialog, which) -> {
+                if (mObserver == current && current.activity instanceof TermuxActivity termux)
+                    termux.selectBootstrap();
+            })
+            .setNegativeButton(R.string.bootstrap_error_abort, (dialog, which) -> {
+                if (mObserver != current) return;
+                dismissObserver();
+                mFailure = null;
+                current.activity.finish();
+            })
+            .setNeutralButton(R.string.bootstrap_error_try_again, (dialog, which) -> {
+                if (mObserver != current) return;
+                dismissObserver();
+                mFailure = null;
+                setupBootstrapIfNeeded(current.activity, current.whenDone);
+            }).show();
+    }
+
     final class BootstrapJob {
         private final android.os.Handler handler = new android.os.Handler(android.os.Looper.getMainLooper());
-        private Observer observer;
-        private String failure;
-
-        void attach(Activity activity, Runnable whenDone) {
-            dismissObserver();
-            observer = new Observer(activity, whenDone);
-            if (failure == null)
-                observer.dialog = ProgressDialog.show(activity, null, activity.getString(R.string.bootstrap_installer_body), true, false);
-            else showFailure(observer);
-        }
-
-        void detach(Activity activity) {
-            if (observer != null && observer.activity == activity) dismissObserver();
-        }
-
-        private void dismissObserver() {
-            if (observer == null) return;
-            Observer previous = observer;
-            observer = null;
-            previous.dismiss();
-        }
 
         private void fail(String message) {
             Logger.logErrorExtended(LOG_TAG, "Bootstrap Error:\n" + message);
@@ -211,81 +230,66 @@ final class TermuxInstaller {
 
         private void prompt(String message) {
             handler.post(() -> {
-                failure = message;
-                if (observer != null) {
-                    observer.dismiss();
-                    showFailure(observer);
+                if (mJob != this) return;
+                mJob = null;
+                mFailure = message;
+                if (mObserver != null) {
+                    mObserver.dismiss();
+                    showFailure(mObserver);
                 }
             });
         }
 
-        private void showFailure(Observer current) {
-            current.dialog = new AlertDialog.Builder(current.activity)
-                .setTitle(R.string.bootstrap_error_title).setMessage(failure)
-                .setCancelable(false)
-                .setPositiveButton(R.string.bootstrap_select, (dialog, which) -> {
-                    if (observer == current && current.activity instanceof TermuxActivity termux)
-                        termux.selectBootstrap();
-                })
-                .setNegativeButton(R.string.bootstrap_error_abort, (dialog, which) -> {
-                    if (observer != current) return;
-                    detach(current.activity);
-                    mJob = null;
-                    current.activity.finish();
-                })
-                .setNeutralButton(R.string.bootstrap_error_try_again, (dialog, which) -> {
-                    if (observer != current) return;
-                    detach(current.activity);
-                    mJob = null;
-                    setupBootstrapIfNeeded(current.activity, current.whenDone);
-                }).show();
+        void run(Uri selected) {
+            try {
+                if (install(selected)) handler.post(this::complete);
+            } catch (Throwable failure) {
+                prompt(mContext.getString(R.string.bootstrap_error_body));
+                Logger.logStackTraceWithMessage(LOG_TAG, "Bootstrap failed", failure);
+            }
         }
 
-        void run(Uri selected) {
+        private boolean install(Uri selected) {
             InputStream archive;
             try {
                 archive = openBootstrap(selected);
             } catch (IOException | SecurityException | IllegalArgumentException e) {
                 prompt(e.getMessage() + "\n\n" + mContext.getString(R.string.bootstrap_recovery, RECOVERY));
-                return;
+                return false;
             } catch (Exception e) {
                 fail(e.toString());
-                return;
+                return false;
             }
             if (archive == null) {
                 prompt(mContext.getString(R.string.bootstrap_recovery, RECOVERY));
-                return;
+                return false;
             }
 
             try (archive) {
-                if (isBootstrapInstalled()) {
-                    handler.post(this::complete);
-                    return;
-                }
+                if (isBootstrapInstalled()) return true;
                 Error error = FileUtils.deleteFile("termux prefix staging directory", TERMUX_STAGING_PREFIX_DIR_PATH, true);
-                if (error != null) { fail(Error.getErrorMarkdownString(error)); return; }
+                if (error != null) { fail(Error.getErrorMarkdownString(error)); return false; }
                 error = TermuxFileUtils.isTermuxPrefixStagingDirectoryAccessible(true, true);
-                if (error != null) { fail(Error.getErrorMarkdownString(error)); return; }
+                if (error != null) { fail(Error.getErrorMarkdownString(error)); return false; }
                 error = FileUtils.deleteFile("termux prefix directory", TERMUX_PREFIX_DIR_PATH, true);
-                if (error != null) { fail(Error.getErrorMarkdownString(error)); return; }
+                if (error != null) { fail(Error.getErrorMarkdownString(error)); return false; }
                 BootstrapArchive.install(archive, TERMUX_STAGING_PREFIX_DIR, TERMUX_PREFIX_DIR);
 
                 Logger.logInfo(LOG_TAG, "Bootstrap packages installed successfully.");
                 TermuxShellEnvironment.writeEnvironmentToFile(mContext);
-                handler.post(this::complete);
+                return true;
             } catch (Exception e) {
                 fail(Logger.getStackTracesMarkdownString(null, Logger.getStackTracesStringArray(e)));
+                return false;
             }
         }
 
         private void complete() {
+            if (mJob != this) return;
             mJob = null;
-            Observer current = observer;
-            observer = null;
-            if (current != null) {
-                current.dismiss();
-                current.whenDone.run();
-            }
+            Observer current = mObserver;
+            dismissObserver();
+            if (current != null) current.whenDone.run();
         }
     }
 

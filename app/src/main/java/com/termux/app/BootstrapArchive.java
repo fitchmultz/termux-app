@@ -1,5 +1,6 @@
 package com.termux.app;
 
+import com.google.common.io.ByteStreams;
 import com.termux.shared.data.DataUtils;
 
 import java.io.BufferedReader;
@@ -27,13 +28,19 @@ import java.util.zip.ZipInputStream;
 
 /** Verifies recovery bytes before staging and publishes only complete prefixes. */
 final class BootstrapArchive {
+    private static final int MAX_RECOVERY_MIB = 256;
+
     /** A picker URI may be a single-use pipe and external files may change. Extract only this private copy. */
     static InputStream verifiedRecovery(InputStream source, File cache, String expected)
         throws IOException, NoSuchAlgorithmException {
         Path copy = Files.createTempFile(cache.toPath(), "bootstrap-", ".zip");
         try {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
-            Files.copy(new DigestInputStream(source, digest), copy, StandardCopyOption.REPLACE_EXISTING);
+            long limit = MAX_RECOVERY_MIB * 1024L * 1024;
+            InputStream bounded = ByteStreams.limit(source, limit);
+            long copied = Files.copy(new DigestInputStream(bounded, digest), copy, StandardCopyOption.REPLACE_EXISTING);
+            if (copied == limit && source.read() != -1)
+                throw new IOException("Bootstrap ZIP exceeds " + MAX_RECOVERY_MIB + " MiB.");
             String actual = DataUtils.bytesToHex(digest.digest()).toLowerCase(java.util.Locale.ROOT);
             if (!expected.isEmpty() && !expected.equals(actual))
                 throw new IOException("Bootstrap SHA-256 mismatch.\nExpected: " + expected.substring(0, 16)

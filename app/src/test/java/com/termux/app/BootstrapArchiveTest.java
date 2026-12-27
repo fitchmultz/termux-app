@@ -25,6 +25,7 @@ import org.robolectric.annotation.Config;
 import org.robolectric.annotation.Implementation;
 import org.robolectric.annotation.Implements;
 import org.robolectric.shadows.ShadowDialog;
+import org.robolectric.util.ReflectionHelpers;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -59,6 +60,59 @@ public class BootstrapArchiveTest {
         assertNull(ShadowDialog.getLatestDialog());
     }
 
+    @Test public void oversizedRecoveryStopsReadingAndDeletesCacheBeforeDigestComparison() {
+        InputStream oversized = new InputStream() {
+            private int remaining = 256 * 1024 * 1024 + 1;
+
+            @Override public int read() {
+                if (remaining-- <= 0) throw new AssertionError("Read past the first excess byte");
+                return 0;
+            }
+
+            @Override public int read(byte[] bytes, int offset, int length) {
+                if (remaining <= 0) throw new AssertionError("Read past the first excess byte");
+                int count = Math.min(length, remaining);
+                remaining -= count;
+                return count;
+            }
+        };
+        IOException error = assertThrows(IOException.class, () ->
+            BootstrapArchive.verifiedRecovery(oversized, temporary.getRoot(), "0".repeat(64)));
+        assertTrue(error.getMessage().contains("256 MiB"));
+        assertArrayEquals(new String[0], temporary.getRoot().list());
+    }
+
+    @Test public void fatalBootstrapErrorReleasesJobAndProgressDialog() {
+        Activity activity = activities.build(Activity.class).setup().get();
+        OutOfMemoryError failure = new OutOfMemoryError("opening bootstrap");
+        Context context = new ContextWrapper(activity.getApplication()) {
+            @Override public Context getApplicationContext() { return this; }
+            @Override public AssetManager getAssets() { throw failure; }
+        };
+        TermuxInstaller installer = new TermuxInstaller(context);
+        ReflectionHelpers.setField(activity.getApplication(), "mBootstrapInstaller", installer);
+        TermuxInstaller.BootstrapJob job = installer.new BootstrapJob();
+        ReflectionHelpers.setField(installer, "mJob", job);
+        installer.attach(activity, () -> fail("Fatal error reported success"));
+        android.app.Dialog progress = ShadowDialog.getLatestDialog();
+        assertTrue(progress.isShowing());
+        job.run(null);
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+        assertNull(ReflectionHelpers.getField(installer, "mJob"));
+        assertFalse(progress.isShowing());
+        AlertDialog dialog = (AlertDialog) ShadowDialog.getLatestDialog();
+        assertTrue(dialog.isShowing());
+        assertEquals(activity.getString(com.termux.R.string.bootstrap_error_body), Shadows.shadowOf(dialog).getMessage());
+        assertEquals("Retry", dialog.getButton(AlertDialog.BUTTON_NEUTRAL).getText().toString());
+        TermuxInstaller.detachBootstrapObserver(activity);
+        assertFalse(dialog.isShowing());
+        TermuxInstaller.setupBootstrapIfNeeded(activity, () -> fail("Failure reported success"));
+        assertNull(ReflectionHelpers.getField(installer, "mJob"));
+        AlertDialog restored = (AlertDialog) ShadowDialog.getLatestDialog();
+        assertTrue(restored.isShowing());
+        TermuxInstaller.detachBootstrapObserver(activity);
+    }
+
     @Test public void verifiedRecoveryPublishesCompletePrefixAtomically() throws Exception {
         File staging = temporary.newFolder("staging");
         File prefix = new File(temporary.getRoot(), "usr");
@@ -91,8 +145,10 @@ public class BootstrapArchiveTest {
             @Override public AssetManager getAssets() { return Resources.getSystem().getAssets(); }
             @Override public File getExternalFilesDir(String type) { return temporary.getRoot(); }
         };
-        TermuxInstaller.BootstrapJob job = new TermuxInstaller(thin).new BootstrapJob();
-        job.attach(activity, () -> fail("Recovery unexpectedly completed"));
+        TermuxInstaller installer = new TermuxInstaller(thin);
+        TermuxInstaller.BootstrapJob job = installer.new BootstrapJob();
+        ReflectionHelpers.setField(installer, "mJob", job);
+        installer.attach(activity, () -> fail("Recovery unexpectedly completed"));
         job.run(selected);
         Shadows.shadowOf(Looper.getMainLooper()).idle();
         AlertDialog dialog = (AlertDialog) ShadowDialog.getLatestDialog();

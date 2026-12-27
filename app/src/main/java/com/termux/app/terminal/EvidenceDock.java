@@ -158,6 +158,8 @@ public final class EvidenceDock {
         activity.findViewById(R.id.evidence_send).setEnabled(ready);
         activity.findViewById(R.id.evidence_add_files).setEnabled(ready);
         activity.findViewById(R.id.evidence_more).setEnabled(!store.isImporting());
+        // The service refreshes targets when a session is added, even if it isn't focused.
+        if (pendingShare != null && activity.isVisible() && !store.isImporting()) handleSharedIntent(null);
     }
 
     public void saveDraft() {
@@ -249,7 +251,8 @@ public final class EvidenceDock {
     private void finishSharedIntent() { pendingShare = null; creationIntentHandled = true; }
 
     public void handleSharedIntent(Intent intent) {
-        if (pendingShare != null) intent = pendingShare;
+        boolean retry = pendingShare != null;
+        if (retry) intent = pendingShare;
         else if (creationIntentHandled) return;
         if (intent == null || !(Intent.ACTION_SEND.equals(intent.getAction()) || Intent.ACTION_SEND_MULTIPLE.equals(intent.getAction()))) return;
         if (shareDialog != null && shareDialog.isShowing()) return;
@@ -273,7 +276,10 @@ public final class EvidenceDock {
             targets.add(candidate.getTerminalSession().mHandle);
             labels.add(label(candidate.getTerminalSession()));
         }
-        if (targets.isEmpty()) { message(R.string.evidence_no_session); return; }
+        if (targets.isEmpty()) {
+            if (!retry) message(R.string.evidence_no_session);
+            return;
+        }
         shareDialog = new AlertDialog.Builder(activity).setTitle(R.string.evidence_choose_target).setItems(labels.toArray(new String[0]), (dialog, which) -> {
             TerminalSession target = activity.getTermuxService() == null ? null
                 : activity.getTermuxService().getTerminalSessionForHandle(targets.get(which));

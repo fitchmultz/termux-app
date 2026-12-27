@@ -229,6 +229,35 @@ public class EvidenceDockTest {
     }
 
     @Test
+    public void pendingShareOffersTheFirstLiveSessionWithoutRestarting() {
+        Application app = RuntimeEnvironment.getApplication();
+        TermuxAppSharedProperties.init(app);
+        EvidenceStore store = new EvidenceStore(app, new File(app.getCacheDir(), "evidence"), Runnable::run, Runnable::run);
+        ReflectionHelpers.setField(app, "mEvidenceStore", store);
+        TermuxShellManager manager = new TermuxShellManager(app);
+        TestSessions.markShell(TestSessions.register("Finished", manager), -1);
+        TermuxService service = Robolectric.buildService(TermuxService.class).get();
+        ReflectionHelpers.setField(service, "mShellManager", manager);
+        Shadows.shadowOf(app).setComponentNameAndServiceForBindService(
+            new ComponentName(app, TermuxService.class), service.onBind(new Intent(app, TermuxService.class)));
+        TermuxActivity activity = activities.build(TermuxActivity.class).setup().get();
+        EvidenceDock dock = ReflectionHelpers.getField(activity, "mEvidenceDock");
+        dock.handleNewSharedIntent(new Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_TEXT, "waiting"));
+        assertNull(ShadowAlertDialog.getLatestAlertDialog());
+
+        TerminalSession target = TestSessions.register("New", manager);
+        activity.termuxSessionListNotifyUpdated();
+        android.app.AlertDialog chooser = ShadowAlertDialog.getLatestAlertDialog();
+        assertNotNull(chooser);
+        assertTrue(chooser.isShowing());
+        chooser.getListView().performItemClick(null, 0, 0);
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+        assertEquals("waiting", store.get(target.mHandle).text);
+        activity.termuxSessionListNotifyUpdated();
+        assertFalse(ShadowAlertDialog.getLatestAlertDialog().isShowing());
+    }
+
+    @Test
     public void pendingSharesSurviveRecreationButConsumedSharesAreNotReplayed() {
         TermuxActivity activity = activities.build(TermuxActivity.class).get();
         activity.setTheme(R.style.Theme_TermuxActivity_DayNight_NoActionBar);

@@ -34,6 +34,8 @@ Canonical concise inventory of intentional differences from `termux/termux-app` 
 
 ## Resource Ownership, Lifecycles & Native Safety
 
+- **Pending Wave 3:** New sessions restart the foreground service after self-stop so they survive activity unbinding, and reopen the Evidence Dock chooser for pending shares. Recovery ZIP copies stop at 256 MiB, and installer errors release the job and replace the progress dialog with recovery options. Local sockets reject paths of 108 bytes or more before creating directories and retain client descriptors until outstanding reads and writes return.
+
 Fork policy requires mechanically enforced [read-only APIs](docs/OWNERSHIP.md#borrowed-api-contracts) outside measured allocation hot paths and upstream ABI boundaries. C/JNI or local-socket edits require both Linux harnesses with ASan/UBSan enabled. Local Linux verification and the manually dispatched `Fold checks` workflow both fail if the JNI sanitizer probe fails.
 
 Documented in [docs/OWNERSHIP.md](docs/OWNERSHIP.md) and enforced by unit + Linux ASan/UBSan & JNI fault-injection harnesses:

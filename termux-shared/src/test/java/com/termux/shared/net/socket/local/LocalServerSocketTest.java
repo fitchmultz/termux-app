@@ -16,6 +16,10 @@ import org.robolectric.annotation.Config;
 import org.robolectric.annotation.Implementation;
 import org.robolectric.annotation.Implements;
 
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
@@ -50,6 +54,51 @@ public class LocalServerSocketTest {
             }
         });
         config.setFD(21);
+    }
+
+    @Test public void rejects108ByteSocketPathBeforeCreatingParents() throws Exception {
+        Path root = Files.createTempDirectory(Path.of("/tmp"), "socket").toRealPath();
+        Path parent = root.resolve("missing");
+        try {
+            String prefix = parent + "/é";
+            String path = prefix + "x".repeat(108 - prefix.getBytes(StandardCharsets.UTF_8).length);
+            LocalSocketRunConfig file = new LocalSocketRunConfig("test", path, config.getLocalSocketManagerClient());
+            LocalSocketManager manager = new LocalSocketManager(RuntimeEnvironment.getApplication(), file);
+            Error error = manager.getServerSocket().start();
+            assertEquals(LocalSocketErrno.ERRNO_SERVER_SOCKET_PATH_TOO_LONG.getCode(), error.getCode().intValue());
+            assertFalse(Files.exists(parent));
+        } finally {
+            Files.deleteIfExists(parent);
+            Files.delete(root);
+        }
+    }
+
+    @Test public void closeKeepsDescriptorUntilBothReadAndSendReturn() throws Exception {
+        LocalClientSocket client = new Client(new LocalSocketManager(RuntimeEnvironment.getApplication(), config));
+        NativeSocket.inFlight = new CountDownLatch(2);
+        NativeSocket.releaseRead = new CompletableFuture<>();
+        NativeSocket.releaseSend = new CompletableFuture<>();
+        NativeSocket.shutdownFD = -1;
+        CompletableFuture<Error> read = CompletableFuture.supplyAsync(() ->
+            client.read(new byte[1], new LocalClientSocket.MutableInt(0)));
+        CompletableFuture<Error> send = CompletableFuture.supplyAsync(() -> client.send(new byte[1]));
+        try {
+            assertTrue(NativeSocket.inFlight.await(5, TimeUnit.SECONDS));
+            client.close();
+            assertEquals(-1, client.getFD());
+            assertEquals(42, NativeSocket.shutdownFD);
+            assertEquals(0, NativeSocket.closeCalls);
+            NativeSocket.releaseRead.complete(null);
+            assertNull(read.get(5, TimeUnit.SECONDS));
+            client.close();
+            assertEquals(0, NativeSocket.closeCalls);
+            assertNotNull(client.read(new byte[1], new LocalClientSocket.MutableInt(0)));
+        } finally {
+            NativeSocket.releaseRead.complete(null);
+            NativeSocket.releaseSend.complete(null);
+        }
+        assertNull(send.get(5, TimeUnit.SECONDS));
+        assertEquals(1, NativeSocket.closeCalls);
     }
 
     @Test public void exhaustionBacksOffAndReportsOnceOnListenerUntilClosed() {
@@ -118,7 +167,29 @@ public class LocalServerSocketTest {
     @Implements(value = LocalSocketManager.class, isInAndroidSdk = false)
     public static class NativeSocket {
         static Supplier<JniResult> accept;
-        static int closeCalls;
+        static volatile int closeCalls;
+        static int shutdownFD;
+        static CountDownLatch inFlight;
+        static CompletableFuture<Void> releaseRead, releaseSend;
+
+        @Implementation protected static JniResult readNative(String title, int fd, byte[] data,
+                int offset, int length, long deadline, boolean readAll) throws Exception {
+            inFlight.countDown();
+            releaseRead.get(5, TimeUnit.SECONDS);
+            return new JniResult(0, 0, null, 0);
+        }
+
+        @Implementation protected static JniResult sendNative(String title, int fd, byte[] data,
+                int offset, int length, long deadline) throws Exception {
+            inFlight.countDown();
+            releaseSend.get(5, TimeUnit.SECONDS);
+            return new JniResult(0, 0, null);
+        }
+
+        @Implementation protected static JniResult shutdownSocketNative(String title, int fd) {
+            shutdownFD = fd;
+            return new JniResult(0, 0, null);
+        }
 
         @Implementation protected static JniResult acceptNative(String title, int fd) {
             return accept.get();

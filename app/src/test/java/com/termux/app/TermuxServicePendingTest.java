@@ -97,6 +97,49 @@ public class TermuxServicePendingTest {
         assertTrue(cancel.getAsBoolean());
     }
 
+    @Test public void newSessionRestoresForegroundAfterBoundServiceStopsItself() {
+        service.onStartCommand(new Intent(), 0, 1);
+        service.onBind(new Intent());
+        TermuxSession first = service.createTermuxSession(null, null, null, "/", true, "first");
+        service.requestSessionRemoval(first.getTerminalSession());
+        assertTrue(Shadows.shadowOf(service).isStoppedBySelf());
+        assertTrue(Shadows.shadowOf(service).isForegroundStopped());
+        assertNull(Shadows.shadowOf(service).peekNextStartedService());
+
+        assertNotNull(service.createTermuxSession(null, null, null, "/", true, "second"));
+        assertFalse(Shadows.shadowOf(service).isForegroundStopped());
+        service.onUnbind(new Intent());
+        Intent restart = Shadows.shadowOf(service).peekNextStartedService();
+        assertNotNull(restart);
+        assertEquals(TermuxService.class.getName(), restart.getComponent().getClassName());
+        service.onStartCommand(restart, 0, 2);
+        assertEquals(1, Shadows.shadowOf(service).getAllStartedServices().size());
+        assertFalse(Shadows.shadowOf(service).isForegroundStopped());
+        assertFalse(service.wantsToStop());
+        assertEquals("1 session", Shadows.shadowOf(service).getLastForegroundNotification()
+            .extras.getCharSequence(android.app.Notification.EXTRA_TEXT));
+        assertTrue(service.stopService(new Intent(service, TermuxService.class)));
+    }
+
+    @Test @Config(shadows = CleanupThread.class)
+    public void latePluginExitCannotRestoreForegroundAfterDestruction() {
+        SystemEventReceiver.registerPackageUpdateEvents(service);
+        service.onStartCommand(new Intent(), 0, 1);
+        for (int i = 0; i < 2; i++) {
+            TermuxSession plugin = service.createTermuxSession(null, null, null, "/", true, "plugin");
+            plugin.getExecutionCommand().isPluginExecutionCommand = true;
+            plugin.getExecutionCommand().resultConfig.resultPendingIntent = resultIntent();
+            ReflectionHelpers.setField(plugin.getTerminalSession(), "mShellState", TerminalSession.ShellState.STARTING);
+        }
+        service.onDestroy();
+        assertEquals(2, manager.mTermuxSessions.size());
+        TerminalSession first = manager.mTermuxSessions.get(0).getTerminalSession();
+        ReflectionHelpers.setField(first, "mShellState", TerminalSession.ShellState.EXITED);
+        service.onTerminalSessionFinished(first);
+        assertEquals(1, manager.mTermuxSessions.size());
+        assertTrue(Shadows.shadowOf(service).isForegroundStopped());
+    }
+
     @Test public void rejectedAndCancelledFileResultsDrainInOrderBeforeExplicitExit() throws Exception {
         service.onStartCommand(new Intent(), 0, 1);
         Path file = service.getCacheDir().toPath().resolve("result.txt");
