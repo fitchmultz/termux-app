@@ -84,9 +84,14 @@ public final class TerminalView extends View {
             return rate >= TERMINAL_CURSOR_BLINK_RATE_MIN && rate <= TERMINAL_CURSOR_BLINK_RATE_MAX;
         }
 
-        /** Remove pending toggles. The runnable is kept for a later start. */
+        boolean isRunning() {
+            return runnable != null;
+        }
+
+        /** Remove pending toggles and clear the active runnable. */
         void stop() {
             if (handler != null && runnable != null) handler.removeCallbacks(runnable);
+            runnable = null;
         }
 
         void start(TerminalEmulator emulator) {
@@ -2039,6 +2044,10 @@ public final class TerminalView extends View {
      *                                 cursor is even enabled by {@link TerminalEmulator} before
      *                                 starting the cursor blinker.
      */
+    public synchronized boolean isTerminalCursorBlinkerRunning() {
+        return mCursorBlinker.isRunning();
+    }
+
     public synchronized void setTerminalCursorBlinkerState(boolean start, boolean startOnlyIfCursorEnabled) {
         // Stop any existing cursor blinker callbacks
         stopTerminalCursorBlinker();
@@ -2048,17 +2057,18 @@ public final class TerminalView extends View {
         mEmulator.setCursorBlinkingEnabled(false);
 
         if (start) {
+            if (!isShown()) return;
             // If cursor blinker is not enabled or is not valid
             if (!mCursorBlinker.hasValidRate()) return;
             // If cursor blinder is to be started only if cursor is enabled
             else if (startOnlyIfCursorEnabled && ! mEmulator.isCursorEnabled()) {
-                if (TERMINAL_VIEW_KEY_LOGGING_ENABLED)
+                if (TERMINAL_VIEW_KEY_LOGGING_ENABLED && mClient != null)
                     mClient.logVerbose(LOG_TAG, "Ignoring call to start cursor blinker since cursor is not enabled");
                 return;
             }
 
             // Start cursor blinker runnable
-            if (TERMINAL_VIEW_KEY_LOGGING_ENABLED)
+            if (TERMINAL_VIEW_KEY_LOGGING_ENABLED && mClient != null)
                 mClient.logVerbose(LOG_TAG, "Starting cursor blinker with the blink rate " + mCursorBlinker.rate);
             mEmulator.setCursorBlinkingEnabled(true);
             mCursorBlinker.start(mEmulator);
@@ -2069,7 +2079,7 @@ public final class TerminalView extends View {
      * Cancel the terminal cursor blinker callbacks
      */
     private void stopTerminalCursorBlinker() {
-        if (TERMINAL_VIEW_KEY_LOGGING_ENABLED) mClient.logVerbose(LOG_TAG, "Stopping cursor blinker");
+        if (TERMINAL_VIEW_KEY_LOGGING_ENABLED && mClient != null) mClient.logVerbose(LOG_TAG, "Stopping cursor blinker");
         mCursorBlinker.stop();
     }
 
@@ -2091,7 +2101,13 @@ public final class TerminalView extends View {
         }
 
         public void run() {
+            boolean reschedule = false;
             try {
+                if (mCursorBlinker.runnable != this || !isShown()) {
+                    if (mCursorBlinker.runnable == this) mCursorBlinker.runnable = null;
+                    if (mEmulator != null) mEmulator.setCursorBlinkingEnabled(false);
+                    return;
+                }
                 if (mEmulator != null) {
                     // Toggle the blink state and then invalidate() the view so
                     // that onDraw() is called, which then calls TerminalRenderer.render()
@@ -2104,9 +2120,12 @@ public final class TerminalView extends View {
                     // The completed-frame notification (or watchdog) will invalidate the view afterwards.
                     if (!mEmulator.isSynchronizedOutputActive()) invalidate();
                 }
+                reschedule = true;
             } finally {
-                // Recall the Runnable after mBlinkRate milliseconds to toggle the blink state
-                mCursorBlinker.handler.postDelayed(this, mBlinkRate);
+                // Recall the Runnable after mBlinkRate milliseconds only while still active and visible
+                if (reschedule && mCursorBlinker.runnable == this && isShown()) {
+                    mCursorBlinker.handler.postDelayed(this, mBlinkRate);
+                }
             }
         }
     }

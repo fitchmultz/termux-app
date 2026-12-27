@@ -215,4 +215,65 @@ public class TerminalPaneLayoutTest extends TerminalPaneLayoutFixture {
         assertSame(b, restored.getActiveTerminal().getCurrentSession());
         replacement.finish();
     }
+
+    @Test
+    public void hiddenSplitPanePausesCursorBlinkerAndResumesOnRestore() {
+        Activity activity = activities.build(Activity.class).setup().get();
+        TerminalPaneLayout panes = layout(activity);
+        TerminalSession a = session("Agent"), b = session("Tests");
+        panes.showSession(a);
+        panes.openBeside(b);
+        TestActivities.size(panes, 900, 1000);
+        int[] visibilityCallbacks = {0};
+        panes.setOnPaneVisibilityChanged(() -> {
+            visibilityCallbacks[0]++;
+            for (TerminalView terminal : panes.getTerminals()) {
+                terminal.setTerminalCursorBlinkerRate(500);
+                terminal.setTerminalCursorBlinkerState(terminal.isShown(), true);
+            }
+        });
+        TerminalView first = panes.getTerminals()[0], second = panes.getTerminals()[1];
+        first.setTerminalCursorBlinkerRate(500);
+        second.setTerminalCursorBlinkerRate(500);
+        first.setTerminalCursorBlinkerState(true, true);
+        second.setTerminalCursorBlinkerState(true, true);
+        assertTrue(first.isTerminalCursorBlinkerRunning());
+        assertTrue(second.isTerminalCursorBlinkerRunning());
+
+        // Maximizing hides the inactive pane (first) and notifies visibility listener to reconcile blinkers.
+        panes.toggleMaximize();
+        assertFalse(panes.isShowingBoth());
+        assertEquals(1, visibilityCallbacks[0]);
+        assertFalse(first.isTerminalCursorBlinkerRunning());
+        assertTrue(first.mEmulator.shouldCursorBeVisible());
+        assertTrue(second.isTerminalCursorBlinkerRunning());
+        Shadows.shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(500));
+        assertTrue("Hidden pane cursor must not blink while paused", first.mEmulator.shouldCursorBeVisible());
+        assertFalse("Visible pane cursor must keep blinking", second.mEmulator.shouldCursorBeVisible());
+
+        // Restoring split invokes onPaneVisibilityChanged (matching TermuxActivity) and resumes blinker cleanly.
+        panes.toggleMaximize();
+        assertTrue(panes.isShowingBoth());
+        assertEquals(2, visibilityCallbacks[0]);
+        assertTrue(first.isTerminalCursorBlinkerRunning());
+        assertTrue(second.isTerminalCursorBlinkerRunning());
+        Shadows.shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(500));
+        assertFalse("Restored pane cursor must resume blinking", first.mEmulator.shouldCursorBeVisible());
+        activity.finish();
+    }
+
+    @Test
+    public void layoutConstructionDoesNotCrashWhenTerminalKeyLoggingIsEnabled() {
+        Activity activity = activities.build(Activity.class).setup().get();
+        TerminalView probe = new TerminalView(activity, null);
+        probe.setIsTerminalViewKeyLoggingEnabled(true);
+        try {
+            // Reproduces Activity recreation with key logging enabled before TermuxActivity sets mClient.
+            TerminalPaneLayout recreated = new TerminalPaneLayout(activity, null);
+            assertNotNull(recreated.getActiveTerminal());
+        } finally {
+            probe.setIsTerminalViewKeyLoggingEnabled(false);
+            activity.finish();
+        }
+    }
 }

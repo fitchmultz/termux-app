@@ -46,6 +46,7 @@ public final class TerminalPaneLayout extends LinearLayout {
     private final float[] fontSizesSp = new float[2];
     private final View divider;
     private Consumer<TerminalView> onActiveChanged;
+    private Runnable onPaneVisibilityChanged;
     private int active;
     /**
      * What the user asked the layout to show. {@link #DUAL_COMPACT_FORCED} keeps both panes on a
@@ -144,6 +145,7 @@ public final class TerminalPaneLayout extends LinearLayout {
     public boolean isShowingBoth() { return isPaired() && panes[0].getVisibility() == VISIBLE && panes[1].getVisibility() == VISIBLE; }
     public float getFraction() { return fraction; }
     public void setOnActiveChanged(Consumer<TerminalView> listener) { onActiveChanged = listener; }
+    public void setOnPaneVisibilityChanged(Runnable listener) { onPaneVisibilityChanged = listener; }
 
     public void activate(TerminalView terminal) { activate(terminal == terminals[0] ? 0 : 1, false); }
 
@@ -447,8 +449,13 @@ public final class TerminalPaneLayout extends LinearLayout {
         divider.setVisibility(both ? VISIBLE : GONE);
         setGeometry(divider, horizontal ? dividerSize : LayoutParams.MATCH_PARENT,
             horizontal ? LayoutParams.MATCH_PARENT : dividerSize, 0);
+        boolean visibilityChanged = false;
         for (int i = 0; i < 2; i++) {
-            panes[i].setVisibility(both || i == active ? VISIBLE : GONE);
+            int visibility = both || i == active ? VISIBLE : GONE;
+            if (panes[i].getVisibility() != visibility) {
+                panes[i].setVisibility(visibility);
+                visibilityChanged = true;
+            }
             boolean first = i == (reversed ? 1 : 0);
             if (both && !horizontal && splitHeight != Integer.MAX_VALUE) {
                 // Use pixels so LinearLayout's weight rounding cannot steal the last terminal row.
@@ -461,6 +468,7 @@ public final class TerminalPaneLayout extends LinearLayout {
             setGeometry(panes[i], horizontal ? 0 : LayoutParams.MATCH_PARENT,
                 horizontal ? LayoutParams.MATCH_PARENT : 0, weight);
         }
+        if (visibilityChanged && onPaneVisibilityChanged != null) onPaneVisibilityChanged.run();
         refreshTitles();
     }
 

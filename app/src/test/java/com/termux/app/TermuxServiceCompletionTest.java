@@ -3,6 +3,8 @@ package com.termux.app;
 import android.app.Application;
 import android.app.PendingIntent;
 import android.content.Intent;
+import android.net.wifi.WifiManager;
+import android.os.PowerManager;
 
 import com.termux.app.terminal.TermuxTerminalSessionActivityClient;
 import com.termux.shared.shell.command.ExecutionCommand;
@@ -17,6 +19,10 @@ import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
+import org.robolectric.annotation.Implementation;
+import org.robolectric.annotation.Implements;
+import org.robolectric.shadows.ShadowPowerManager;
+import org.robolectric.shadows.ShadowWifiManager;
 import org.robolectric.util.ReflectionHelpers;
 
 import java.lang.reflect.Constructor;
@@ -24,7 +30,7 @@ import java.lang.reflect.Constructor;
 import static org.junit.Assert.*;
 
 @RunWith(RobolectricTestRunner.class)
-@Config(application = Application.class)
+@Config(application = Application.class, shadows = { TermuxServiceCompletionTest.FailingWifiLockShadow.class })
 public class TermuxServiceCompletionTest {
     private TermuxService service;
     private TermuxShellManager manager;
@@ -182,5 +188,39 @@ public class TermuxServiceCompletionTest {
         service.requestSessionRemoval(terminal);
         assertTrue(manager.mTermuxSessions.isEmpty());
         assertEquals(137, terminal.getExitStatus());
+    }
+
+    @Test public void wakeLockIsReleasedIfWifiLockAcquisitionThrowsAndPreservesHighPerfMode() {
+        FailingWifiLockShadow.failNextCreate = true;
+        FailingWifiLockShadow.lastLockType = -1;
+        try {
+            assertThrows(SecurityException.class,
+                () -> ReflectionHelpers.callInstanceMethod(service, "actionAcquireWakeLock"));
+            assertEquals("Must preserve WIFI_MODE_FULL_HIGH_PERF for background/screen-off sessions",
+                WifiManager.WIFI_MODE_FULL_HIGH_PERF, FailingWifiLockShadow.lastLockType);
+            PowerManager.WakeLock latest = ShadowPowerManager.getLatestWakeLock();
+            assertNotNull(latest);
+            assertFalse("Power wake lock must be released when Wi-Fi lock acquisition throws", latest.isHeld());
+            assertNull("mWakeLocks must remain null after failed acquisition",
+                ReflectionHelpers.getField(service, "mWakeLocks"));
+        } finally {
+            FailingWifiLockShadow.failNextCreate = false;
+        }
+    }
+
+    @Implements(WifiManager.class)
+    public static class FailingWifiLockShadow extends ShadowWifiManager {
+        static boolean failNextCreate;
+        static int lastLockType = -1;
+
+        @Implementation
+        @Override
+        protected WifiManager.WifiLock createWifiLock(int lockType, String tag) {
+            lastLockType = lockType;
+            if (failNextCreate) {
+                throw new SecurityException("simulated wifi lock failure");
+            }
+            return super.createWifiLock(lockType, tag);
+        }
     }
 }
