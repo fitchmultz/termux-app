@@ -144,8 +144,8 @@ public final class TermuxService extends Service implements AppShell.AppShellCli
 
     private WakeLocks mWakeLocks;
 
-    /** Why the service has been asked to stop, or {@link StopRequest#NONE}. */
-    private enum StopRequest { NONE, USER, NOTHING_LEFT }
+    /** A self-stop can be reversed while bound. Destruction is final. */
+    private enum StopRequest { NONE, USER, NOTHING_LEFT, DESTROYED }
     private StopRequest mStopRequest = StopRequest.NONE;
 
     private static final String LOG_TAG = "TermuxService";
@@ -230,6 +230,7 @@ public final class TermuxService extends Service implements AppShell.AppShellCli
 
         SystemEventReceiver.unregisterPackageUpdateEvents(this);
 
+        mStopRequest = StopRequest.DESTROYED;
         runStopForeground();
     }
 
@@ -258,6 +259,7 @@ public final class TermuxService extends Service implements AppShell.AppShellCli
         NotificationState state = notificationState();
         startForeground(TermuxConstants.TERMUX_APP_NOTIFICATION_ID, buildNotification(state));
         mForegroundState = state;
+        mStopRequest = StopRequest.NONE;
     }
 
     /** Make service leave foreground mode. */
@@ -981,14 +983,19 @@ public final class TermuxService extends Service implements AppShell.AppShellCli
 
     /** Update the shown foreground service notification after making any changes that affect it. */
     private synchronized void updateNotification() {
+        if (mStopRequest == StopRequest.DESTROYED) return;
         boolean exiting = mStopRequest == StopRequest.USER;
         if ((exiting || mWakeLocks == null) && mShellManager.mTermuxSessions.isEmpty() && mShellManager.mTermuxTasks.isEmpty()) {
             if (mPendingFileResults != 0) return;
             if (!exiting) mStopRequest = StopRequest.NOTHING_LEFT;
             if (mForegroundState != null) requestStopService();
+        } else if (mForegroundState == null) {
+            // Undo stopSelf() as well as stopForeground(), so the last unbind won't end this session.
+            startForegroundService(new Intent(this, TermuxService.class));
+            runStartForeground();
         } else {
             NotificationState state = notificationState();
-            if (state.equals(mForegroundState) || mForegroundState == null) return;
+            if (state.equals(mForegroundState)) return;
             getSystemService(NotificationManager.class).notify(TermuxConstants.TERMUX_APP_NOTIFICATION_ID, buildNotification(state));
             mForegroundState = state;
         }

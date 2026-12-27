@@ -101,7 +101,7 @@ public class TermuxActivityTest {
         android.app.Dialog oldProgress = ShadowDialog.getLatestDialog();
         Assert.assertTrue(oldProgress.isShowing());
         TermuxInstaller.detachBootstrapObserver(old.get());
-        Assert.assertNull(ReflectionHelpers.getField(job, "observer"));
+        Assert.assertNull(ReflectionHelpers.getField(installer, "mObserver"));
         Assert.assertFalse(oldProgress.isShowing());
         old.pause().stop().destroy();
 
@@ -113,11 +113,11 @@ public class TermuxActivityTest {
         Assert.assertNotSame(oldProgress, newProgress);
         Assert.assertTrue(newProgress.isShowing());
         TermuxInstaller.detachBootstrapObserver(old.get());
-        Assert.assertNotNull(ReflectionHelpers.getField(job, "observer"));
+        Assert.assertNotNull(ReflectionHelpers.getField(installer, "mObserver"));
         ReflectionHelpers.callInstanceMethod(job, "complete");
         Assert.assertEquals(0, oldCompletions.get());
         Assert.assertEquals(1, newCompletions.get());
-        Assert.assertNull(ReflectionHelpers.getField(job, "observer"));
+        Assert.assertNull(ReflectionHelpers.getField(installer, "mObserver"));
         Assert.assertNull(ReflectionHelpers.getField(installer, "mJob"));
         Assert.assertFalse(newProgress.isShowing());
 
@@ -128,7 +128,7 @@ public class TermuxActivityTest {
         TermuxInstaller.detachBootstrapObserver(replacement.get());
         ReflectionHelpers.callInstanceMethod(backgroundJob, "complete");
         Assert.assertEquals(1, newCompletions.get());
-        Assert.assertNull(ReflectionHelpers.getField(backgroundJob, "observer"));
+        Assert.assertNull(ReflectionHelpers.getField(installer, "mObserver"));
         Assert.assertNull(ReflectionHelpers.getField(installer, "mJob"));
         replacement.pause().stop().destroy();
     }

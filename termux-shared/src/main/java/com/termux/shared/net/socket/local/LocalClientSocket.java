@@ -32,7 +32,8 @@ public class LocalClientSocket implements Closeable {
      * The {@link LocalClientSocket} file descriptor.
      * Value will be `>= 0` if socket has been connected and `-1` if closed.
      */
-    protected int mFD;
+    protected volatile int mFD;
+    private int mInFlight;
 
     /** The creation time of {@link LocalClientSocket}. This is also used for deadline. */
     protected final long mCreationTime;
@@ -80,7 +81,7 @@ public class LocalClientSocket implements Closeable {
         return null;
     }
 
-    /** Release a raw descriptor if setup failed before a client socket could take ownership. */
+    /** Release a raw descriptor after setup failure or the final outstanding I/O operation. */
     public static void closeClientSocket(@NonNull LocalSocketManager localSocketManager, int fd) {
         if (fd < 0) return;
         JniResult result = LocalSocketManager.closeSocket(
@@ -95,6 +96,13 @@ public class LocalClientSocket implements Closeable {
         // Linux releases the descriptor even if close reports an I/O error. Never retry its number.
         int fd = mFD;
         mFD = -1;
+        if (mInFlight != 0) {
+            // Wake blocked I/O, but keep the number reserved until the last JNI call returns.
+            JniResult shutdown = LocalSocketManager.shutdownSocket(mLocalSocketRunConfig.getLogTitle() + " (client)", fd);
+            if (shutdown == null || shutdown.retval != 0)
+                throw new IOException(JniResult.getErrorString(shutdown));
+            return;
+        }
         JniResult result = LocalSocketManager.closeSocket(mLocalSocketRunConfig.getLogTitle() + " (client)", fd);
         if (result == null || result.retval != 0)
             throw new IOException(JniResult.getErrorString(result));
@@ -102,6 +110,15 @@ public class LocalClientSocket implements Closeable {
             Logger.logVerbose(LOG_TAG, "Client socket close for \"" + mLocalSocketRunConfig.getTitle() + "\" server: " + getPeerCred().getMinimalString());
     }
 
+
+    private synchronized int beginIO() {
+        if (mFD >= 0) mInFlight++;
+        return mFD;
+    }
+
+    private synchronized void endIO(int fd) {
+        if (--mInFlight == 0 && mFD < 0) closeClientSocket(mLocalSocketManager, fd);
+    }
 
     /**
      * Attempts to read up to data buffer length bytes from file descriptor into the data buffer.
@@ -131,13 +148,19 @@ public class LocalClientSocket implements Closeable {
     private Error read(byte[] data, int offset, int length, boolean readAll, MutableInt bytesRead) {
         bytesRead.value = 0;
 
-        if (mFD < 0) {
-            return LocalSocketErrno.ERRNO_USING_CLIENT_SOCKET_WITH_INVALID_FD.getError(mFD,
+        int fd = beginIO();
+        if (fd < 0) {
+            return LocalSocketErrno.ERRNO_USING_CLIENT_SOCKET_WITH_INVALID_FD.getError(fd,
                 mLocalSocketRunConfig.getTitle());
         }
 
-        JniResult result = LocalSocketManager.read(mLocalSocketRunConfig.getLogTitle() + " (client)",
-            mFD, data, offset, length, deadline(), readAll);
+        JniResult result;
+        try {
+            result = LocalSocketManager.read(mLocalSocketRunConfig.getLogTitle() + " (client)",
+                fd, data, offset, length, deadline(), readAll);
+        } finally {
+            endIO(fd);
+        }
         if (result == null || result.retval != 0) {
             return LocalSocketErrno.ERRNO_READ_DATA_FROM_CLIENT_SOCKET_FAILED.getError(
                 mLocalSocketRunConfig.getTitle(), JniResult.getErrorString(result));
@@ -172,13 +195,19 @@ public class LocalClientSocket implements Closeable {
     }
 
     private Error send(byte[] data, int offset, int length) {
-        if (mFD < 0) {
-            return LocalSocketErrno.ERRNO_USING_CLIENT_SOCKET_WITH_INVALID_FD.getError(mFD,
+        int fd = beginIO();
+        if (fd < 0) {
+            return LocalSocketErrno.ERRNO_USING_CLIENT_SOCKET_WITH_INVALID_FD.getError(fd,
                 mLocalSocketRunConfig.getTitle());
         }
 
-        JniResult result = LocalSocketManager.send(mLocalSocketRunConfig.getLogTitle() + " (client)",
-            mFD, data, offset, length, deadline());
+        JniResult result;
+        try {
+            result = LocalSocketManager.send(mLocalSocketRunConfig.getLogTitle() + " (client)",
+                fd, data, offset, length, deadline());
+        } finally {
+            endIO(fd);
+        }
         if (result == null || result.retval != 0) {
             return LocalSocketErrno.ERRNO_SEND_DATA_TO_CLIENT_SOCKET_FAILED.getError(
                 mLocalSocketRunConfig.getTitle(), JniResult.getErrorString(result));
@@ -277,7 +306,7 @@ public class LocalClientSocket implements Closeable {
      * Get available bytes on {@link #mInputStream} and optionally check if value returned by
      * {@link LocalSocketRunConfig#getDeadline()} has passed.
      */
-    public Error available(MutableInt available, boolean checkDeadline) {
+    public synchronized Error available(MutableInt available, boolean checkDeadline) {
         available.value = 0;
 
         if (mFD < 0) {
@@ -302,7 +331,7 @@ public class LocalClientSocket implements Closeable {
 
 
     /** Set {@link LocalClientSocket} receiving (SO_RCVTIMEO) timeout to value returned by {@link LocalSocketRunConfig#getReceiveTimeout()}. */
-    public Error setReadTimeout() {
+    public synchronized Error setReadTimeout() {
         if (mFD >= 0) {
             JniResult result = LocalSocketManager.setSocketReadTimeout(mLocalSocketRunConfig.getLogTitle() + " (client)",
                 mFD, mLocalSocketRunConfig.getReceiveTimeout());
@@ -315,7 +344,7 @@ public class LocalClientSocket implements Closeable {
     }
 
     /** Set {@link LocalClientSocket} sending (SO_SNDTIMEO) timeout to value returned by {@link LocalSocketRunConfig#getSendTimeout()}. */
-    public Error setWriteTimeout() {
+    public synchronized Error setWriteTimeout() {
         if (mFD >= 0) {
             JniResult result = LocalSocketManager.setSocketSendTimeout(mLocalSocketRunConfig.getLogTitle() + " (client)",
                 mFD, mLocalSocketRunConfig.getSendTimeout());

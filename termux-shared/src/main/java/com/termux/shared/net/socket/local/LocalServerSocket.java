@@ -64,10 +64,8 @@ public class LocalServerSocket implements Closeable {
             path = FileUtils.getCanonicalPath(path, null);
         }
 
-        // On Linux, sun_path is 108 bytes (UNIX_PATH_MAX) in size, so do an early check here to
-        // prevent useless parent directory creation since createServerSocket() call will fail since
-        // there is a native check as well.
-        if (path.getBytes(StandardCharsets.UTF_8).length > 108) {
+        // Match JNI: reserve the last byte of sun_path before creating any directories.
+        if (path.getBytes(StandardCharsets.UTF_8).length >= 108) {
             return LocalSocketErrno.ERRNO_SERVER_SOCKET_PATH_TOO_LONG.getError(mLocalSocketRunConfig.getTitle(), path);
         }
 
