@@ -177,6 +177,65 @@ public class SharedSocketRegressionTest {
     }
 
     @Test
+    public void readerDecodesMultiByteUtf8SplitAcross8KiBBoundaryAndPreservesPartialPrefixOnError() {
+        // 8190 ASCII bytes + first 2 bytes of 4-byte emoji U+1F680 fill the first 8192-byte chunk.
+        String prefix = "x".repeat(8190) + "🚀";
+        byte[] prefixBytes = prefix.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        byte[] chunk1 = java.util.Arrays.copyOfRange(prefixBytes, 0, 8192);
+        byte[] chunk2 = new byte[]{prefixBytes[8192], prefixBytes[8193], '!', 0, 'Z'};
+
+        NativeAvailability.calls = 0;
+        NativeAvailability.fragments = new java.util.ArrayDeque<>();
+        NativeAvailability.fragments.add(chunk1);
+        NativeAvailability.fragments.add(chunk2);
+        StringBuilder text = new StringBuilder();
+        assertNull(client(CLIENT_FD).readDataOnInputStream(text, true));
+        assertEquals(prefix + "!", text.toString());
+        assertEquals(2, NativeAvailability.calls);
+
+        // Error on a follow-up read preserves already-decoded prefix text.
+        NativeAvailability.calls = 0;
+        NativeAvailability.fragments = new java.util.ArrayDeque<>();
+        NativeAvailability.fragments.add("ok".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        NativeAvailability.failReadAfter = 1;
+        try {
+            StringBuilder partial = new StringBuilder();
+            assertNotNull(client(CLIENT_FD).readDataOnInputStream(partial, true));
+            assertEquals("ok", partial.toString());
+        } finally {
+            NativeAvailability.failReadAfter = -1;
+        }
+    }
+
+    @Test
+    public void readerUsesSingleByteFallbackOnCustomStreamWhenKeepingStreamOpen() throws Exception {
+        byte[] framed = "one-é\0two-🚀\0end".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        java.io.ByteArrayInputStream custom = new java.io.ByteArrayInputStream(framed) {
+            @Override
+            public int read(byte[] b, int off, int len) {
+                throw new AssertionError("Must not bulk-read an arbitrary stream without pushback");
+            }
+        };
+        LocalClientSocket customClient = new LocalClientSocket(manager, CLIENT_FD, new TestPeerCred()) {
+            @Override
+            public java.io.InputStream getInputStream() {
+                return custom;
+            }
+        };
+
+        StringBuilder first = new StringBuilder();
+        StringBuilder second = new StringBuilder();
+        assertNull(customClient.readDataOnInputStream(first, false));
+        assertEquals("one-é", first.toString());
+        assertNull(customClient.readDataOnInputStream(second, false));
+        assertEquals("two-🚀", second.toString());
+        byte[] rest = new byte[3];
+        for (int i = 0; i < rest.length; i++) rest[i] = (byte) custom.read();
+        assertEquals("end", new String(rest, java.nio.charset.StandardCharsets.UTF_8));
+        assertEquals(-1, custom.read());
+    }
+
+    @Test
     public void availableQueriesConnectedClientFdAndCopiesNativeIntData() {
         LocalClientSocket client = client(CLIENT_FD);
         LocalClientSocket.MutableInt available = new LocalClientSocket.MutableInt(-99);
@@ -453,6 +512,7 @@ public class SharedSocketRegressionTest {
         static volatile int shutdownFD;
         static volatile int closedFD;
         static java.util.Queue<byte[]> fragments;
+        static int failReadAfter = -1;
         static long deadline;
         static byte[] sent;
 
@@ -463,6 +523,9 @@ public class SharedSocketRegressionTest {
             assertEquals(CLIENT_FD, socket);
             assertTrue(!readAll);
             deadline = timeout;
+            if (failReadAfter >= 0 && calls > failReadAfter) {
+                return new JniResult(-1, 5, "simulated read error", 0);
+            }
             byte[] next = fragments.poll();
             if (next == null) return new JniResult(0, 0, null, 0);
             if (next.length > length) {
