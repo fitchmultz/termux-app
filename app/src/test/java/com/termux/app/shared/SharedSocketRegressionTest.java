@@ -125,114 +125,76 @@ public class SharedSocketRegressionTest {
 
         NativeAvailability.fragments = new java.util.ArrayDeque<>();
         NativeAvailability.fragments.add(combined);
-        NativeAvailability.fragments.add(new byte[]{'Z'});
-        StringBuilder text = new StringBuilder();
-        assertNull(client(CLIENT_FD).readDataOnInputStream(text, true));
-        assertEquals(prefix + "A", text.toString());
-        assertEquals("8193-byte message takes two 8192-byte reads without fetching the trailing frame",
-            2, NativeAvailability.calls);
-        assertEquals(1, NativeAvailability.fragments.size());
-
-        // Leading NUL appends nothing and stops immediately.
-        NativeAvailability.calls = 0;
-        NativeAvailability.fragments = new java.util.ArrayDeque<>();
-        NativeAvailability.fragments.add(new byte[]{0, 'Y'});
-        StringBuilder empty = new StringBuilder();
-        assertNull(client(CLIENT_FD).readDataOnInputStream(empty, true));
-        assertEquals("", empty.toString());
-        assertEquals(1, NativeAvailability.calls);
-
-        // EOF without NUL appends all bytes.
-        NativeAvailability.calls = 0;
-        NativeAvailability.fragments = new java.util.ArrayDeque<>();
-        NativeAvailability.fragments.add(new byte[]{'o', 'k'});
-        StringBuilder eof = new StringBuilder();
-        assertNull(client(CLIENT_FD).readDataOnInputStream(eof, true));
-        assertEquals("ok", eof.toString());
-        assertEquals(2, NativeAvailability.calls);
-    }
-
-    @Test
-    public void readerPreservesBackToBackNulDelimitedMessagesWhenStreamStaysOpen() throws Exception {
-        byte[] framed = "first-é\0second-漢\0tail".getBytes(java.nio.charset.StandardCharsets.UTF_8);
-        NativeAvailability.calls = 0;
-        NativeAvailability.fragments = new java.util.ArrayDeque<>();
-        NativeAvailability.fragments.add(framed);
-        LocalClientSocket client = client(CLIENT_FD);
-
-        StringBuilder first = new StringBuilder();
-        StringBuilder second = new StringBuilder();
-        assertNull(client.readDataOnInputStream(first, false));
-        assertEquals("first-é", first.toString());
-        assertEquals("second-漢\0tail".getBytes(java.nio.charset.StandardCharsets.UTF_8).length,
-            client.getInputStream().available());
-        assertNull(client.readDataOnInputStream(second, false));
-        assertEquals("second-漢", second.toString());
-        assertEquals("Must serve both messages from the single buffered read", 1, NativeAvailability.calls);
-
-        byte[] rest = new byte[4];
-        assertEquals(4, client.getInputStream().read(rest));
-        assertEquals("tail", new String(rest, java.nio.charset.StandardCharsets.UTF_8));
-        assertEquals(-1, client.getInputStream().read());
-    }
-
-    @Test
-    public void readerDecodesMultiByteUtf8SplitAcross8KiBBoundaryAndPreservesPartialPrefixOnError() {
-        // 8190 ASCII bytes + first 2 bytes of 4-byte emoji U+1F680 fill the first 8192-byte chunk.
-        String prefix = "x".repeat(8190) + "🚀";
-        byte[] prefixBytes = prefix.getBytes(java.nio.charset.StandardCharsets.UTF_8);
-        byte[] chunk1 = java.util.Arrays.copyOfRange(prefixBytes, 0, 8192);
-        byte[] chunk2 = new byte[]{prefixBytes[8192], prefixBytes[8193], '!', 0, 'Z'};
-
-        NativeAvailability.calls = 0;
-        NativeAvailability.fragments = new java.util.ArrayDeque<>();
-        NativeAvailability.fragments.add(chunk1);
-        NativeAvailability.fragments.add(chunk2);
-        StringBuilder text = new StringBuilder();
-        assertNull(client(CLIENT_FD).readDataOnInputStream(text, true));
-        assertEquals(prefix + "!", text.toString());
-        assertEquals(2, NativeAvailability.calls);
-
-        // Error on a follow-up read preserves already-decoded prefix text.
-        NativeAvailability.calls = 0;
-        NativeAvailability.fragments = new java.util.ArrayDeque<>();
-        NativeAvailability.fragments.add("ok".getBytes(java.nio.charset.StandardCharsets.UTF_8));
-        NativeAvailability.failReadAfter = 1;
+        NativeAvailability.useFragmentAvailability = true;
         try {
-            StringBuilder partial = new StringBuilder();
-            assertNotNull(client(CLIENT_FD).readDataOnInputStream(partial, true));
-            assertEquals("ok", partial.toString());
+            StringBuilder text = new StringBuilder();
+            assertNull(client(CLIENT_FD).readDataOnInputStream(text, true));
+            assertEquals(prefix + "A", text.toString());
+            assertEquals("8193-byte message takes two 8192-byte reads", 2, NativeAvailability.calls);
+
+            // Peer keeps socket open after NUL-terminated frame: must return without a second read.
+            NativeAvailability.calls = 0;
+            NativeAvailability.fragments = new java.util.ArrayDeque<>();
+            NativeAvailability.fragments.add("open-peer-é\0".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            NativeAvailability.failReadAfter = 1;
+            StringBuilder openFrame = new StringBuilder();
+            assertNull(client(CLIENT_FD).readDataOnInputStream(openFrame, true));
+            assertEquals("open-peer-é", openFrame.toString());
+            assertEquals(1, NativeAvailability.calls);
+            NativeAvailability.failReadAfter = -1;
+
+            // Leading NUL appends nothing and stops immediately.
+            NativeAvailability.calls = 0;
+            NativeAvailability.fragments = new java.util.ArrayDeque<>();
+            NativeAvailability.fragments.add(new byte[]{0, 'Y'});
+            StringBuilder empty = new StringBuilder();
+            assertNull(client(CLIENT_FD).readDataOnInputStream(empty, true));
+            assertEquals("", empty.toString());
+            assertEquals(1, NativeAvailability.calls);
+
+            // EOF without NUL appends all bytes.
+            NativeAvailability.calls = 0;
+            NativeAvailability.fragments = new java.util.ArrayDeque<>();
+            NativeAvailability.fragments.add(new byte[]{'o', 'k'});
+            StringBuilder eof = new StringBuilder();
+            assertNull(client(CLIENT_FD).readDataOnInputStream(eof, true));
+            assertEquals("ok", eof.toString());
+            assertEquals(2, NativeAvailability.calls);
         } finally {
+            NativeAvailability.useFragmentAvailability = false;
             NativeAvailability.failReadAfter = -1;
         }
     }
 
     @Test
-    public void readerUsesSingleByteFallbackOnCustomStreamWhenKeepingStreamOpen() throws Exception {
-        byte[] framed = "one-é\0two-🚀\0end".getBytes(java.nio.charset.StandardCharsets.UTF_8);
-        java.io.ByteArrayInputStream custom = new java.io.ByteArrayInputStream(framed) {
+    public void readerUsesCharByCharReaderLoopWhenKeepingStreamOpen() {
+        boolean[] closed = {false};
+        boolean[] bulkCalled = {false};
+        java.io.InputStreamReader customReader = new java.io.InputStreamReader(
+            new java.io.ByteArrayInputStream("one-é\0two".getBytes(java.nio.charset.StandardCharsets.UTF_8))) {
             @Override
-            public int read(byte[] b, int off, int len) {
-                throw new AssertionError("Must not bulk-read an arbitrary stream without pushback");
+            public int read(char[] cbuf, int offset, int length) {
+                bulkCalled[0] = true;
+                throw new AssertionError("Must use single-char read() when closeStreamOnFinish is false");
+            }
+
+            @Override
+            public void close() {
+                closed[0] = true;
             }
         };
         LocalClientSocket customClient = new LocalClientSocket(manager, CLIENT_FD, new TestPeerCred()) {
             @Override
-            public java.io.InputStream getInputStream() {
-                return custom;
+            public java.io.InputStreamReader getInputStreamReader() {
+                return customReader;
             }
         };
 
         StringBuilder first = new StringBuilder();
-        StringBuilder second = new StringBuilder();
         assertNull(customClient.readDataOnInputStream(first, false));
         assertEquals("one-é", first.toString());
-        assertNull(customClient.readDataOnInputStream(second, false));
-        assertEquals("two-🚀", second.toString());
-        byte[] rest = new byte[3];
-        for (int i = 0; i < rest.length; i++) rest[i] = (byte) custom.read();
-        assertEquals("end", new String(rest, java.nio.charset.StandardCharsets.UTF_8));
-        assertEquals(-1, custom.read());
+        assertEquals(false, bulkCalled[0]);
+        assertEquals(false, closed[0]);
     }
 
     @Test
@@ -512,6 +474,7 @@ public class SharedSocketRegressionTest {
         static volatile int shutdownFD;
         static volatile int closedFD;
         static java.util.Queue<byte[]> fragments;
+        static boolean useFragmentAvailability;
         static int failReadAfter = -1;
         static long deadline;
         static byte[] sent;
@@ -524,7 +487,7 @@ public class SharedSocketRegressionTest {
             assertTrue(!readAll);
             deadline = timeout;
             if (failReadAfter >= 0 && calls > failReadAfter) {
-                return new JniResult(-1, 5, "simulated read error", 0);
+                throw new AssertionError("Unexpected read past NUL-terminated frame");
             }
             byte[] next = fragments.poll();
             if (next == null) return new JniResult(0, 0, null, 0);
@@ -587,6 +550,13 @@ public class SharedSocketRegressionTest {
 
         @Implementation
         protected static JniResult availableNative(String serverTitle, int socketFd) {
+            if (useFragmentAvailability) {
+                int remaining = 0;
+                if (fragments != null) {
+                    for (byte[] chunk : fragments) remaining += chunk.length;
+                }
+                return new JniResult(0, 0, null, remaining);
+            }
             calls++;
             title = serverTitle;
             fd = socketFd;

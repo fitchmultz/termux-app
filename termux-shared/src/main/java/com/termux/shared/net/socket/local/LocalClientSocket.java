@@ -15,12 +15,6 @@ import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.io.OutputStreamWriter;
-import java.nio.ByteBuffer;
-import java.nio.CharBuffer;
-import java.nio.charset.CharsetDecoder;
-import java.nio.charset.CoderResult;
-import java.nio.charset.CodingErrorAction;
-import java.nio.charset.StandardCharsets;
 import java.util.Objects;
 
 /** The client socket for {@link LocalSocketManager}. */
@@ -239,62 +233,25 @@ public class LocalClientSocket implements Closeable {
      * error {@link String}, otherwise {@code null}.
      */
     public Error readDataOnInputStream(@NonNull StringBuilder data, boolean closeStreamOnFinish) {
-        InputStream inputStream = getInputStream();
-        boolean bulk = closeStreamOnFinish || inputStream == mInputStream;
-        byte[] buffer = new byte[bulk ? 8192 : 4];
-        char[] chars = new char[bulk ? 8192 : 4];
-        ByteBuffer in = ByteBuffer.wrap(buffer);
-        CharBuffer out = CharBuffer.wrap(chars);
-        CharsetDecoder decoder = StandardCharsets.UTF_8.newDecoder()
-            .onMalformedInput(CodingErrorAction.REPLACE)
-            .onUnmappableCharacter(CodingErrorAction.REPLACE);
-        int carry = 0;
+        InputStreamReader inputStreamReader = getInputStreamReader();
         try {
-            while (true) {
+            if (closeStreamOnFinish && inputStreamReader.getClass() == InputStreamReader.class) {
+                char[] buffer = new char[8192];
                 int count;
-                if (bulk) {
-                    count = inputStream.read(buffer, carry, buffer.length - carry);
-                } else {
-                    // Arbitrary streams lack pushback, and InputStreamReader buffers 8 KiB internally.
-                    int b = inputStream.read();
-                    if (b == -1) {
-                        count = -1;
-                    } else {
-                        buffer[carry] = (byte) b;
-                        count = 1;
+                while ((count = inputStreamReader.read(buffer, 0, buffer.length)) != -1) {
+                    for (int i = 0; i < count; i++) {
+                        if (buffer[i] == '\0') {
+                            if (i > 0) data.append(buffer, 0, i);
+                            return null;
+                        }
                     }
+                    if (count > 0) data.append(buffer, 0, count);
                 }
-                if (count == -1) {
-                    in.position(0);
-                    in.limit(carry);
-                    decodeInto(decoder, in, out, chars, data, true);
-                    return null;
+            } else {
+                int c;
+                while ((c = inputStreamReader.read()) > 0) {
+                    data.append((char) c);
                 }
-                if (count == 0) continue;
-                int total = carry + count;
-                int nul = -1;
-                for (int i = carry; i < total; i++) {
-                    if (buffer[i] == 0) {
-                        nul = i;
-                        break;
-                    }
-                }
-                if (nul >= 0) {
-                    // 0x00 never appears inside a multi-byte UTF-8 sequence, so bytes strictly
-                    // after it belong to subsequent reads on the same stream.
-                    if (!closeStreamOnFinish && nul + 1 < total) {
-                        mInputStream.unread(buffer, nul + 1, total - nul - 1);
-                    }
-                    in.position(0);
-                    in.limit(nul);
-                    decodeInto(decoder, in, out, chars, data, true);
-                    return null;
-                }
-                in.position(0);
-                in.limit(total);
-                decodeInto(decoder, in, out, chars, data, false);
-                in.compact();
-                carry = in.position();
             }
         } catch (IOException e) {
             // The SocketInputStream.read() throws the Error message in an IOException,
@@ -307,34 +264,14 @@ public class LocalClientSocket implements Closeable {
                 e, mLocalSocketRunConfig.getTitle(), e.getMessage());
         } finally {
             if (closeStreamOnFinish) {
-                try { inputStream.close();
+                try { inputStreamReader.close();
                 } catch (IOException e) {
                     // Ignore
                 }
             }
         }
-    }
 
-    private static void decodeInto(CharsetDecoder decoder, ByteBuffer in, CharBuffer out,
-                                   char[] chars, StringBuilder data, boolean endOfInput) {
-        while (true) {
-            CoderResult result = decoder.decode(in, out, endOfInput);
-            if (out.position() > 0) {
-                data.append(chars, 0, out.position());
-                out.clear();
-            }
-            if (!result.isOverflow()) break;
-        }
-        if (endOfInput) {
-            while (true) {
-                CoderResult result = decoder.flush(out);
-                if (out.position() > 0) {
-                    data.append(chars, 0, out.position());
-                    out.clear();
-                }
-                if (!result.isOverflow()) break;
-            }
-        }
+        return null;
     }
 
     /**
@@ -527,27 +464,6 @@ public class LocalClientSocket implements Closeable {
     /** The {@link InputStream} implementation for the {@link LocalClientSocket}. */
     protected class SocketInputStream extends InputStream {
         private final byte[] mBytes = new byte[1];
-        private byte[] mUnread;
-        private int mUnreadPos;
-        private int mUnreadEnd;
-
-        synchronized void unread(byte[] bytes, int offset, int length) {
-            if (length <= 0) return;
-            int remaining = mUnreadEnd - mUnreadPos;
-            if (remaining == 0) {
-                if (mUnread == null || mUnread.length < length) mUnread = new byte[length];
-                System.arraycopy(bytes, offset, mUnread, 0, length);
-                mUnreadPos = 0;
-                mUnreadEnd = length;
-                return;
-            }
-            byte[] combined = new byte[length + remaining];
-            System.arraycopy(bytes, offset, combined, 0, length);
-            System.arraycopy(mUnread, mUnreadPos, combined, length, remaining);
-            mUnread = combined;
-            mUnreadPos = 0;
-            mUnreadEnd = combined.length;
-        }
 
         @Override
         public int read() throws IOException {
@@ -558,16 +474,6 @@ public class LocalClientSocket implements Closeable {
         public int read(byte[] bytes, int offset, int length) throws IOException {
             Objects.checkFromIndexSize(offset, length, bytes.length);
             if (length == 0) return 0;
-            synchronized (this) {
-                int remaining = mUnreadEnd - mUnreadPos;
-                if (remaining > 0) {
-                    int copy = Math.min(length, remaining);
-                    System.arraycopy(mUnread, mUnreadPos, bytes, offset, copy);
-                    mUnreadPos += copy;
-                    if (mUnreadPos == mUnreadEnd) mUnreadPos = mUnreadEnd = 0;
-                    return copy;
-                }
-            }
 
             // A peer may wait for our reply without closing its write end.
             MutableInt count = new MutableInt(0);
@@ -578,11 +484,6 @@ public class LocalClientSocket implements Closeable {
 
         @Override
         public int available() throws IOException {
-            int buffered;
-            synchronized (this) {
-                buffered = mUnreadEnd - mUnreadPos;
-            }
-            if (buffered > 0) return buffered;
             MutableInt available = new MutableInt(0);
             Error error = LocalClientSocket.this.available(available);
             if (error != null) {
