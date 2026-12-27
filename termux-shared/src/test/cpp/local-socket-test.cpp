@@ -37,6 +37,7 @@ struct ByteArray {
 struct NativeResult {
     int retval;
     int error;
+    jstring message;
     int data;
 };
 thread_local NativeResult result;
@@ -44,6 +45,7 @@ thread_local NativeResult result;
 static thread_local bool lookupException;
 static int methodLookups;
 static int fieldLookups;
+static int newStringCalls;
 static jclass JNICALL findClass(JNIEnv*, const char*) {
     return reinterpret_cast<jclass>(1);
 }
@@ -56,12 +58,13 @@ static jmethodID JNICALL getMethodID(JNIEnv*, jclass, const char*, const char*) 
 }
 static jboolean JNICALL exceptionCheck(JNIEnv*) { return lookupException; }
 static jstring JNICALL newStringUTF(JNIEnv*, const char*) {
+    ++newStringCalls;
     return reinterpret_cast<jstring>(1);
 }
 static jobject JNICALL newObjectV(JNIEnv*, jclass, jmethodID, va_list arguments) {
     result.retval = va_arg(arguments, int);
     result.error = va_arg(arguments, int);
-    va_arg(arguments, jstring);
+    result.message = va_arg(arguments, jstring);
     result.data = va_arg(arguments, int);
     return reinterpret_cast<jobject>(1);
 }
@@ -231,7 +234,24 @@ int main(int argc, char** argv) {
     assert(!lookupException);
     assert(getJniResult(&env, nullptr));
     assert(getJniResult(&env, nullptr));
+    assert(result.retval == 0 && result.message == nullptr);
+    assert(newStringCalls == 0);
+    assert(getJniResult(&env, nullptr, -1, "boom"));
+    assert(result.retval == -1 && result.message != nullptr);
+    assert(newStringCalls == 1);
     assert(methodLookups == 2);
+    assert(get_string_till_first_delim("", '\0').empty());
+    assert(get_string_till_first_delim(std::string("\0foo", 4), '\0').empty());
+    assert(get_string_till_first_delim("foo", '\0') == "foo");
+    assert(get_string_till_first_delim(std::string("foo\0bar\0", 8), '\0') == "foo");
+    assert(replace_null_with_space("").empty());
+    assert(replace_null_with_space("foo") == "foo");
+    assert(replace_null_with_space(std::string("foo\0", 4)) == "foo");
+    assert(replace_null_with_space(std::string("foo\0bar\0", 8)) == "foo bar");
+    assert(replace_null_with_space(std::string("foo\0\0bar\0", 9)) == "foo  bar");
+    assert(replace_null_with_space(std::string("\0foo", 4)) == " foo");
+    assert(replace_null_with_space(std::string("\0", 1)).empty());
+    assert(replace_null_with_space(std::string("\0\0", 2)) == " ");
     assert(!peerIds.ensure(&env));
     assert(!lookupException);
     assert(peerIds.ensure(&env));

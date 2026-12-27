@@ -4,7 +4,6 @@
 #include <ctime>
 #include <jni.h>
 #include <mutex>
-#include <sstream>
 #include <string>
 #include <unistd.h>
 
@@ -32,34 +31,26 @@ string jstring_to_stdstr(JNIEnv *env, jstring jString) {
     return stdString;
 }
 
-/* Get characters before first occurrence of the delim in a std:string. */
-string get_string_till_first_delim(string str, char delim) {
-    if (!str.empty()) {
-        stringstream cmdline_args(str);
-        string tmp;
-        if (getline(cmdline_args, tmp, delim))
-            return tmp;
-    }
-    return "";
+/* Get characters before first occurrence of the delim in a std::string. */
+string get_string_till_first_delim(const string& str, char delim) {
+    size_t pos = str.find(delim);
+    return pos == string::npos ? str : str.substr(0, pos);
 }
 
-/* Replace `\0` values with spaces in a std:string. */
-string replace_null_with_space(string str) {
+/* Replace `\0` values with spaces in a std::string, matching getline(..., '\0') semantics. */
+string replace_null_with_space(const string& str) {
     if (str.empty())
         return "";
 
-    stringstream tokens(str);
-    string tmp;
+    size_t end = str.size();
+    if (str.back() == '\0')
+        end--;
+
     string str_spaced;
-    while (getline(tokens, tmp, '\0')){
-        str_spaced.append(" " + tmp);
+    str_spaced.reserve(end);
+    for (size_t i = 0; i < end; i++) {
+        str_spaced.push_back(str[i] == '\0' ? ' ' : str[i]);
     }
-
-    if (!str_spaced.empty()) {
-        if (str_spaced.front() == ' ')
-            str_spaced.erase(0, 1);
-    }
-
     return str_spaced;
 }
 
@@ -72,10 +63,13 @@ string get_process_cmdline(const pid_t pid) {
     string cmdline;
     char buf[BUFSIZ];
     size_t len;
-    char procfile[BUFSIZ];
-    sprintf(procfile, "/proc/%d/cmdline", pid);
+    char procfile[64];
+    int written = snprintf(procfile, sizeof(procfile), "/proc/%d/cmdline", pid);
+    if (written < 0 || static_cast<size_t>(written) >= sizeof(procfile))
+        return cmdline;
     FILE *fp = fopen(procfile, "rb");
     if (fp) {
+        cmdline.reserve(256);
         while ((len = fread(buf, 1, sizeof(buf), fp)) > 0) {
             cmdline.append(buf, len);
         }
@@ -86,12 +80,12 @@ string get_process_cmdline(const pid_t pid) {
 }
 
 /* Extract process name from /proc/[pid]/cmdline value of a process. */
-string get_process_name_from_cmdline(string cmdline) {
+string get_process_name_from_cmdline(const string& cmdline) {
     return get_string_till_first_delim(cmdline, '\0');
 }
 
 /* Replace `\0` values with spaces in /proc/[pid]/cmdline value of a process. */
-string get_process_cmdline_spaced(string cmdline) {
+string get_process_cmdline_spaced(const string& cmdline) {
     return replace_null_with_space(cmdline);
 }
 
@@ -206,11 +200,12 @@ jobject getJniResult(JNIEnv *env, jstring title, const int retvalParam, const in
                      string errmsgParam, const int intDataParam) {
     if (!resultIds.ensure(env)) return nullptr;
 
-    if (!errmsgParam.empty())
+    jstring message = nullptr;
+    if (!errmsgParam.empty()) {
         errmsgParam = get_title_and_message(env, title, string(errmsgParam));
-
-    jstring message = env->NewStringUTF(errmsgParam.c_str());
-    if (!message) return nullptr;
+        message = env->NewStringUTF(errmsgParam.c_str());
+        if (!message) return nullptr;
+    }
     jobject obj = env->NewObject(resultIds.clazz, resultIds.constructor, retvalParam, errnoParam, message, intDataParam);
     if (checkJniException(env)) return NULL;
     if (obj == NULL) {

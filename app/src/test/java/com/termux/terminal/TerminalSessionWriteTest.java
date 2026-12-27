@@ -137,7 +137,7 @@ public class TerminalSessionWriteTest extends TerminalSessionWriteFixture {
         try {
             Future<?> writer = workers.submit(() -> { session.writeInputTo(blocked); return null; });
             assertTrue(inWrite.await(5, TimeUnit.SECONDS));
-            assertTrue(session.tryWrite(new byte[4096], 0, 4096));
+            assertTrue(session.tryWrite(new byte[TerminalSession.PTY_WRITE_BUFFER_SIZE], 0, TerminalSession.PTY_WRITE_BUFFER_SIZE));
             Future<Boolean> admission = workers.submit(() -> session.tryWrite("rejected while PTY is blocked"));
             assertFalse(admission.get(5, TimeUnit.SECONDS));
             assertEquals(1, allowWrite.getCount());

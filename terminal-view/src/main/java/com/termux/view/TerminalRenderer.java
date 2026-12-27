@@ -102,6 +102,8 @@ public final class TerminalRenderer {
         final TerminalBuffer screen;
         final int columns;
         final RowNode[] pool;
+        final TerminalRow[] visibleRows;
+        final RowNode[] visibleNodes;
         final IdentityHashMap<TerminalRow, RowNode> nodes;
         long frame;
         int nextFree;
@@ -111,22 +113,27 @@ public final class TerminalRenderer {
             this.screen = screen;
             this.columns = columns;
             pool = new RowNode[rows];
+            visibleRows = new TerminalRow[rows];
+            visibleNodes = new RowNode[rows];
             nodes = new IdentityHashMap<>(rows);
         }
 
         void beginFrame(int top) {
             frame++;
             nextFree = 0;
-            // Reserve surviving nodes before recycling either end of a scrolling viewport.
+            // Resolve visible rows and reserve surviving nodes in a single lookup pass.
             for (int i = 0; i < pool.length; i++) {
                 TerminalRow row = screen.getRowIfAllocated(screen.externalToInternalRow(top + i));
-                RowNode cached = nodes.get(row);
+                visibleRows[i] = row;
+                RowNode cached = row == null ? null : nodes.get(row);
+                visibleNodes[i] = cached;
                 if (cached != null) cached.frame = frame;
             }
         }
 
-        RowNode acquire(TerminalRow row, int width, int height) {
-            RowNode cached = nodes.get(row);
+        RowNode acquireAt(int viewportIndex, TerminalRow row, int width, int height) {
+            RowNode cached = visibleNodes[viewportIndex];
+            visibleNodes[viewportIndex] = null;
             if (cached != null) return cached;
             while (pool[nextFree] != null && pool[nextFree].frame == frame) nextFree++;
             cached = pool[nextFree];
@@ -181,7 +188,13 @@ public final class TerminalRenderer {
                 if (row == selectionY1) start = selectionX1;
                 end = row == selectionY2 ? selectionX2 : columns;
             }
-            TerminalRow line = screen.getRowIfAllocated(screen.externalToInternalRow(row));
+            TerminalRow line;
+            if (hardware) {
+                line = mCache.visibleRows[i];
+                mCache.visibleRows[i] = null;
+            } else {
+                line = screen.getRowIfAllocated(screen.externalToInternalRow(row));
+            }
             if (line == null) {
                 // No text to record. The view (or reverse-video fill) supplies the background.
                 if (end >= 0 && !reverse) {
@@ -199,7 +212,7 @@ public final class TerminalRenderer {
                 continue;
             }
 
-            RowNode cached = mCache.acquire(line, (int) Math.ceil(columns * mFontWidth), mFontLineSpacing);
+            RowNode cached = mCache.acquireAt(i, line, (int) Math.ceil(columns * mFontWidth), mFontLineSpacing);
             RenderNode node = cached.node;
             if (cached.row != line || cached.version != line.getVersion() ||
                 cached.selectionStart != start || cached.selectionEnd != end ||

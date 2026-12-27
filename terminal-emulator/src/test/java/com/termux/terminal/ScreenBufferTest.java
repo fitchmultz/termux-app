@@ -83,4 +83,32 @@ public class ScreenBufferTest extends TerminalTestCase {
 		assertEquals(url, mTerminal.getScreen().getWordAtLocation(5, 0));
 		assertEquals(url, mTerminal.getScreen().getWordAtLocation(10, -1));
 	}
+
+	public void testExternalToInternalRowAndMarginScrollWrapParity() {
+		TerminalBuffer screen = new TerminalBuffer(4, 7, 5);
+		for (int i = 0; i < 5; i++) screen.setChar(0, i, 'A' + i, 0);
+		for (int step = 0; step < 20; step++) {
+			screen.scrollDownOneLine(1, 4, 0);
+			int active = screen.getActiveTranscriptRows();
+			for (int ext = -active; ext <= 5; ext++) {
+				int internal = screen.externalToInternalRow(ext);
+				assertTrue(internal >= 0 && internal < 7);
+			}
+			try {
+				screen.externalToInternalRow(-active - 1);
+				fail("Expected IllegalArgumentException for below-transcript row");
+			} catch (IllegalArgumentException e) {
+				assertEquals("extRow=" + (-active - 1) + ", mScreenRows=5, mActiveTranscriptRows=" + active, e.getMessage());
+			}
+			try {
+				screen.externalToInternalRow(6);
+				fail("Expected IllegalArgumentException for above-screen row");
+			} catch (IllegalArgumentException e) {
+				assertEquals("extRow=6, mScreenRows=5, mActiveTranscriptRows=" + active, e.getMessage());
+			}
+			// Fixed top margin (row 0) and fixed bottom margin (row 4) stay anchored across ring wrap.
+			assertEquals('A', screen.mLines[screen.externalToInternalRow(0)].mText[0]);
+			assertEquals('E', screen.mLines[screen.externalToInternalRow(4)].mText[0]);
+		}
+	}
 }

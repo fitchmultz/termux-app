@@ -38,10 +38,16 @@ public final class EvidenceDock {
     private final EditText editor;
     private final TextView targetView;
     private final LinearLayout attachments;
+    private final View addFilesButton;
+    private final View insertButton;
+    private final View sendButton;
+    private final View moreButton;
     private final EvidenceStore store;
     private final Runnable storeChanged = this::refreshFromStore;
     private final Runnable checkpoint = this::saveDraft;
     private boolean checkpointScheduled;
+    private boolean editorDirty;
+    private String attachmentHandle;
     private TerminalSession session;
 
     /** The file picker in flight, or {@code null} when none was started. */
@@ -82,7 +88,12 @@ public final class EvidenceDock {
             public void beforeTextChanged(CharSequence text, int start, int count, int after) {}
             public void onTextChanged(CharSequence text, int start, int before, int count) {
                 if (bindingStoredText || session == null) return;
-                draft(session.mHandle).text = text.toString();
+                if (store.isImporting()) {
+                    draft(session.mHandle).text = text.toString();
+                    editorDirty = false;
+                } else {
+                    editorDirty = true;
+                }
                 // Coalesce bursts without postponing persistence for the duration of a long edit.
                 if (!checkpointScheduled) checkpointScheduled = editor.postDelayed(checkpoint, 300);
             }
@@ -92,10 +103,14 @@ public final class EvidenceDock {
             if (activity.getTermuxTerminalExtraKeys() != null)
                 activity.getTermuxTerminalExtraKeys().onComposeFocusChanged();
         });
-        activity.findViewById(R.id.evidence_add_files).setOnClickListener(v -> pickFiles());
-        activity.findViewById(R.id.evidence_insert).setOnClickListener(v -> insert(false));
-        activity.findViewById(R.id.evidence_send).setOnClickListener(v -> insert(true));
-        activity.findViewById(R.id.evidence_more).setOnClickListener(this::showMore);
+        addFilesButton = activity.findViewById(R.id.evidence_add_files);
+        insertButton = activity.findViewById(R.id.evidence_insert);
+        sendButton = activity.findViewById(R.id.evidence_send);
+        moreButton = activity.findViewById(R.id.evidence_more);
+        addFilesButton.setOnClickListener(v -> pickFiles());
+        insertButton.setOnClickListener(v -> insert(false));
+        sendButton.setOnClickListener(v -> insert(true));
+        moreButton.setOnClickListener(this::showMore);
         attachments.setContentDescription(activity.getString(R.string.evidence_file_note));
         refreshTarget();
     }
@@ -111,18 +126,27 @@ public final class EvidenceDock {
     }
     public void onStop() { saveDraft(); dispose(); }
     public void dispose() {
-        if (checkpointScheduled) saveDraft();
+        if (checkpointScheduled || editorDirty) saveDraft();
         store.unlisten(storeChanged);
         if (shareDialog != null) { shareDialog.dismiss(); shareDialog = null; }
     }
 
+    private void syncDraftFromEditor() {
+        if (!editorDirty || session == null) return;
+        draft(session.mHandle).text = editor.getText().toString();
+        editorDirty = false;
+    }
+
     private void bindText(String text) {
         bindingStoredText = true;
-        try { editor.setText(text); }
-        finally { bindingStoredText = false; }
+        try {
+            editor.setText(text);
+            editorDirty = false;
+        } finally { bindingStoredText = false; }
     }
 
     private void refreshFromStore() {
+        syncDraftFromEditor();
         if (session != null && !TextUtils.equals(editor.getText(), draft(session.mHandle).text))
             bindText(draft(session.mHandle).text);
         refreshTarget();
@@ -154,10 +178,10 @@ public final class EvidenceDock {
             ? activity.getString(R.string.evidence_no_session) : activity.getString(R.string.evidence_target, label(session)));
         boolean ready = session != null && session.isRunning() && !store.isImporting();
         editor.setEnabled(session != null);
-        activity.findViewById(R.id.evidence_insert).setEnabled(ready);
-        activity.findViewById(R.id.evidence_send).setEnabled(ready);
-        activity.findViewById(R.id.evidence_add_files).setEnabled(ready);
-        activity.findViewById(R.id.evidence_more).setEnabled(!store.isImporting());
+        insertButton.setEnabled(ready);
+        sendButton.setEnabled(ready);
+        addFilesButton.setEnabled(ready);
+        moreButton.setEnabled(!store.isImporting());
         // The service refreshes targets when a session is added, even if it isn't focused.
         if (pendingShare != null && activity.isVisible() && !store.isImporting()) handleSharedIntent(null);
     }
@@ -168,6 +192,7 @@ public final class EvidenceDock {
             checkpointScheduled = false;
         }
         if (session == null) return;
+        syncDraftFromEditor();
         EvidenceDraft draft = draft(session.mHandle);
         draft.label = label(session);
         store.save(session.mHandle);
@@ -175,6 +200,7 @@ public final class EvidenceDock {
 
     public void stageSelection(String text) {
         if (text == null || text.isEmpty() || session == null) return;
+        syncDraftFromEditor();
         String combined = draft(session.mHandle).withTextAppended(text);
         if (combined.length() > EvidenceDraft.MAX_TEXT) { message(R.string.evidence_limits); return; }
         editor.setText(combined);
@@ -318,29 +344,74 @@ public final class EvidenceDock {
     }
 
     private void refreshAttachments() {
-        attachments.removeAllViews();
-        if (session == null) return;
-        final String handle = session.mHandle;
-        for (String path : new ArrayList<>(draft(handle).files)) {
-            Button button = new Button(activity);
-            button.setText(new File(path).getName());
-            button.setAllCaps(false);
-            button.setContentDescription(path + "; " + activity.getString(R.string.evidence_remove));
-            button.setOnClickListener(v -> new AlertDialog.Builder(activity).setMessage(path).setPositiveButton(R.string.evidence_remove, (dialog, which) -> {
-                if (store.isImporting()) return;
-                draft(handle).files.remove(path);
-                store.save(handle);
-                refreshAttachments();
-            }).setNeutralButton(R.string.evidence_open, (dialog, which) -> {
-                Uri uri = UriUtils.getContentUri(TermuxConstants.TERMUX_FILE_SHARE_URI_AUTHORITY, path);
-                String mime = activity.getContentResolver().getType(uri);
-                Intent open = new Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime == null ? "application/octet-stream" : mime)
-                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                try { activity.startActivity(open); }
-                catch (ActivityNotFoundException | SecurityException e) { message(R.string.evidence_import_failed); }
-            }).setNegativeButton(android.R.string.cancel, null).show());
-            attachments.addView(button);
+        if (session == null) {
+            if (attachments.getChildCount() > 0) attachments.removeAllViews();
+            attachmentHandle = null;
+            return;
         }
+        final String handle = session.mHandle;
+        final List<String> paths = draft(handle).files;
+        if (!handle.equals(attachmentHandle)) {
+            if (attachments.getChildCount() > 0) attachments.removeAllViews();
+            attachmentHandle = handle;
+        }
+        if (paths.isEmpty()) {
+            if (attachments.getChildCount() > 0) attachments.removeAllViews();
+            return;
+        }
+        if (paths.size() == attachments.getChildCount()) {
+            boolean same = true;
+            for (int i = 0; i < paths.size(); i++) {
+                if (!paths.get(i).equals(attachments.getChildAt(i).getTag())) {
+                    same = false;
+                    break;
+                }
+            }
+            if (same) return;
+        }
+        for (int i = 0; i < paths.size(); i++) {
+            String path = paths.get(i);
+            if (i < attachments.getChildCount() && path.equals(attachments.getChildAt(i).getTag())) continue;
+            int match = -1;
+            for (int j = i + 1; j < attachments.getChildCount(); j++) {
+                if (path.equals(attachments.getChildAt(j).getTag())) {
+                    match = j;
+                    break;
+                }
+            }
+            if (match >= 0) {
+                View existing = attachments.getChildAt(match);
+                attachments.removeViewAt(match);
+                attachments.addView(existing, i);
+            } else {
+                attachments.addView(createAttachmentButton(handle, path), i);
+            }
+        }
+        while (attachments.getChildCount() > paths.size()) {
+            attachments.removeViewAt(attachments.getChildCount() - 1);
+        }
+    }
+
+    private Button createAttachmentButton(String handle, String path) {
+        Button button = new Button(activity);
+        button.setTag(path);
+        button.setText(new File(path).getName());
+        button.setAllCaps(false);
+        button.setContentDescription(path + "; " + activity.getString(R.string.evidence_remove));
+        button.setOnClickListener(v -> new AlertDialog.Builder(activity).setMessage(path).setPositiveButton(R.string.evidence_remove, (dialog, which) -> {
+            if (store.isImporting()) return;
+            draft(handle).files.remove(path);
+            store.save(handle);
+            refreshAttachments();
+        }).setNeutralButton(R.string.evidence_open, (dialog, which) -> {
+            Uri uri = UriUtils.getContentUri(TermuxConstants.TERMUX_FILE_SHARE_URI_AUTHORITY, path);
+            String mime = activity.getContentResolver().getType(uri);
+            Intent open = new Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime == null ? "application/octet-stream" : mime)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            try { activity.startActivity(open); }
+            catch (ActivityNotFoundException | SecurityException e) { message(R.string.evidence_import_failed); }
+        }).setNegativeButton(android.R.string.cancel, null).show());
+        return button;
     }
 
     private void showMore(View anchor) {

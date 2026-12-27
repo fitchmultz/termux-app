@@ -35,6 +35,9 @@ public class LocalClientSocket implements Closeable {
     protected volatile int mFD;
     private int mInFlight;
 
+    /** Cached JNI log title (`<defaultTag>.<title> (client)`). */
+    @NonNull protected final String mLogTitle;
+
     /** The creation time of {@link LocalClientSocket}. This is also used for deadline. */
     protected final long mCreationTime;
 
@@ -57,6 +60,7 @@ public class LocalClientSocket implements Closeable {
     LocalClientSocket(@NonNull LocalSocketManager localSocketManager, int fd, @NonNull PeerCred peerCred) {
         mLocalSocketManager = localSocketManager;
         mLocalSocketRunConfig = localSocketManager.getLocalSocketRunConfig();
+        mLogTitle = mLocalSocketRunConfig.getLogTitle() + " (client)";
         mCreationTime = System.currentTimeMillis();
         mOutputStream = new SocketOutputStream();
         mInputStream = new SocketInputStream();
@@ -98,12 +102,12 @@ public class LocalClientSocket implements Closeable {
         mFD = -1;
         if (mInFlight != 0) {
             // Wake blocked I/O, but keep the number reserved until the last JNI call returns.
-            JniResult shutdown = LocalSocketManager.shutdownSocket(mLocalSocketRunConfig.getLogTitle() + " (client)", fd);
+            JniResult shutdown = LocalSocketManager.shutdownSocket(mLogTitle, fd);
             if (shutdown == null || shutdown.retval != 0)
                 throw new IOException(JniResult.getErrorString(shutdown));
             return;
         }
-        JniResult result = LocalSocketManager.closeSocket(mLocalSocketRunConfig.getLogTitle() + " (client)", fd);
+        JniResult result = LocalSocketManager.closeSocket(mLogTitle, fd);
         if (result == null || result.retval != 0)
             throw new IOException(JniResult.getErrorString(result));
         if (Logger.getLogLevel() >= Logger.LOG_LEVEL_VERBOSE)
@@ -156,7 +160,7 @@ public class LocalClientSocket implements Closeable {
 
         JniResult result;
         try {
-            result = LocalSocketManager.read(mLocalSocketRunConfig.getLogTitle() + " (client)",
+            result = LocalSocketManager.read(mLogTitle,
                 fd, data, offset, length, deadline(), readAll);
         } finally {
             endIO(fd);
@@ -203,7 +207,7 @@ public class LocalClientSocket implements Closeable {
 
         JniResult result;
         try {
-            result = LocalSocketManager.send(mLocalSocketRunConfig.getLogTitle() + " (client)",
+            result = LocalSocketManager.send(mLogTitle,
                 fd, data, offset, length, deadline());
         } finally {
             endIO(fd);
@@ -229,11 +233,25 @@ public class LocalClientSocket implements Closeable {
      * error {@link String}, otherwise {@code null}.
      */
     public Error readDataOnInputStream(@NonNull StringBuilder data, boolean closeStreamOnFinish) {
-        int c;
         InputStreamReader inputStreamReader = getInputStreamReader();
         try {
-            while ((c = inputStreamReader.read()) > 0) {
-                data.append((char) c);
+            if (closeStreamOnFinish && inputStreamReader.getClass() == InputStreamReader.class) {
+                char[] buffer = new char[8192];
+                int count;
+                while ((count = inputStreamReader.read(buffer, 0, buffer.length)) != -1) {
+                    for (int i = 0; i < count; i++) {
+                        if (buffer[i] == '\0') {
+                            if (i > 0) data.append(buffer, 0, i);
+                            return null;
+                        }
+                    }
+                    if (count > 0) data.append(buffer, 0, count);
+                }
+            } else {
+                int c;
+                while ((c = inputStreamReader.read()) > 0) {
+                    data.append((char) c);
+                }
             }
         } catch (IOException e) {
             // The SocketInputStream.read() throws the Error message in an IOException,
@@ -318,7 +336,7 @@ public class LocalClientSocket implements Closeable {
             return null;
         }
 
-        JniResult result = LocalSocketManager.available(mLocalSocketRunConfig.getLogTitle() + " (client)", mFD);
+        JniResult result = LocalSocketManager.available(mLogTitle, mFD);
         if (result == null || result.retval != 0) {
             return LocalSocketErrno.ERRNO_CHECK_AVAILABLE_DATA_ON_CLIENT_SOCKET_FAILED.getError(
                 mLocalSocketRunConfig.getTitle(), JniResult.getErrorString(result));
@@ -333,7 +351,7 @@ public class LocalClientSocket implements Closeable {
     /** Set {@link LocalClientSocket} receiving (SO_RCVTIMEO) timeout to value returned by {@link LocalSocketRunConfig#getReceiveTimeout()}. */
     public synchronized Error setReadTimeout() {
         if (mFD >= 0) {
-            JniResult result = LocalSocketManager.setSocketReadTimeout(mLocalSocketRunConfig.getLogTitle() + " (client)",
+            JniResult result = LocalSocketManager.setSocketReadTimeout(mLogTitle,
                 mFD, mLocalSocketRunConfig.getReceiveTimeout());
             if (result == null || result.retval != 0) {
                 return LocalSocketErrno.ERRNO_SET_CLIENT_SOCKET_READ_TIMEOUT_FAILED.getError(
@@ -346,7 +364,7 @@ public class LocalClientSocket implements Closeable {
     /** Set {@link LocalClientSocket} sending (SO_SNDTIMEO) timeout to value returned by {@link LocalSocketRunConfig#getSendTimeout()}. */
     public synchronized Error setWriteTimeout() {
         if (mFD >= 0) {
-            JniResult result = LocalSocketManager.setSocketSendTimeout(mLocalSocketRunConfig.getLogTitle() + " (client)",
+            JniResult result = LocalSocketManager.setSocketSendTimeout(mLogTitle,
                 mFD, mLocalSocketRunConfig.getSendTimeout());
             if (result == null || result.retval != 0) {
                 return LocalSocketErrno.ERRNO_SET_CLIENT_SOCKET_SEND_TIMEOUT_FAILED.getError(

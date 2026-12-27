@@ -440,4 +440,70 @@ public class EvidenceDockTest {
         assertEquals("original\nimported evidence", reloaded.get(target.mHandle).text);
         dock.dispose();
     }
+
+    @Test
+    public void editorDefersDraftCopyUntilBoundariesAndReusesAttachmentButtonsByPath() {
+        Application app = RuntimeEnvironment.getApplication();
+        TermuxAppSharedProperties.init(app);
+        TermuxShellManager manager = new TermuxShellManager(app);
+        TermuxService service = Robolectric.buildService(TermuxService.class).get();
+        ReflectionHelpers.setField(service, "mShellManager", manager);
+        Shadows.shadowOf(app).setComponentNameAndServiceForBindService(
+            new ComponentName(app, TermuxService.class), service.onBind(new Intent(app, TermuxService.class)));
+        TermuxActivity activity = activities.build(TermuxActivity.class).setup().get();
+        EvidenceDock dock = ReflectionHelpers.getField(activity, "mEvidenceDock");
+        EvidenceStore store = ((TermuxApplication) activity.getApplication()).getEvidenceStore();
+        TerminalSession a = TestSessions.create("Agent"), b = TestSessions.create("Tests");
+        dock.setSession(a);
+        EditText editor = activity.findViewById(R.id.terminal_toolbar_stacked_text_input);
+
+        // Typing marks dirty without copying immediately into the backing draft.
+        editor.setText("hello");
+        assertEquals("", store.get(a.mHandle).text);
+
+        // refreshFromStore preserves dirty editor text instead of reverting to stale draft text.
+        ReflectionHelpers.callInstanceMethod(dock, "refreshFromStore");
+        assertEquals("hello", editor.getText().toString());
+        assertEquals("hello", store.get(a.mHandle).text);
+
+        // Checkpoint flushes after 300ms.
+        editor.setText("timed");
+        assertEquals("hello", store.get(a.mHandle).text);
+        Shadows.shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(300));
+        assertEquals("timed", store.get(a.mHandle).text);
+
+        // stageSelection appends onto dirty editor text rather than stale draft text.
+        editor.setText("typed");
+        dock.stageSelection("staged");
+        assertEquals("typed\n\nstaged", store.get(a.mHandle).text);
+
+        // setSession flushes dirty editor text into the outgoing session before binding the next one.
+        editor.setText("for A");
+        dock.setSession(b);
+        assertEquals("for A", store.get(a.mHandle).text);
+        assertEquals("", editor.getText().toString());
+
+        // Attachment buttons are reused in place by path within one session, and replaced on switch.
+        android.widget.LinearLayout chips = activity.findViewById(R.id.evidence_attachments);
+        String p1 = "/data/data/com.termux/files/home/one.txt";
+        String p2 = "/data/data/com.termux/files/home/two.txt";
+        store.get(b.mHandle).files.add(p1);
+        ReflectionHelpers.callInstanceMethod(dock, "refreshAttachments");
+        android.view.View firstButton = chips.getChildAt(0);
+        store.get(b.mHandle).files.add(p2);
+        ReflectionHelpers.callInstanceMethod(dock, "refreshAttachments");
+        assertEquals(2, chips.getChildCount());
+        assertSame(firstButton, chips.getChildAt(0));
+        android.view.View secondButton = chips.getChildAt(1);
+        store.get(b.mHandle).files.remove(0);
+        ReflectionHelpers.callInstanceMethod(dock, "refreshAttachments");
+        assertEquals(1, chips.getChildCount());
+        assertSame(secondButton, chips.getChildAt(0));
+        // Same path on a different session must create a fresh button bound to the new handle.
+        store.get(a.mHandle).files.add(p2);
+        dock.setSession(a);
+        assertEquals(1, chips.getChildCount());
+        assertNotSame(secondButton, chips.getChildAt(0));
+        dock.dispose();
+    }
 }

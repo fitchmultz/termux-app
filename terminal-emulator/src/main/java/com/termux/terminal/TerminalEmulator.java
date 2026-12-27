@@ -994,6 +994,10 @@ public final class TerminalEmulator implements TerminalRendererState {
             case Character.SURROGATE:
                 codePoint = UNICODE_REPLACEMENT_CHAR;
         }
+        if (mEscapeState == ESC_NONE && mDiscardControlString == DiscardControlString.NONE && codePoint >= 0xA0) {
+            emitCodePoint(codePoint);
+            return;
+        }
         processCodePoint(codePoint);
     }
 
@@ -4029,7 +4033,7 @@ public final class TerminalEmulator implements TerminalRendererState {
                 mScreen.blockCopy(mCursorCol, mCursorRow, mRightMargin - destCol, 1, destCol, mCursorRow);
         }
 
-        mScreen.setChar(column, mCursorRow, codePoint, getStyle(), mHyperlinkId, wideningWithVariationSelector);
+        mScreen.setChar(column, mCursorRow, codePoint, getStyle(), mHyperlinkId, wideningWithVariationSelector, displayWidth);
 
         if (cursorAdvanceWidth > 0) {
             mCursorAtLastPrintedCell = (mCursorCol == mRightMargin - cursorAdvanceWidth);

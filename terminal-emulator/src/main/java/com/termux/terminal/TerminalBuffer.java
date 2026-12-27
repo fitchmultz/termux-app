@@ -295,7 +295,8 @@ public final class TerminalBuffer {
         if (externalRow < -mActiveTranscriptRows || externalRow > mScreenRows)
             throw new IllegalArgumentException("extRow=" + externalRow + ", mScreenRows=" + mScreenRows + ", mActiveTranscriptRows=" + mActiveTranscriptRows);
         final int internalRow = mScreenFirstRow + externalRow;
-        return (internalRow < 0) ? (mTotalRows + internalRow) : (internalRow % mTotalRows);
+        if (internalRow < 0) return internalRow + mTotalRows;
+        return internalRow >= mTotalRows ? internalRow - mTotalRows : internalRow;
     }
 
     public void setLineWrap(int row) {
@@ -475,13 +476,19 @@ public final class TerminalBuffer {
         int totalRows = mTotalRows;
 
         int start = len - 1;
+        int overwriteIndex = srcInternal + start + 1;
+        if (overwriteIndex >= totalRows) overwriteIndex -= totalRows;
         // Save away line to be overwritten:
-        TerminalRow lineToBeOverWritten = mLines[(srcInternal + start + 1) % totalRows];
+        TerminalRow lineToBeOverWritten = mLines[overwriteIndex];
         // Do the copy from bottom to top.
-        for (int i = start; i >= 0; --i)
-            mLines[(srcInternal + i + 1) % totalRows] = mLines[(srcInternal + i) % totalRows];
+        int dst = overwriteIndex;
+        for (int i = start; i >= 0; --i) {
+            int src = dst == 0 ? totalRows - 1 : dst - 1;
+            mLines[dst] = mLines[src];
+            dst = src;
+        }
         // Put back overwritten line, now above the block:
-        mLines[(srcInternal) % totalRows] = lineToBeOverWritten;
+        mLines[dst] = lineToBeOverWritten;
     }
 
     /**
@@ -589,10 +596,14 @@ public final class TerminalBuffer {
     }
 
     public void setChar(int column, int row, int codePoint, long style, int link, boolean allowVariationWidening) {
+        setChar(column, row, codePoint, style, link, allowVariationWidening, WcWidth.width(codePoint));
+    }
+
+    void setChar(int column, int row, int codePoint, long style, int link, boolean allowVariationWidening, int width) {
         if (row  < 0 || row >= mScreenRows || column < 0 || column >= mColumns)
             throw new IllegalArgumentException("TerminalBuffer.setChar(): row=" + row + ", column=" + column + ", mScreenRows=" + mScreenRows + ", mColumns=" + mColumns);
         row = externalToInternalRow(row);
-        ensureRowWritable(row).setChar(column, codePoint, style, link, allowVariationWidening);
+        ensureRowWritable(row).setChar(column, codePoint, style, link, allowVariationWidening, width);
     }
 
     boolean canWidenEmojiVariationBase(int column, int row, int expectedBaseCodePoint) {

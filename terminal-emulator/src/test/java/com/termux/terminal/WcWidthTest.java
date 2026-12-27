@@ -13,6 +13,16 @@ public class WcWidthTest extends TestCase {
 		for (int cp = 0; cp <= Character.MAX_CODE_POINT; cp++) {
 			if (WcWidth.width(cp) != WcWidth.intervalWidth(cp)) fail("U+" + Integer.toHexString(cp));
 		}
+		for (int cp = 0; cp <= Character.MAX_VALUE; cp++) {
+			if (WcWidth.isEmojiVariationSequenceBase(cp) != WcWidth.intervalIsEmojiVariationSequenceBase(cp))
+				fail("variation base mismatch U+" + Integer.toHexString(cp));
+		}
+		assertFalse(WcWidth.isEmojiVariationSequenceBase(-1));
+		assertFalse(WcWidth.isEmojiVariationSequenceBase(0x10000));
+		assertTrue(WcWidth.isEmojiVariationSequenceBase(0x1F5E1));
+		assertTrue(WcWidth.isEmojiVariationSequenceBase(0x1F6F3));
+		assertFalse(WcWidth.isEmojiVariationSequenceBase(0x1F6F4));
+		assertFalse(WcWidth.isEmojiVariationSequenceBase(Character.MAX_CODE_POINT));
 		for (String glyph : new String[]{"❤", "1", "🖥"}) {
 			char[] sequence = (glyph + "\ufe0f").toCharArray();
 			assertEquals(1, WcWidth.width(sequence, 0, glyph.length()));

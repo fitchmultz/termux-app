@@ -58,6 +58,8 @@ public final class TerminalSession extends TerminalOutput {
     // Preserve PR #5409's 4 MiB pending-input policy, not its extra worker/job queue.
     // https://github.com/black1771/termux-app/blob/1b5b0f11f238086fbf3a556e72c297f9a6498195/terminal-emulator/src/main/java/com/termux/terminal/ByblackUnifiedInput.java#L9
     // Grow the ring on demand; the limit includes capacity promised for key releases.
+    static final int PTY_READ_BUFFER_SIZE = 64 * 1024;
+    static final int PTY_WRITE_BUFFER_SIZE = 16 * 1024;
     static final int MAX_PENDING_INPUT_BYTES = 4 * 1024 * 1024;
     final ByteQueue mTerminalToProcessIOQueue = new ByteQueue(16 * 1024, MAX_PENDING_INPUT_BYTES);
 
@@ -246,7 +248,7 @@ public final class TerminalSession extends TerminalOutput {
                 @Override
                 public void run() {
                     try (FileInputStream termIn = new FileInputStream(terminalFileDescriptorWrapped)) {
-                        final byte[] buffer = new byte[4096];
+                        final byte[] buffer = new byte[PTY_READ_BUFFER_SIZE];
                         while (true) {
                             int read = pty.read(termIn, buffer);
                             if (read == -1) return;
@@ -348,7 +350,7 @@ public final class TerminalSession extends TerminalOutput {
 
     /** The existing PTY writer consumes the same FIFO; this method starts no thread. */
     void writeInputTo(OutputStream output) throws IOException {
-        final byte[] buffer = new byte[4096];
+        final byte[] buffer = new byte[PTY_WRITE_BUFFER_SIZE];
         try {
             while (true) {
                 int count = mTerminalToProcessIOQueue.read(buffer, true);
