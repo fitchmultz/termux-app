@@ -99,11 +99,11 @@ FOLD_VERSION_CODE="$(profile_val versionCode)"
 
 if [ "$(uname -s)" = "Linux" ]; then
   echo "==> Linux JNI cleanup checks"
-  python3 tools/ci/check-jni-cleanup.py
+  python3 tools/ci/check-jni-cleanup.py --sanitizers require
   echo "==> Linux AF_UNIX socket boundary checks"
   python3 tools/ci/check-local-sockets.py
 else
-  echo "==> Skipping Linux-only C/JNI harnesses on $(uname -s) (check-local-sockets.py needs Linux SO_PEERCRED; check-jni-cleanup.py requires a Linux host; run on Linux or dispatch run_tests.yml when touching JNI/socket C code)"
+  echo "==> Skipping Linux-only C/JNI harnesses on $(uname -s). For C/JNI or local-socket changes, run python3 tools/ci/check-jni-cleanup.py --sanitizers require and python3 tools/ci/check-local-sockets.py on Linux."
 fi
 
 EXTRA_GRADLE_FLAGS=(--build-cache)

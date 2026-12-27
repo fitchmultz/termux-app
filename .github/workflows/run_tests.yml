@@ -73,7 +73,7 @@ jobs:
         run: python3 tools/ci/check-local-sockets.py
 
       - name: Check JNI cleanup failure paths on host
-        run: python3 tools/ci/check-jni-cleanup.py
+        run: python3 tools/ci/check-jni-cleanup.py --sanitizers require
 
       # Stage 2: Android qualification.
       - name: Ensure git metadata is present for source provenance

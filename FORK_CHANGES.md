@@ -34,6 +34,8 @@ Canonical concise inventory of intentional differences from `termux/termux-app` 
 
 ## Resource Ownership, Lifecycles & Native Safety
 
+Fork policy requires mechanically enforced [read-only APIs](docs/OWNERSHIP.md#borrowed-api-contracts) outside measured allocation hot paths and upstream ABI boundaries. C/JNI or local-socket edits require both Linux harnesses with ASan/UBSan enabled. Local Linux verification and the manually dispatched `Fold checks` workflow both fail if the JNI sanitizer probe fails.
+
 Documented in [docs/OWNERSHIP.md](docs/OWNERSHIP.md) and enforced by unit + Linux ASan/UBSan & JNI fault-injection harnesses:
 - Explicit state machines across `TerminalSession` (`CREATED`..`CANCELLED`, `ParcelFileDescriptor` PTY ownership, non-blocking post-exit tail drain without pid-`0` `SIGKILL`), `TermuxActivity`/`TermuxService` (identity-guarded client detach, service-owned session completion & pending-command tracking, service shutdown killing sessions and pending-result plugin tasks while untracking other background tasks), `ExtraKeysView`, `ImeConnection`, `TextSelectionCursorController`, `Utf8Decoder`/OSC/DCS/APC parsers, and `ByteQueue` capacity reservations.
 - `AppShell` closes stdin unconditionally and closes owned stdout/stderr on cancellation/failure before joining readers so descendants cannot block cancellation delivery.
