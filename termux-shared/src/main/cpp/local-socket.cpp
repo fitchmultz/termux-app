@@ -6,9 +6,12 @@
 #include <cstdio>
 #include <cstring>
 #include <ctime>
+#include <exception>
 #include <fcntl.h>
 #include <jni.h>
+#include <memory>
 #include <mutex>
+#include <new>
 #include <string>
 #include <unistd.h>
 #include <vector>
@@ -133,13 +136,34 @@ static jstring utf8_to_jstring(JNIEnv *env, const std::string& input) {
     return env->NewString(utf16.empty() ? &kEmpty : utf16.data(), static_cast<jsize>(utf16.size()));
 }
 
+static auto borrow_byte_array(JNIEnv *env, jbyteArray array, jint mode) noexcept {
+    auto release = [env, array, mode](jbyte *data) noexcept {
+        env->ReleaseByteArrayElements(array, data, mode);
+    };
+    return std::unique_ptr<jbyte, decltype(release)>(env->GetByteArrayElements(array, nullptr), release);
+}
+
+struct JniStringChars {
+    JNIEnv *env;
+    jstring str;
+    const jchar *chars;
+    JniStringChars(JNIEnv *e, jstring s) noexcept
+        : env(e), str(s), chars(e->GetStringChars(s, nullptr)) {}
+    ~JniStringChars() {
+        if (chars) env->ReleaseStringChars(str, chars);
+    }
+    JniStringChars(const JniStringChars&) = delete;
+    JniStringChars& operator=(const JniStringChars&) = delete;
+};
+
 /* Convert a jstring to a UTF-8 std::string without creating Java local references. */
 string jstring_to_stdstr(JNIEnv *env, jstring jString) {
     if (!jString) return "";
     jsize length = env->GetStringLength(jString);
     if (length <= 0) return "";
-    const jchar* chars = env->GetStringChars(jString, nullptr);
-    if (!chars) return "";
+    JniStringChars scoped(env, jString);
+    if (!scoped.chars) return "";
+    const jchar* chars = scoped.chars;
     std::string out;
     out.reserve(static_cast<size_t>(length));
     for (jsize i = 0; i < length; ++i) {
@@ -171,7 +195,6 @@ string jstring_to_stdstr(JNIEnv *env, jstring jString) {
             out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
         }
     }
-    env->ReleaseStringChars(jString, chars);
     return out;
 }
 
@@ -260,13 +283,12 @@ string get_process_cmdline(const pid_t pid) {
     int written = snprintf(procfile, sizeof(procfile), "/proc/%d/cmdline", pid);
     if (written < 0 || static_cast<size_t>(written) >= sizeof(procfile))
         return cmdline;
-    FILE *fp = fopen(procfile, "rb");
+    std::unique_ptr<FILE, decltype(&fclose)> fp(fopen(procfile, "rb"), &fclose);
     if (fp) {
         cmdline.reserve(256);
-        while ((len = fread(buf, 1, sizeof(buf), fp)) > 0) {
+        while ((len = fread(buf, 1, sizeof(buf), fp.get())) > 0) {
             cmdline.append(buf, len);
         }
-        fclose(fp);
     }
 
     return cmdline;
@@ -356,7 +378,6 @@ struct JniIds {
             env->DeleteLocalRef(local);
         }
         if (!clazz || !lookup() || env->ExceptionCheck()) {
-            if (env->ExceptionCheck()) env->ExceptionClear();
             if (clazz) env->DeleteGlobalRef(clazz);
             clazz = nullptr;
             log_error(string("Failed to cache JNI class or members for ") + name);
@@ -438,13 +459,54 @@ jobject getJniResult(JNIEnv *env, jstring title) {
     return getJniResult(env, title, 0, 0, "", 0);
 }
 
+struct ScopedFd {
+    int fd;
+    explicit ScopedFd(int f) noexcept : fd(f) {}
+    ~ScopedFd() {
+        if (fd >= 0) close(fd);
+    }
+    ScopedFd(const ScopedFd&) = delete;
+    ScopedFd& operator=(const ScopedFd&) = delete;
+    int release() noexcept {
+        int out = fd;
+        fd = -1;
+        return out;
+    }
+};
+
+static jobject throw_native_exception(JNIEnv *env, const char *className, const char *message) noexcept {
+    if (!env->ExceptionCheck()) {
+        jclass exClass = env->FindClass(className);
+        if (exClass != nullptr) {
+            env->ThrowNew(exClass, message);
+            env->DeleteLocalRef(exClass);
+        }
+    }
+    return nullptr;
+}
+
+static jobject handle_jni_cpp_exception(JNIEnv *env) noexcept {
+    try {
+        throw;
+    } catch (const std::bad_alloc&) {
+        __android_log_write(ANDROID_LOG_ERROR, LOG_TAG, "Native out of memory in local-socket JNI boundary");
+        return throw_native_exception(env, "java/lang/OutOfMemoryError", "Native out of memory");
+    } catch (const std::exception& e) {
+        __android_log_write(ANDROID_LOG_ERROR, LOG_TAG, "Unhandled C++ exception in local-socket JNI boundary");
+        return throw_native_exception(env, "java/lang/RuntimeException", e.what());
+    } catch (...) {
+        __android_log_write(ANDROID_LOG_ERROR, LOG_TAG, "Unknown C++ exception in local-socket JNI boundary");
+        return throw_native_exception(env, "java/lang/RuntimeException", "Unknown native exception");
+    }
+}
+
 
 extern "C"
 JNIEXPORT jobject JNICALL
 Java_com_termux_shared_net_socket_local_LocalSocketManager_createServerSocketNative(JNIEnv *env, jclass,
                                                                                     jstring logTitle,
                                                                                     jbyteArray pathArray,
-                                                                                    jint backlog) {
+                                                                                    jint backlog) try {
     if (backlog < 1 || backlog > 500) {
         return getJniResult(env, logTitle, -1, "createServerSocketNative(): Backlog \"" +
                                                to_string(backlog) + "\" is not between 1-500");
@@ -461,7 +523,7 @@ Java_com_termux_shared_net_socket_local_LocalSocketManager_createServerSocketNat
         return getJniResult(env, logTitle, -1, "createServerSocketNative(): Path passed is too long");
     }
 
-    jbyte* path = env->GetByteArrayElements(pathArray, nullptr);
+    auto path = borrow_byte_array(env, pathArray, JNI_ABORT);
     if (checkJniException(env)) return NULL;
     if (path == nullptr) {
         return getJniResult(env, logTitle, -1, "createServerSocketNative(): Path passed is null");
@@ -470,14 +532,15 @@ Java_com_termux_shared_net_socket_local_LocalSocketManager_createServerSocketNat
     struct sockaddr_un adr = {};
     adr.sun_family = AF_UNIX;
     if (chars > 0) {
-        memcpy(&adr.sun_path, path, static_cast<size_t>(chars));
+        memcpy(&adr.sun_path, path.get(), static_cast<size_t>(chars));
     }
 
-    env->ReleaseByteArrayElements(pathArray, path, JNI_ABORT);
+    path.reset();
     if (checkJniException(env)) return NULL;
 
     // Create server socket with SOCK_CLOEXEC (fallback fcntl(FD_CLOEXEC)).
-    int fd = create_unix_stream_socket();
+    ScopedFd ownedFd(create_unix_stream_socket());
+    int fd = ownedFd.fd;
     if (fd == -1) {
         return getJniResult(env, logTitle, -1, errno, "createServerSocketNative(): Create local socket failed");
     }
@@ -485,7 +548,6 @@ Java_com_termux_shared_net_socket_local_LocalSocketManager_createServerSocketNat
     // Bind path to server socket
     if (::bind(fd, reinterpret_cast<struct sockaddr*>(&adr), sizeof(adr)) == -1) {
         int errnoBackup = errno;
-        close(fd);
         return getJniResult(env, logTitle, -1, errnoBackup,
                             "createServerSocketNative(): Bind to local socket at path \"" + string(adr.sun_path) + "\" with fd " + to_string(fd) + " failed");
     }
@@ -493,21 +555,22 @@ Java_com_termux_shared_net_socket_local_LocalSocketManager_createServerSocketNat
     // Start listening for client sockets on server socket
     if (listen(fd, backlog) == -1) {
         int errnoBackup = errno;
-        close(fd);
         return getJniResult(env, logTitle, -1, errnoBackup,
                             "createServerSocketNative(): Listen on local socket at path \"" + string(adr.sun_path) + "\" with fd " + to_string(fd) + " failed");
     }
 
     // Return success and server socket fd in JniResult.intData field
     jobject result = getJniResult(env, logTitle, fd);
-    if (!result) close(fd);
+    if (result) ownedFd.release();
     return result;
+} catch (...) {
+    return handle_jni_cpp_exception(env);
 }
 
 extern "C"
 JNIEXPORT jobject JNICALL
 Java_com_termux_shared_net_socket_local_LocalSocketManager_closeSocketNative(JNIEnv *env, jclass,
-                                                                             jstring logTitle, jint fd) {
+                                                                             jstring logTitle, jint fd) try {
     if (fd < 0) {
         return getJniResult(env, logTitle, -1, "closeSocketNative(): Invalid fd \"" + to_string(fd) + "\" passed");
     }
@@ -520,12 +583,14 @@ Java_com_termux_shared_net_socket_local_LocalSocketManager_closeSocketNative(JNI
 
     // Return success
     return getJniResult(env, logTitle);
+} catch (...) {
+    return handle_jni_cpp_exception(env);
 }
 
 extern "C"
 JNIEXPORT jobject JNICALL
 Java_com_termux_shared_net_socket_local_LocalSocketManager_shutdownSocketNative(JNIEnv *env, jclass,
-                                                                                jstring logTitle, jint fd) {
+                                                                                jstring logTitle, jint fd) try {
     if (fd < 0) {
         return getJniResult(env, logTitle, -1, "shutdownSocketNative(): Invalid fd \"" + to_string(fd) + "\" passed");
     }
@@ -534,26 +599,31 @@ Java_com_termux_shared_net_socket_local_LocalSocketManager_shutdownSocketNative(
         return getJniResult(env, logTitle, -1, errno, "shutdownSocketNative(): Failed to shut down socket fd " + to_string(fd));
     }
     return getJniResult(env, logTitle);
+} catch (...) {
+    return handle_jni_cpp_exception(env);
 }
 
 extern "C"
 JNIEXPORT jobject JNICALL
 Java_com_termux_shared_net_socket_local_LocalSocketManager_acceptNative(JNIEnv *env, jclass,
-                                                                        jstring logTitle, jint fd) {
+                                                                        jstring logTitle, jint fd) try {
     if (fd < 0) {
         return getJniResult(env, logTitle, -1, "acceptNative(): Invalid fd \"" + to_string(fd) + "\" passed");
     }
 
     // Accept client socket with SOCK_CLOEXEC (fallback fcntl(FD_CLOEXEC)) and EINTR retry.
-    int clientFd = accept_cloexec(fd);
+    ScopedFd ownedClientFd(accept_cloexec(fd));
+    int clientFd = ownedClientFd.fd;
     if (clientFd == -1) {
         return getJniResult(env, logTitle, -1, errno, "acceptNative(): Failed to accept client on fd " + to_string(fd));
     }
 
     // Return success and client socket fd in JniResult.intData field
     jobject result = getJniResult(env, logTitle, clientFd);
-    if (!result) close(clientFd);
+    if (result) ownedClientFd.release();
     return result;
+} catch (...) {
+    return handle_jni_cpp_exception(env);
 }
 
 extern "C"
@@ -562,7 +632,7 @@ Java_com_termux_shared_net_socket_local_LocalSocketManager_readNative(JNIEnv *en
                                                                       jstring logTitle,
                                                                       jint fd, jbyteArray dataArray,
                                                                       jint offset, jint bytes, jlong deadline,
-                                                                      jboolean readAll) {
+                                                                      jboolean readAll) try {
     if (fd < 0) {
         return getJniResult(env, logTitle, -1, "readNative(): Invalid fd \"" + to_string(fd) + "\" passed");
     }
@@ -577,21 +647,21 @@ Java_com_termux_shared_net_socket_local_LocalSocketManager_readNative(JNIEnv *en
     }
     if (bytes == 0) return getJniResult(env, logTitle, 0);
 
-    jbyte* data = env->GetByteArrayElements(dataArray, nullptr);
+    auto data = borrow_byte_array(env, dataArray, 0);
     if (checkJniException(env)) return NULL;
     if (data == nullptr) {
         return getJniResult(env, logTitle, -1, "readNative(): data passed is null");
     }
 
     struct timespec time = {};
-    jbyte* current = data + offset;
+    jbyte* current = data.get() + offset;
     int bytesRead = 0;
     while (bytesRead < bytes) {
         if (deadline > 0) {
             if (clock_gettime(CLOCK_REALTIME, &time) != -1) {
                 // If current time is greater than the time defined in deadline
                 if (timespec_to_milliseconds(&time) > deadline) {
-                    env->ReleaseByteArrayElements(dataArray, data, 0);
+                    data.reset();
                     if (checkJniException(env)) return NULL;
                     return getJniResult(env, logTitle, -1,
                                         "readNative(): Deadline \"" + to_string(deadline) + "\" timeout");
@@ -608,7 +678,7 @@ Java_com_termux_shared_net_socket_local_LocalSocketManager_readNative(JNIEnv *en
         if (ret == -1) {
             if (errno == EINTR) continue;
             int errnoBackup = errno;
-            env->ReleaseByteArrayElements(dataArray, data, 0);
+            data.reset();
             if (checkJniException(env)) return NULL;
             return getJniResult(env, logTitle, -1, errnoBackup, "readNative(): Failed to read on fd " + to_string(fd));
         }
@@ -622,11 +692,13 @@ Java_com_termux_shared_net_socket_local_LocalSocketManager_readNative(JNIEnv *en
         current += ret;
     }
 
-    env->ReleaseByteArrayElements(dataArray, data, 0);
+    data.reset();
     if (checkJniException(env)) return NULL;
 
     // Return success and bytes read in JniResult.intData field
     return getJniResult(env, logTitle, bytesRead);
+} catch (...) {
+    return handle_jni_cpp_exception(env);
 }
 
 
@@ -635,7 +707,7 @@ JNIEXPORT jobject JNICALL
 Java_com_termux_shared_net_socket_local_LocalSocketManager_sendNative(JNIEnv *env, jclass,
                                                                       jstring logTitle,
                                                                       jint fd, jbyteArray dataArray,
-                                                                      jint offset, jint bytes, jlong deadline) {
+                                                                      jint offset, jint bytes, jlong deadline) try {
     if (fd < 0) {
         return getJniResult(env, logTitle, -1, "sendNative(): Invalid fd \"" + to_string(fd) + "\" passed");
     }
@@ -650,20 +722,20 @@ Java_com_termux_shared_net_socket_local_LocalSocketManager_sendNative(JNIEnv *en
     }
     if (bytes == 0) return getJniResult(env, logTitle, 0);
 
-    jbyte* data = env->GetByteArrayElements(dataArray, nullptr);
+    auto data = borrow_byte_array(env, dataArray, JNI_ABORT);
     if (checkJniException(env)) return NULL;
     if (data == nullptr) {
         return getJniResult(env, logTitle, -1, "sendNative(): data passed is null");
     }
 
     struct timespec time = {};
-    jbyte* current = data + offset;
+    jbyte* current = data.get() + offset;
     while (bytes > 0) {
         if (deadline > 0) {
             if (clock_gettime(CLOCK_REALTIME, &time) != -1) {
                 // If current time is greater than the time defined in deadline
                 if (timespec_to_milliseconds(&time) > deadline) {
-                    env->ReleaseByteArrayElements(dataArray, data, JNI_ABORT);
+                    data.reset();
                     if (checkJniException(env)) return NULL;
                     return getJniResult(env, logTitle, -1,
                                         "sendNative(): Deadline \"" + to_string(deadline) + "\" timeout");
@@ -680,12 +752,12 @@ Java_com_termux_shared_net_socket_local_LocalSocketManager_sendNative(JNIEnv *en
         if (ret == -1) {
             if (errno == EINTR) continue;
             int errnoBackup = errno;
-            env->ReleaseByteArrayElements(dataArray, data, JNI_ABORT);
+            data.reset();
             if (checkJniException(env)) return NULL;
             return getJniResult(env, logTitle, -1, errnoBackup, "sendNative(): Failed to send on fd " + to_string(fd));
         }
         if (ret == 0) {
-            env->ReleaseByteArrayElements(dataArray, data, JNI_ABORT);
+            data.reset();
             if (checkJniException(env)) return NULL;
             return getJniResult(env, logTitle, -1, EPIPE, "sendNative(): Failed to send on fd " + to_string(fd));
         }
@@ -694,17 +766,19 @@ Java_com_termux_shared_net_socket_local_LocalSocketManager_sendNative(JNIEnv *en
         current += ret;
     }
 
-    env->ReleaseByteArrayElements(dataArray, data, JNI_ABORT);
+    data.reset();
     if (checkJniException(env)) return NULL;
 
     // Return success
     return getJniResult(env, logTitle);
+} catch (...) {
+    return handle_jni_cpp_exception(env);
 }
 
 extern "C"
 JNIEXPORT jobject JNICALL
 Java_com_termux_shared_net_socket_local_LocalSocketManager_availableNative(JNIEnv *env, jclass,
-                                                                           jstring logTitle, jint fd) {
+                                                                           jstring logTitle, jint fd) try {
     if (fd < 0) {
         return getJniResult(env, logTitle, -1, "availableNative(): Invalid fd \"" + to_string(fd) + "\" passed");
     }
@@ -721,6 +795,8 @@ Java_com_termux_shared_net_socket_local_LocalSocketManager_availableNative(JNIEn
 
     // Return success and bytes available in JniResult.intData field
     return getJniResult(env, logTitle, available);
+} catch (...) {
+    return handle_jni_cpp_exception(env);
 }
 
 /* Sets socket option timeout in milliseconds. */
@@ -734,7 +810,7 @@ extern "C"
 JNIEXPORT jobject JNICALL
 Java_com_termux_shared_net_socket_local_LocalSocketManager_setSocketReadTimeoutNative(JNIEnv *env, jclass,
                                                                                       jstring logTitle,
-                                                                                      jint fd, jint timeout) {
+                                                                                      jint fd, jint timeout) try {
     if (fd < 0) {
         return getJniResult(env, logTitle, -1, "setSocketReadTimeoutNative(): Invalid fd \"" + to_string(fd) + "\" passed");
     }
@@ -746,13 +822,15 @@ Java_com_termux_shared_net_socket_local_LocalSocketManager_setSocketReadTimeoutN
 
     // Return success
     return getJniResult(env, logTitle);
+} catch (...) {
+    return handle_jni_cpp_exception(env);
 }
 
 extern "C"
 JNIEXPORT jobject JNICALL
 Java_com_termux_shared_net_socket_local_LocalSocketManager_setSocketSendTimeoutNative(JNIEnv *env, jclass,
                                                                                       jstring logTitle,
-                                                                                      jint fd, jint timeout) {
+                                                                                      jint fd, jint timeout) try {
     if (fd < 0) {
         return getJniResult(env, logTitle, -1, "setSocketSendTimeoutNative(): Invalid fd \"" +
                                                to_string(fd) + "\" passed");
@@ -765,13 +843,15 @@ Java_com_termux_shared_net_socket_local_LocalSocketManager_setSocketSendTimeoutN
 
     // Return success
     return getJniResult(env, logTitle);
+} catch (...) {
+    return handle_jni_cpp_exception(env);
 }
 
 extern "C"
 JNIEXPORT jobject JNICALL
 Java_com_termux_shared_net_socket_local_LocalSocketManager_getPeerCredNative(JNIEnv *env, jclass,
                                                                              jstring logTitle,
-                                                                             jint fd, jobject peerCred) {
+                                                                             jint fd, jobject peerCred) try {
     if (fd < 0) {
         return getJniResult(env, logTitle, -1, "getPeerCredNative(): Invalid fd \"" + to_string(fd) + "\" passed");
     }
@@ -820,4 +900,6 @@ Java_com_termux_shared_net_socket_local_LocalSocketManager_getPeerCredNative(JNI
 
     // Return success since PeerCred was filled successfully
     return getJniResult(env, logTitle);
+} catch (...) {
+    return handle_jni_cpp_exception(env);
 }

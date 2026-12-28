@@ -29,6 +29,7 @@ import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.security.NoSuchAlgorithmException;
+import java.util.concurrent.Executor;
 
 import static com.termux.shared.termux.TermuxConstants.TERMUX_PREFIX_DIR;
 import static com.termux.shared.termux.TermuxConstants.TERMUX_PREFIX_DIR_PATH;
@@ -48,6 +49,7 @@ final class TermuxInstaller {
     private static final String BOOTSTRAP = "bootstrap-aarch64.zip";
     private static final String RECOVERY = "termux-fold-bootstrap-aarch64.zip";
     private final Context mContext;
+    private final Executor mBootstrapExecutor = TermuxExecutors.newSingleDaemonExecutor("TermuxBootstrap");
     private BootstrapJob mJob;
     // The recovery prompt can outlive the worker and must still detach when the activity stops.
     private Observer mObserver;
@@ -131,7 +133,7 @@ final class TermuxInstaller {
         BootstrapJob job = installer.new BootstrapJob();
         installer.mJob = job;
         installer.attach(activity, whenDone);
-        new Thread(() -> job.run(selected), "TermuxBootstrap").start();
+        installer.mBootstrapExecutor.execute(() -> job.run(selected));
     }
 
     /** Detaches only this activity; filesystem work belongs to the application. */

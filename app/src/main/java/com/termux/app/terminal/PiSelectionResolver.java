@@ -12,6 +12,7 @@ import android.system.StructStat;
 import android.util.JsonReader;
 import android.util.JsonToken;
 
+import com.termux.app.TermuxExecutors;
 import com.termux.shared.data.DataUtils;
 import com.termux.view.textselection.TerminalSelectionSnapshot;
 import com.termux.view.textselection.TerminalSelectionSnapshot.Action;
@@ -37,6 +38,7 @@ import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
@@ -72,6 +74,7 @@ public final class PiSelectionResolver {
     private final ExecutorService worker = Executors.newSingleThreadExecutor(r -> daemon(r, "PiSelection"));
     private final ScheduledExecutorService watchdog = Executors.newSingleThreadScheduledExecutor(
         r -> daemon(r, "PiSelectionTimeout"));
+    private final ExecutorService closer = TermuxExecutors.newSingleDaemonExecutor("PiSelectionClose");
     private final AtomicLong generation = new AtomicLong();
     private Lookup active;
 
@@ -138,6 +141,7 @@ public final class PiSelectionResolver {
         cancelAll();
         worker.shutdownNow();
         watchdog.shutdownNow();
+        closer.shutdown();
     }
 
     /** The worker and watchdog race to finish once. Only the UI thread owns the active reference. */
@@ -202,8 +206,14 @@ public final class PiSelectionResolver {
                     onComplete.accept(text);
                 });
             }
-            // Closing a socket or killing tmux can block. A final close must outlive shutdownNow().
-            if (close != null) daemon(close, "PiSelectionClose").start();
+            // Closing a socket or killing tmux can block. A final close must outlive worker.shutdownNow().
+            if (close != null) {
+                try {
+                    closer.execute(close);
+                } catch (RejectedExecutionException ignored) {
+                    close.run();
+                }
+            }
         }
     }
 

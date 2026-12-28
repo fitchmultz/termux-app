@@ -7,6 +7,7 @@ import android.os.Handler;
 import android.os.Looper;
 
 import com.termux.R;
+import com.termux.app.TermuxExecutors;
 import com.termux.shared.termux.TermuxConstants;
 
 import org.json.JSONException;
@@ -20,7 +21,6 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
-import java.util.concurrent.Executors;
 
 /** App-owned drafts and import work survive activity replacement; private preferences survive process death. */
 public final class EvidenceStore {
@@ -28,7 +28,6 @@ public final class EvidenceStore {
     private final SharedPreferences saved;
     private final File directory;
     private final Executor imports;
-    private static final Executor DRAFT_WRITER = Executors.newSingleThreadExecutor();
     private final Executor writer;
     private final Handler main = new Handler(Looper.getMainLooper());
     private CompletableFuture<Void> lastWrite = CompletableFuture.completedFuture(null);
@@ -47,8 +46,9 @@ public final class EvidenceStore {
     }
 
     EvidenceStore(Context context, File directory) {
-        this(context, directory, task -> new Thread(task, "TermuxEvidenceImport").start(),
-            DRAFT_WRITER);
+        this(context, directory,
+            TermuxExecutors.newSingleDaemonExecutor("TermuxEvidenceImport"),
+            TermuxExecutors.newSingleDaemonExecutor("TermuxEvidenceDraftWriter"));
     }
 
     EvidenceStore(Context context, File directory, Executor imports, Executor writer) {

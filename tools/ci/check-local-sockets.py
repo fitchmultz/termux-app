@@ -1,44 +1,166 @@
 #!/usr/bin/env python3
-"""Run production JNI socket code against real Linux sockets with ASan/UBSan.
+"""Run production JNI socket code against real Linux sockets with Clang Static Analyzer, ASan/UBSan, and TSan.
 
-Requires g++, libc development headers and JAVA_HOME JNI headers. The harness
-supplies JNI values, not an Android VM; full Android tests/builds remain separate.
+Requires a C++23 compiler, Clang Static Analyzer, libc development headers, and
+JAVA_HOME JNI headers. The harness supplies JNI values, not an Android VM; full
+Android tests/builds remain separate.
 """
+
+from __future__ import annotations
+
 import argparse
 import os
-from pathlib import Path
-import shlex
-import subprocess
+import resource
 import sys
 import tempfile
+from pathlib import Path
+
+from native_gate_common import find_executable, run
+
+CXX23_FLAGS = [
+    "-std=c++23",
+    "-Wall",
+    "-Wextra",
+    "-Werror",
+    "-Wshadow",
+]
 
 
-def main() -> None:
+def main() -> int:
     root = Path(__file__).resolve().parents[2]
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--source", type=Path,
-                        default=root / "termux-shared/src/main/cpp/local-socket.cpp")
+    parser.add_argument(
+        "--cxx",
+        default=os.environ.get("CXX"),
+        help="host C++23 compiler executable (default: CXX env or clang++-20/clang++-19/clang++/g++-14/g++)",
+    )
+    parser.add_argument(
+        "--analyzer",
+        default=os.environ.get("CLANGXX"),
+        help="Clang++ executable for static analysis (default: CLANGXX env or clang++-20/clang++-19/clang++)",
+    )
+    parser.add_argument(
+        "--source",
+        type=Path,
+        default=root / "termux-shared/src/main/cpp/local-socket.cpp",
+    )
     parser.add_argument("--case", choices=("close", "read"))
     args = parser.parse_args()
     if not sys.platform.startswith("linux"):
         parser.error("this harness uses Linux AF_UNIX sockets")
-    include = Path(os.environ["JAVA_HOME"]) / "include"
+
+    compiler = find_executable(
+        args.cxx,
+        ("clang++-20", "clang++-19", "clang++", "g++-14", "g++"),
+    )
+    if compiler is None:
+        parser.error(
+            f"host C++23 compiler unavailable: {args.cxx or 'clang++-20/clang++-19/clang++/g++-14/g++'}; "
+            "install clang-20 (or g++-14) and libc6-dev in the test container",
+        )
+    analyzer = find_executable(args.analyzer, ("clang++-20", "clang++-19", "clang++"))
+    if analyzer is None:
+        parser.error(
+            f"Clang++ Static Analyzer unavailable: {args.analyzer or 'clang++-20/clang++-19/clang++'}; "
+            "install clang-20 (or clang-19) in the test container",
+        )
+
+    java_home = os.environ.get("JAVA_HOME")
+    if not java_home:
+        parser.error("JAVA_HOME must select the CI Java 21 installation")
+    include = Path(java_home) / "include"
+    if not (include / "jni.h").is_file() or not (include / "linux/jni_md.h").is_file():
+        parser.error(f"JNI headers missing from JAVA_HOME: {include}")
+
     harness = root / "termux-shared/src/test/cpp"
-    source = str(args.source.resolve(strict=True)).replace("\\", "\\\\").replace('"', '\\"')
-    env = dict(os.environ, ASAN_OPTIONS="detect_leaks=1:halt_on_error=1",
-               UBSAN_OPTIONS="halt_on_error=1:print_stacktrace=1")
+    harness_source = harness / "local-socket-test.cpp"
+    source = (
+        str(args.source.resolve(strict=True)).replace("\\", "\\\\").replace('"', '\\"')
+    )
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+
+    common_cppflags = [
+        "-I" + str(harness),
+        "-I" + str(include),
+        "-I" + str(include / "linux"),
+        '-DLOCAL_SOCKET_SOURCE="' + source + '"',
+    ]
+    case_args = [args.case] if args.case else []
+
+    asan_env = dict(
+        os.environ,
+        ASAN_OPTIONS="detect_leaks=1:halt_on_error=1",
+        UBSAN_OPTIONS="halt_on_error=1:print_stacktrace=1",
+    )
+    tsan_env = dict(
+        os.environ,
+        TSAN_OPTIONS="halt_on_error=1",
+    )
+
     with tempfile.TemporaryDirectory(prefix="termux-local-sockets-") as temporary:
-        binary = str(Path(temporary) / "local-socket-test")
-        command = [os.environ.get("CXX", "g++"), "-std=c++17", "-pthread", "-g", "-O1",
-                   "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
-                   "-I" + str(harness), "-I" + str(include), "-I" + str(include / "linux"),
-                   '-DLOCAL_SOCKET_SOURCE="' + source + '"',
-                   str(harness / "local-socket-test.cpp"), "-o", binary]
-        print("+ " + shlex.join(command), flush=True)
-        subprocess.run(command, env=env, check=True, timeout=90)
-        subprocess.run([binary] + ([args.case] if args.case else []),
-                       env=env, check=True, timeout=20)
+        work = Path(temporary)
+        # 1. Clang Static Analyzer (findings fatal).
+        run(
+            [
+                analyzer,
+                *CXX23_FLAGS,
+                "-O2",
+                "--analyze",
+                "-Xanalyzer",
+                "-analyzer-output=text",
+                "-Xanalyzer",
+                "-analyzer-werror",
+                *common_cppflags,
+                str(harness_source),
+                "-o",
+                "/dev/null",
+            ],
+            env=asan_env,
+        )
+
+        # 2. Fatal ASan + UBSan build and run.
+        asan_binary = str(work / "local-socket-test-asan")
+        run(
+            [
+                compiler,
+                *CXX23_FLAGS,
+                "-pthread",
+                "-g",
+                "-O1",
+                "-fsanitize=address,undefined",
+                "-fno-sanitize-recover=all",
+                "-fno-omit-frame-pointer",
+                *common_cppflags,
+                str(harness_source),
+                "-o",
+                asan_binary,
+            ],
+            env=asan_env,
+        )
+        run([asan_binary, *case_args], env=asan_env, timeout=20)
+
+        # 3. Separate fatal TSan build and run.
+        tsan_binary = str(work / "local-socket-test-tsan")
+        run(
+            [
+                compiler,
+                *CXX23_FLAGS,
+                "-pthread",
+                "-g",
+                "-O1",
+                "-fsanitize=thread",
+                "-fno-sanitize-recover=all",
+                "-fno-omit-frame-pointer",
+                *common_cppflags,
+                str(harness_source),
+                "-o",
+                tsan_binary,
+            ],
+            env=tsan_env,
+        )
+        run([tsan_binary, *case_args], env=tsan_env, timeout=20)
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

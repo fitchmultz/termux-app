@@ -8,7 +8,7 @@ This fork adds native terminal splits, adaptive controls, per-session drafts and
 2. For user interactions, read [FOLD_WORKBENCH.md](FOLD_WORKBENCH.md). Trace splits and file staging in `app/src/main/java/com/termux/app/terminal/` (`TerminalPaneLayout.java`, `EvidenceDock.java`).
 3. For session and resource lifetimes, read [docs/OWNERSHIP.md](docs/OWNERSHIP.md). For Android process limits, boot scripts and cleanup, see [docs/ANDROID_BACKGROUND.md](docs/ANDROID_BACKGROUND.md).
 4. For offline packages, see [tools/bootstrap/README.md](tools/bootstrap/README.md). The separately signed Android companion is covered in [docs/TERMUX_API_COMPANION.md](docs/TERMUX_API_COMPANION.md).
-5. For verification workflows and signed updates, see [docs/CI_RUNNER.md](docs/CI_RUNNER.md).
+5. For verification workflows and signed updates, see [docs/CI_RUNNER.md](docs/CI_RUNNER.md). For the three-tier standards adoption record and mixed-ownership inventory, see [docs/STANDARDS.md](docs/STANDARDS.md).
 
 ## Maintenance rules
 
@@ -20,9 +20,9 @@ This fork adds native terminal splits, adaptive controls, per-session drafts and
 
 ## Fork Engineering Baseline
 
-Follow the [Agentic Engineering Baseline](https://fitchhub.com/standards/agent-baseline.md) for fork-owned changes and the [ownership contracts](docs/OWNERSHIP.md) for shared resources.
+Follow the [Agentic Engineering Baseline](https://fitchhub.com/standards/agent-baseline.md), [Python Engineering Standard](https://fitchhub.com/standards/python.md), [Strict Oxlint and Oxfmt Engineering Standard](https://fitchhub.com/standards/oxlint-oxfmt.md), and [ISO C23 Engineering Standard](https://fitchhub.com/standards/c23.md) under the three-tier upstream-fork ownership model recorded in [docs/STANDARDS.md](docs/STANDARDS.md), alongside the [ownership contracts](docs/OWNERSHIP.md) for shared resources. Keep untouched upstream files pristine.
 
-For C/JNI or local-socket changes, run both checks on Linux. A macOS skip never satisfies this requirement.
+For C/JNI or local-socket changes, run both checks on Linux (or dispatch `run_tests.yml`). A macOS `--host-only` run never satisfies this requirement.
 
 ```bash
 python3 tools/ci/check-jni-cleanup.py --sanitizers require
@@ -33,5 +33,5 @@ python3 tools/ci/check-local-sockets.py
 
 - Proactively maintain app dependencies, Gradle/AGP, Android SDK/NDK, locked bootstrap packages ([tools/bootstrap/README.md](tools/bootstrap/README.md)), and pinned GitHub Actions using verified stable releases (no unapproved prereleases or speculative churn).
 - Preserve package ID `com.termux`, prefix `/data/data/com.termux/files/usr`, `minSdk 28`, [`targetSdk 28`](docs/TARGET_SDK.md), and `arm64-v8a`-only packaging unless explicitly authorized by the owner.
-- Routine verification uses `tools/ci/local-verify.sh` on Apple Silicon macOS or Linux and automatic PR review. The Linux run includes both native checks above. On ARM64 Termux, never execute Linux `x86_64` SDK/NDK binaries.
+- Routine verification uses `tools/ci/local-verify.sh` on Linux (or `tools/ci/local-verify.sh --host-only` on Apple Silicon macOS for non-native host checks; default fails closed if Linux C/JNI harnesses cannot run) and automatic PR review. On ARM64 Termux, never execute Linux `x86_64` SDK/NDK binaries.
 - GitHub Actions workflows (`run_tests.yml`, `bootstrap_validation.yml`, `termux_api_companion.yml`, `signed_release.yml`) are manual `workflow_dispatch` gates ([docs/CI_RUNNER.md](docs/CI_RUNNER.md)). Maintenance authorization never authorizes automatic merging, release tagging/publication, or physical APK installation.

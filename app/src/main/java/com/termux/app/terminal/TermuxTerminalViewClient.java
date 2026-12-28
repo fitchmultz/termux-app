@@ -12,6 +12,7 @@ import android.widget.ListView;
 
 import com.termux.R;
 import com.termux.app.TermuxActivity;
+import com.termux.app.TermuxExecutors;
 import com.termux.shared.file.FileUtils;
 import com.termux.shared.interact.MessageDialogUtils;
 import com.termux.shared.interact.ShareUtils;
@@ -46,6 +47,8 @@ import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.RejectedExecutionException;
 
 import androidx.drawerlayout.widget.DrawerLayout;
 
@@ -56,6 +59,17 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
     final TermuxTerminalSessionActivityClient mTermuxTerminalSessionActivityClient;
 
     private PiSelectionResolver mPiSelectionResolver = new PiSelectionResolver();
+
+    private final ExecutorService mBackgroundExecutor = TermuxExecutors.newSingleDaemonExecutor("TermuxViewClientWorker");
+
+    private void runBackground(Runnable task) {
+        if (mBackgroundExecutor.isShutdown()) return;
+        try {
+            mBackgroundExecutor.execute(task);
+        } catch (RejectedExecutionException ignored) {
+            // Activity client is already shutting down.
+        }
+    }
 
     /** Keeping track of the special keys acting as Ctrl and Fn for the soft keyboard and other hardware keys. */
     boolean mVirtualControlKeyDown, mVirtualFnKeyDown;
@@ -215,6 +229,7 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
 
     public void onDestroy() {
         mPiSelectionResolver.shutdown();
+        mBackgroundExecutor.shutdown();
     }
 
     public void cancelPendingMore() {
@@ -850,7 +865,7 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
         final String transcriptText = ShellUtils.getTerminalSessionTranscriptText(session, false, true);
         if (transcriptText == null) return;
 
-        new Thread(() -> {
+        runBackground(() -> {
             // See https://github.com/termux/termux-app/issues/1166.
             String textToShare = DataUtils.getTruncatedCommandOutput(
                 transcriptText, DataUtils.TRANSACTION_SIZE_LIMIT_IN_BYTES, false, true, false).trim();
@@ -859,7 +874,7 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
                 ShareUtils.shareText(mActivity, mActivity.getString(R.string.title_share_transcript),
                     textToShare, mActivity.getString(R.string.title_share_transcript_with));
             });
-        }).start();
+        });
     }
 
     public void shareSelectedText() {
@@ -876,7 +891,7 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
         // Snapshot the mutable TerminalBuffer on the main thread that owns it before scanning URLs off-UI.
         final String text = ShellUtils.getTerminalSessionTranscriptText(session, true, true);
 
-        new Thread(() -> {
+        runBackground(() -> {
             LinkedHashSet<CharSequence> urlSet = TermuxUrlUtils.extractUrls(text);
             if (urlSet.isEmpty()) {
                 mActivity.runOnUiThread(() -> {
@@ -911,7 +926,7 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
 
                 dialog.show();
             });
-        }).start();
+        });
     }
 
     public void reportIssueFromTranscript() {
