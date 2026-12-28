@@ -1,33 +1,39 @@
 #!/usr/bin/env python3
 """Archive or restore authenticated, content-addressed bootstrap inputs."""
+
+from __future__ import annotations
+
 import argparse
 import hashlib
 import json
 import os
-from pathlib import Path
 import re
 import subprocess
 import sys
 import tarfile
 import tempfile
+from pathlib import Path
+from typing import Any
 
 HERE = Path(__file__).resolve().parent
-RELEASE = "https://github.com/fitchmultz/termux-app/releases/download/fold-bootstrap-inputs"
+RELEASE = (
+    "https://github.com/fitchmultz/termux-app/releases/download/fold-bootstrap-inputs"
+)
 RELEASE_API = "https://api.github.com/repos/fitchmultz/termux-app/releases/tags/fold-bootstrap-inputs"
 ASSETS_API = "https://api.github.com/repos/fitchmultz/termux-app/releases/assets"
 
 
-def require(condition, message):
+def require(condition: object, message: str) -> None:
     if not condition:
         raise ValueError(message)
 
 
-def sha(path):
+def sha(path: Path) -> str:
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def input_lock(lock_path):
+def input_lock(lock_path: Path) -> bytes:
     # Input snapshots predate the output ZIP pin. Reproduce the exact package-only
     # lock emitted by refresh so a new output digest never invalidates its inputs.
     data = lock_path.read_bytes()
@@ -38,102 +44,194 @@ def input_lock(lock_path):
     return (json.dumps(lock, indent=2) + "\n").encode()
 
 
-def expected_members(lock_path, profile_path):
+def expected_members(
+    lock_path: Path, profile_path: Path
+) -> tuple[dict[str, Any], str, dict[str, str]]:
     lock = json.loads(lock_path.read_text())
     profile = json.loads(profile_path.read_text())
     lock_hash = hashlib.sha256(input_lock(lock_path)).hexdigest()
     release = lock_path.with_suffix(".InRelease")
-    require(sha(profile_path) == lock["profile_sha256"], "Snapshot profile differs from lock")
-    require(sha(release) == lock["provenance"]["inrelease_sha256"], "Snapshot InRelease differs from lock")
-    inputs = set(profile["sources"].values()) | {record["SHA256"] for record in lock["packages"]}
-    require(all(re.fullmatch(r"[0-9a-f]{64}", digest) for digest in inputs), "Invalid input SHA-256")
+    require(
+        sha(profile_path) == lock["profile_sha256"],
+        "Snapshot profile differs from lock",
+    )
+    require(
+        sha(release) == lock["provenance"]["inrelease_sha256"],
+        "Snapshot InRelease differs from lock",
+    )
+    inputs = set(profile["sources"].values()) | {
+        record["SHA256"] for record in lock["packages"]
+    }
+    require(
+        all(re.fullmatch(r"[0-9a-f]{64}", digest) for digest in inputs),
+        "Invalid input SHA-256",
+    )
     members = {"inputs/" + digest: digest for digest in inputs}
-    members.update({
-        "metadata/bootstrap.lock.json": lock_hash,
-        "metadata/profile.json": lock["profile_sha256"],
-        "metadata/InRelease": lock["provenance"]["inrelease_sha256"],
-        "metadata/Packages": lock["provenance"]["index_sha256"],
-    })
+    members.update(
+        {
+            "metadata/bootstrap.lock.json": lock_hash,
+            "metadata/profile.json": lock["profile_sha256"],
+            "metadata/InRelease": lock["provenance"]["inrelease_sha256"],
+            "metadata/Packages": lock["provenance"]["index_sha256"],
+        }
+    )
     return lock, lock_hash, members
 
 
-def verify_archive(archive_path, expected, stage=None):
+def verify_archive(
+    archive_path: Path, expected: dict[str, str], stage: Path | None = None
+) -> None:
     with tarfile.open(archive_path, "r:") as archive:
         members = archive.getmembers()
         names = [member.name for member in members]
-        require(set(names) == set(expected), "Snapshot members differ from lock")
+        require(
+            len(names) == len(set(names)) and set(names) == set(expected),
+            "Snapshot members differ from lock",
+        )
         for member in members:
+            require(
+                member.isfile(), f"Snapshot member is not a regular file: {member.name}"
+            )
             digest = hashlib.sha256()
-            destination = stage / member.name.removeprefix("inputs/") if stage and member.name.startswith("inputs/") else None
-            with archive.extractfile(member) as source:
+            destination = (
+                stage / member.name.removeprefix("inputs/")
+                if stage and member.name.startswith("inputs/")
+                else None
+            )
+            source = archive.extractfile(member)
+            if source is None:
+                raise ValueError(f"Unreadable snapshot member: {member.name}")
+            with source:
                 if destination:
                     with destination.open("wb") as target:
-                        for chunk in iter(lambda: source.read(1024 * 1024), b""):
+                        while chunk := source.read(1024 * 1024):
                             digest.update(chunk)
                             target.write(chunk)
                 else:
-                    for chunk in iter(lambda: source.read(1024 * 1024), b""):
+                    while chunk := source.read(1024 * 1024):
                         digest.update(chunk)
-            require(digest.hexdigest() == expected[member.name], f"Snapshot member checksum mismatch: {member.name}")
+            require(
+                digest.hexdigest() == expected[member.name],
+                f"Snapshot member checksum mismatch: {member.name}",
+            )
 
 
-def download_public_asset(filename, temporary):
+def download_public_asset(filename: str, temporary: Path) -> None:
     """Download only through the fixed public API; the caller must verify the bytes."""
-    options = ["curl", "--disable", "--fail", "--location", "--silent", "--show-error",
-               "--proto", "=https", "--proto-redir", "=https"]
-    response = subprocess.run(options + ["--header", "Accept: application/vnd.github+json", RELEASE_API],
-                              check=True, capture_output=True, text=True)
+    options = [
+        "curl",
+        "--disable",
+        "--fail",
+        "--location",
+        "--silent",
+        "--show-error",
+        "--proto",
+        "=https",
+        "--proto-redir",
+        "=https",
+    ]
+    response = subprocess.run(
+        [*options, "--header", "Accept: application/vnd.github+json", RELEASE_API],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
     release = json.loads(response.stdout)
-    require(isinstance(release, dict) and isinstance(release.get("assets"), list),
-            "Invalid snapshot release assets")
-    matches = [asset for asset in release["assets"]
-               if isinstance(asset, dict) and asset.get("name") == filename]
-    require(len(matches) == 1, "Snapshot release must contain exactly one matching asset")
+    require(
+        isinstance(release, dict) and isinstance(release.get("assets"), list),
+        "Invalid snapshot release assets",
+    )
+    matches = [
+        asset
+        for asset in release["assets"]
+        if isinstance(asset, dict) and asset.get("name") == filename
+    ]
+    require(
+        len(matches) == 1, "Snapshot release must contain exactly one matching asset"
+    )
     asset_id = matches[0].get("id")
     require(type(asset_id) is int and asset_id > 0, "Invalid snapshot release asset ID")
     # Metadata selects an ID, never a URL/host. This public endpoint needs no token.
-    subprocess.run(options + ["--header", "Accept: application/octet-stream", "--output", str(temporary),
-                              f"{ASSETS_API}/{asset_id}"], check=True)
+    subprocess.run(
+        [
+            *options,
+            "--header",
+            "Accept: application/octet-stream",
+            "--output",
+            str(temporary),
+            f"{ASSETS_API}/{asset_id}",
+        ],
+        check=True,
+    )
 
 
-def download_archive(archive, temporary):
-    options = ["curl", "--disable", "--fail", "--location", "--silent", "--show-error",
-               "--proto", "=https", "--proto-redir", "=https"]
+def download_archive(archive: Path, temporary: Path) -> None:
+    options = [
+        "curl",
+        "--disable",
+        "--fail",
+        "--location",
+        "--silent",
+        "--show-error",
+        "--proto",
+        "=https",
+        "--proto-redir",
+        "=https",
+    ]
     try:
-        subprocess.run(options + ["--output", str(temporary), f"{RELEASE}/{archive.name}"], check=True)
+        subprocess.run(
+            [*options, "--output", str(temporary), f"{RELEASE}/{archive.name}"],
+            check=True,
+        )
     except subprocess.CalledProcessError:
         # Only a failed browser download changes transport. Checksums remain outside this
         # handler: successfully downloaded but untrusted bytes must never cause a retry.
         download_public_asset(archive.name, temporary)
 
 
-def restore(lock_path, profile_path, cache, archives):
+def restore(lock_path: Path, profile_path: Path, cache: Path, archives: Path) -> bool:
     _, lock_hash, expected = expected_members(lock_path, profile_path)
-    recorded = json.loads((HERE / "snapshots.json").read_text()).get(lock_hash)
+    snapshots = json.loads((HERE / "snapshots.json").read_text())
+    require(isinstance(snapshots, dict), "Invalid snapshot manifest")
+    recorded = snapshots.get(lock_hash)
     if recorded is None:
         return False
-    require(re.fullmatch(r"[0-9a-f]{64}", recorded), "Invalid snapshot SHA-256")
+    require(
+        isinstance(recorded, str)
+        and re.fullmatch(r"[0-9a-f]{64}", recorded) is not None,
+        "Invalid snapshot SHA-256",
+    )
     archives.mkdir(parents=True, exist_ok=True)
     archive = archives / f"bootstrap-inputs-{recorded}.tar"
     if not archive.exists() and not archive.is_symlink():
-        with tempfile.TemporaryDirectory(prefix="snapshot-download-", dir=archives) as directory:
+        with tempfile.TemporaryDirectory(
+            prefix="snapshot-download-", dir=archives
+        ) as directory:
             temporary = Path(directory) / "archive.tar"
             download_archive(archive, temporary)
             require(sha(temporary) == recorded, "Downloaded snapshot checksum mismatch")
             os.replace(temporary, archive)
-    require(archive.is_file() and sha(archive) == recorded,
-            "Snapshot archive cache checksum mismatch; remove it explicitly")
+    require(
+        archive.is_file() and sha(archive) == recorded,
+        "Snapshot archive cache checksum mismatch; remove it explicitly",
+    )
 
     cache.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="snapshot-inputs-", dir=cache) as directory:
         stage = Path(directory)
         verify_archive(archive, expected, stage)
-        inputs = [name.removeprefix("inputs/") for name in expected if name.startswith("inputs/")]
+        inputs = [
+            name.removeprefix("inputs/")
+            for name in expected
+            if name.startswith("inputs/")
+        ]
         for digest in inputs:
             target = cache / digest
             if target.exists() or target.is_symlink():
-                require(target.is_file() and sha(target) == digest,
-                        f"Checksum mismatch in cache: {target}; remove it explicitly")
+                require(
+                    target.is_file() and sha(target) == digest,
+                    f"Checksum mismatch in cache: {target}; remove it explicitly",
+                )
         for digest in inputs:
             target = cache / digest
             if not target.exists():
@@ -142,33 +240,70 @@ def restore(lock_path, profile_path, cache, archives):
     return True
 
 
-def create(lock_path, profile_path, metadata, cache, output):
+def create(
+    lock_path: Path, profile_path: Path, metadata: Path, cache: Path, output: Path
+) -> None:
     lock, _, expected = expected_members(lock_path, profile_path)
-    files = {"metadata/profile.json": profile_path,
-             "metadata/InRelease": metadata / "InRelease", "metadata/Packages": metadata / "Packages"}
-    files.update({name: cache / digest for name, digest in expected.items() if name.startswith("inputs/")})
+    files = {
+        "metadata/profile.json": profile_path,
+        "metadata/InRelease": metadata / "InRelease",
+        "metadata/Packages": metadata / "Packages",
+    }
+    files.update(
+        {
+            name: cache / digest
+            for name, digest in expected.items()
+            if name.startswith("inputs/")
+        }
+    )
     for name, path in files.items():
-        require(path.is_file() and sha(path) == expected[name],
-                f"Snapshot input missing or changed: {name}")
+        require(
+            path.is_file() and sha(path) == expected[name],
+            f"Snapshot input missing or changed: {name}",
+        )
     for record in lock["packages"]:
-        require((cache / record["SHA256"]).stat().st_size == int(record["Size"]),
-                f"Snapshot package size mismatch: {record['Package']}")
+        require(
+            (cache / record["SHA256"]).stat().st_size == int(record["Size"]),
+            f"Snapshot package size mismatch: {record['Package']}",
+        )
     with tempfile.TemporaryDirectory(prefix="snapshot-authenticate-") as directory:
         regenerated = Path(directory) / "bootstrap.lock.json"
-        subprocess.run([sys.executable, str(profile_path.parent / "bootstrap.py"), "refresh",
-                        "--metadata", str(metadata), "--cache", str(cache), "--lock", str(regenerated)], check=True)
-        require(regenerated.read_bytes() == input_lock(lock_path) and
-                regenerated.with_suffix(".InRelease").read_bytes() == lock_path.with_suffix(".InRelease").read_bytes(),
-                "Signed metadata does not reproduce the lock")
+        subprocess.run(
+            [
+                sys.executable,
+                str(profile_path.parent / "bootstrap.py"),
+                "refresh",
+                "--metadata",
+                str(metadata),
+                "--cache",
+                str(cache),
+                "--lock",
+                str(regenerated),
+            ],
+            check=True,
+        )
+        require(
+            regenerated.read_bytes() == input_lock(lock_path)
+            and regenerated.with_suffix(".InRelease").read_bytes()
+            == lock_path.with_suffix(".InRelease").read_bytes(),
+            "Signed metadata does not reproduce the lock",
+        )
 
         files["metadata/bootstrap.lock.json"] = regenerated
         write_archive(output, files, expected)
 
 
-def write_archive(output, files, expected):
+def write_archive(
+    output: Path, files: dict[str, Path], expected: dict[str, str]
+) -> None:
     stream = output.open("xb")
     try:
-        with stream, tarfile.open(fileobj=stream, mode="w", format=tarfile.USTAR_FORMAT) as archive:
+        with (
+            stream,
+            tarfile.open(
+                fileobj=stream, mode="w", format=tarfile.USTAR_FORMAT
+            ) as archive,
+        ):
             for name, path in sorted(files.items()):
                 member = tarfile.TarInfo(name)
                 member.size = path.stat().st_size
@@ -182,7 +317,7 @@ def write_archive(output, files, expected):
     print(f"Snapshot SHA-256: {sha(output)}")
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
     for command in ("create", "restore"):
@@ -199,7 +334,9 @@ def main():
     if args.command == "create":
         create(args.lock, args.profile, args.metadata, args.cache, args.output)
     elif not restore(args.lock, args.profile, args.cache, args.archives):
-        print("No archived snapshot for this lock; the original download path remains available")
+        print(
+            "No archived snapshot for this lock; the original download path remains available"
+        )
 
 
 if __name__ == "__main__":

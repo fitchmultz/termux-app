@@ -17,9 +17,50 @@ printf '%s  %s\n' 4a10391aab0b8ce1f539e82a1966693b2a6cf225972a6504ebb7ec4fa71675
 printf '%s  %s\n' 6067a81467f8f2e63379fd3d1fc1c6eb6e115f9661d3802192b365a6ceb2fb72 "$official_deb" | sha256sum -c -
 
 work="$(mktemp -d "${TMPDIR:-$PREFIX/tmp}/fold-lsof.XXXXXXXX")"
-trap 'rm -rf -- "$work"' EXIT
+staged_output=""
+child_pid=""
+cleanup() {
+    if [[ -n "$child_pid" ]]; then
+        kill -TERM -- "-$child_pid" 2>/dev/null || kill -TERM "$child_pid" 2>/dev/null || true
+        local i
+        for ((i = 0; i < 50; i++)); do
+            if ! kill -0 -- "-$child_pid" 2>/dev/null && ! kill -0 "$child_pid" 2>/dev/null; then
+                break
+            fi
+            sleep 0.1
+        done
+        kill -KILL -- "-$child_pid" 2>/dev/null || kill -KILL "$child_pid" 2>/dev/null || true
+        wait "$child_pid" 2>/dev/null || true
+        child_pid=""
+    fi
+    if [[ -n "${staged_output:-}" ]]; then
+        rm -f -- "$staged_output"
+    fi
+    rm -rf -- "$work"
+}
+trap cleanup EXIT
+trap 'cleanup; trap - EXIT; exit 130' INT
+trap 'cleanup; trap - EXIT; exit 143' TERM
+
+output_dir="$(dirname -- "$output")"
+mkdir -p -- "$output_dir"
+output_dir="$(cd -- "$output_dir" && pwd -P)"
+output="$output_dir/$(basename -- "$output")"
+staged_output="$(mktemp "$output_dir/.lsof.deb.XXXXXXXX")"
+
+run_tracked() {
+    set -m
+    "$@" &
+    child_pid=$!
+    set +m
+    local status=0
+    wait "$child_pid" || status=$?
+    child_pid=""
+    return "$status"
+}
+
 export LC_ALL=C TZ=UTC SOURCE_DATE_EPOCH=1781618586
-tar -xzf "$source_archive" -C "$work"
+run_tracked tar -xzf "$source_archive" -C "$work"
 cd "$work/lsof-4.99.7"
 patch -p1 < "$here/termux-main.patch"
 patch -p1 < "$here/termux-misc.patch"
@@ -29,7 +70,7 @@ export CC=clang
 export CFLAGS='-fstack-protector-strong -Oz -D_FILE_OFFSET_BITS=64'
 export CPPFLAGS="-I$PREFIX/include/tirpc"
 export LDFLAGS="-L$PREFIX/lib -Wl,-rpath=$PREFIX/lib -Wl,--enable-new-dtags -Wl,--as-needed -Wl,-z,relro,-z,now -Wl,--no-as-needed,-landroid-support,--as-needed"
-bash ./configure --host=aarch64-unknown-linux-android --prefix="$PREFIX" --with-libtirpc --with-selinux=no
+run_tracked bash ./configure --host=aarch64-unknown-linux-android --prefix="$PREFIX" --with-libtirpc --with-selinux=no
 # Configure records the device user and kernel in version output; identify the
 # modified build without embedding private host details.
 sed -i \
@@ -38,10 +79,10 @@ sed -i \
     -e 's/^#define LSOF_LOGNAME .*/#define LSOF_LOGNAME ""/' \
     -e 's/^#define LSOF_USER .*/#define LSOF_USER ""/' \
     -e 's/^#define LSOF_SYSINFO .*/#define LSOF_SYSINFO ""/' autotools/version.h
-make -j2 lsof liblsof.la
+run_tracked make -j2 lsof liblsof.la
 
 package="$work/package"
-dpkg-deb -R "$official_deb" "$package"
+run_tracked dpkg-deb -R "$official_deb" "$package"
 sed -i \
     -e 's/^Maintainer: .*/Maintainer: fitchmultz\/termux-app/' \
     -e 's/^Version: 4\.99\.7$/Version: 4.99.7-0fold1/' \
@@ -58,6 +99,7 @@ printf '%s\n' \
     > "$payload/share/doc/lsof/FOLD-BACKPORT"
 chmod 600 "$payload/share/doc/lsof/FOLD-BACKPORT"
 (cd "$package" && find data -type f -print0 | sort -z | xargs -0 md5sum > DEBIAN/md5sums)
-dpkg-deb --root-owner-group --build "$package" "$output"
+run_tracked dpkg-deb --root-owner-group --build "$package" "$staged_output"
+mv -- "$staged_output" "$output"
 printf 'Built %s\n' "$output"
 sha256sum "$output"

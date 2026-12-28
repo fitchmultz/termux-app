@@ -17,6 +17,9 @@ local.properties
 # Python bootstrap tooling
 __pycache__/
 
+# Node CI quality tooling
+tools/ci/node_modules/
+
 # Gradle generated files
 .gradle/
 

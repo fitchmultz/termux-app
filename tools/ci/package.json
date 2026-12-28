@@ -1,0 +1,18 @@
+{
+  "name": "termux-fold-ci-tools",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "format:check": "oxfmt --check generate-pi-kitty-fixture.mjs",
+    "lint": "oxlint --type-aware --deny-warnings generate-pi-kitty-fixture.mjs",
+    "typecheck": "tsc --noEmit",
+    "check": "npm run format:check && npm run lint && npm run typecheck"
+  },
+  "devDependencies": {
+    "@types/node": "24.10.0",
+    "oxfmt": "0.84.0",
+    "oxlint": "1.99.0",
+    "tsrs": "7.1.0",
+    "typescript": "7.1.2"
+  }
+}

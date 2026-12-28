@@ -257,6 +257,16 @@ public class FileReceiverActivity extends AppCompatActivity {
         return new File(TERMUX_RECEIVEDIR);
     }
 
+    static boolean isSafeAttachmentFileName(String attachmentFileName) {
+        if (DataUtils.isNullOrEmpty(attachmentFileName)) return false;
+        if (".".equals(attachmentFileName) || "..".equals(attachmentFileName)) return false;
+        for (int i = 0; i < attachmentFileName.length(); i++) {
+            char c = attachmentFileName.charAt(i);
+            if (c == '/' || c == '\\' || c == '\0') return false;
+        }
+        return true;
+    }
+
     /** Consumes and closes the input, including when validation or saving fails. */
     public File saveStreamWithName(InputStream in, String attachmentFileName) {
         if (mPendingInput == in) mPendingInput = null;
@@ -268,12 +278,23 @@ public class FileReceiverActivity extends AppCompatActivity {
                 return null;
             }
 
+            if (!isSafeAttachmentFileName(attachmentFileName)) {
+                showErrorDialogAndQuit("Invalid file name: " + attachmentFileName);
+                return null;
+            }
+
             if (!receiveDir.isDirectory() && !receiveDir.mkdirs()) {
                 showErrorDialogAndQuit("Cannot create directory: " + receiveDir.getAbsolutePath());
                 return null;
             }
 
             final File outFile = new File(receiveDir, attachmentFileName);
+            File canonicalReceiveDir = receiveDir.getCanonicalFile();
+            File canonicalOutFile = outFile.getCanonicalFile();
+            if (!canonicalReceiveDir.equals(canonicalOutFile.getParentFile())) {
+                showErrorDialogAndQuit("Invalid file name: " + attachmentFileName);
+                return null;
+            }
             try (FileOutputStream f = new FileOutputStream(outFile)) {
                 byte[] buffer = new byte[4096];
                 int readBytes;

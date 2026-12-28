@@ -63,6 +63,10 @@ if [ -z "$APKSIGNER" ]; then
   echo "apksigner not found under ANDROID_HOME/build-tools or PATH" >&2
   exit 1
 fi
+if [ -z "$ZIPALIGN" ]; then
+  echo "zipalign not found under ANDROID_HOME/build-tools or PATH" >&2
+  exit 1
+fi
 
 badging="$("$AAPT" dump badging "$APK")"
 grep -Fq "package: name='com.termux' versionCode='$VERSION_CODE' versionName='$VERSION_NAME'" <<<"$badging" || {
@@ -131,17 +135,10 @@ for required_so in lib/arm64-v8a/libtermux.so lib/arm64-v8a/liblocal-socket.so; 
   fi
 done
 
-if [ -n "$ZIPALIGN" ]; then
-  "$ZIPALIGN" -c -P 16 4 "$APK" >/dev/null || {
-    echo "APK failed 16 KiB zipalign check (-c -P 16 4)" >&2
-    exit 1
-  }
-elif [ -n "${CI:-}" ]; then
-  echo "zipalign not found in CI environment" >&2
+"$ZIPALIGN" -c -P 16 4 "$APK" >/dev/null || {
+  echo "APK failed 16 KiB zipalign check (-c -P 16 4)" >&2
   exit 1
-else
-  echo "Warning: zipalign not found; skipping 16 KiB alignment check" >&2
-fi
+}
 
 "$APKSIGNER" --version >/dev/null || {
   echo "apksigner failed to execute" >&2

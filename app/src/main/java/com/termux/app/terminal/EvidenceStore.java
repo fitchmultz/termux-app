@@ -7,6 +7,7 @@ import android.os.Handler;
 import android.os.Looper;
 
 import com.termux.R;
+import com.termux.app.TermuxExecutors;
 import com.termux.shared.termux.TermuxConstants;
 
 import org.json.JSONException;
@@ -20,7 +21,7 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
-import java.util.concurrent.Executors;
+import java.util.concurrent.ExecutorService;
 
 /** App-owned drafts and import work survive activity replacement; private preferences survive process death. */
 public final class EvidenceStore {
@@ -28,8 +29,9 @@ public final class EvidenceStore {
     private final SharedPreferences saved;
     private final File directory;
     private final Executor imports;
-    private static final Executor DRAFT_WRITER = Executors.newSingleThreadExecutor();
     private final Executor writer;
+    private final ExecutorService ownedImports;
+    private final ExecutorService ownedWriter;
     private final Handler main = new Handler(Looper.getMainLooper());
     private CompletableFuture<Void> lastWrite = CompletableFuture.completedFuture(null);
     // Main-thread snapshots include queued writes, so replacement views see edits immediately.
@@ -47,13 +49,21 @@ public final class EvidenceStore {
     }
 
     EvidenceStore(Context context, File directory) {
-        this(context, directory, task -> new Thread(task, "TermuxEvidenceImport").start(),
-            DRAFT_WRITER);
+        this(context, directory,
+            TermuxExecutors.newSingleDaemonExecutor("TermuxEvidenceImport"),
+            TermuxExecutors.newSingleDaemonExecutor("TermuxEvidenceDraftWriter"),
+            true);
     }
 
     EvidenceStore(Context context, File directory, Executor imports, Executor writer) {
+        this(context, directory, imports, writer, false);
+    }
+
+    private EvidenceStore(Context context, File directory, Executor imports, Executor writer, boolean ownsExecutors) {
         this.writer = writer;
         this.imports = imports;
+        this.ownedImports = ownsExecutors ? (ExecutorService) imports : null;
+        this.ownedWriter = ownsExecutors ? (ExecutorService) writer : null;
         this.context = context.getApplicationContext();
         this.directory = directory;
         saved = context.getSharedPreferences("evidence-drafts", Context.MODE_PRIVATE);
@@ -66,6 +76,11 @@ public final class EvidenceStore {
                 saved.edit().remove("import_pending").commit();
             }, writer);
         }
+    }
+
+    public void shutdown() {
+        if (ownedImports != null) ownedImports.shutdown();
+        if (ownedWriter != null) ownedWriter.shutdown();
     }
 
     /**

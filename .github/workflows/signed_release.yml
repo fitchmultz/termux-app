@@ -176,17 +176,33 @@ jobs:
           fi
           apk="${apks[0]}"
 
+          case "$(uname -m)" in
+            x86_64)
+              gh_arch='amd64'
+              gh_size='15031001'
+              gh_sha='62ccf747115ddc61237efffdde66a3c8f70ba249433dc64f70801089b59c59c8'
+              ;;
+            aarch64|arm64)
+              gh_arch='arm64'
+              gh_size='13660128'
+              gh_sha='4c3e99a50bd8b181a3fe9d69b25dd978bac768148d88f01507c6b4d1ef61a443'
+              ;;
+            *)
+              echo "Unsupported runner architecture: $(uname -m)" >&2
+              exit 1
+              ;;
+          esac
           gh_dir="$FOLD_CI_WORK/gh"
           mkdir -p "$gh_dir"
           gh_archive="$gh_dir/gh.tar.gz"
           curl --disable --fail --location --proto '=https' --proto-redir '=https' --retry 3 \
-            https://github.com/cli/cli/releases/download/v2.103.2/gh_2.103.2_linux_amd64.tar.gz \
+            "https://github.com/cli/cli/releases/download/v2.103.2/gh_2.103.2_linux_${gh_arch}.tar.gz" \
             --output "$gh_archive"
-          test "$(stat -c %s "$gh_archive")" = 15031001
-          printf '62ccf747115ddc61237efffdde66a3c8f70ba249433dc64f70801089b59c59c8  %s\n' "$gh_archive" | sha256sum -c -
+          test "$(stat -c %s "$gh_archive")" = "$gh_size"
+          printf '%s  %s\n' "$gh_sha" "$gh_archive" | sha256sum -c -
           tar -xzf "$gh_archive" -C "$gh_dir"
 
-          if "$gh_dir/gh_2.103.2_linux_amd64/bin/gh" attestation verify "$apk" \
+          if "$gh_dir/gh_2.103.2_linux_${gh_arch}/bin/gh" attestation verify "$apk" \
             --repo fitchmultz/termux-app \
             --signer-workflow fitchmultz/termux-app/.github/workflows/run_tests.yml \
             --signer-digest "$FOLD_SOURCE_COMMIT" \
@@ -361,14 +377,30 @@ jobs:
           printf 'FOLD_CI_WORK=%s\n' "$work" >> "$GITHUB_ENV"
           apt-get update
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends gnupg ca-certificates curl unzip libstdc++6
+          case "$(uname -m)" in
+            x86_64)
+              gh_arch='amd64'
+              gh_size='15031001'
+              gh_sha='62ccf747115ddc61237efffdde66a3c8f70ba249433dc64f70801089b59c59c8'
+              ;;
+            aarch64|arm64)
+              gh_arch='arm64'
+              gh_size='13660128'
+              gh_sha='4c3e99a50bd8b181a3fe9d69b25dd978bac768148d88f01507c6b4d1ef61a443'
+              ;;
+            *)
+              echo "Unsupported runner architecture: $(uname -m)" >&2
+              exit 1
+              ;;
+          esac
           gh_archive="$work/gh.tar.gz"
           curl --disable --fail --location --proto '=https' --proto-redir '=https' --retry 3 \
-            https://github.com/cli/cli/releases/download/v2.103.2/gh_2.103.2_linux_amd64.tar.gz \
+            "https://github.com/cli/cli/releases/download/v2.103.2/gh_2.103.2_linux_${gh_arch}.tar.gz" \
             --output "$gh_archive"
-          test "$(stat -c %s "$gh_archive")" = 15031001
-          printf '62ccf747115ddc61237efffdde66a3c8f70ba249433dc64f70801089b59c59c8  %s\n' "$gh_archive" | sha256sum -c -
+          test "$(stat -c %s "$gh_archive")" = "$gh_size"
+          printf '%s  %s\n' "$gh_sha" "$gh_archive" | sha256sum -c -
           tar -xzf "$gh_archive" -C "$work"
-          printf '%s/gh_2.103.2_linux_amd64/bin\n' "$work" >> "$GITHUB_PATH"
+          printf '%s/gh_2.103.2_linux_%s/bin\n' "$work" "$gh_arch" >> "$GITHUB_PATH"
       - name: Set up Java 21
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:

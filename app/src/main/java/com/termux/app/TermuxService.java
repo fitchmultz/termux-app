@@ -54,8 +54,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
-import java.util.concurrent.Executor;
-import java.util.concurrent.Executors;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -209,7 +208,7 @@ public final class TermuxService extends Service implements AppShell.AppShellCli
         return Service.START_NOT_STICKY;
     }
 
-    private static final Executor TMPDIR_CLEANUP = Executors.newSingleThreadExecutor();
+    private static final ExecutorService TMPDIR_CLEANUP = TermuxExecutors.newSingleDaemonExecutor("TermuxTmpdirCleanup");
     private static final AtomicLong TMPDIR_CLEANUP_GENERATION = new AtomicLong();
 
     @Override
@@ -371,21 +370,26 @@ public final class TermuxService extends Service implements AppShell.AppShellCli
         PowerManager.WakeLock wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, TermuxConstants.TERMUX_APP_NAME.toLowerCase(Locale.ROOT) + ":service-wakelock");
         wakeLock.acquire();
 
-        WifiManager.WifiLock wifiLock;
+        WifiManager.WifiLock wifiLock = null;
         try {
             // http://tools.android.com/tech-docs/lint-in-studio-2-3#TOC-WifiManager-Leak
             // Preserve WIFI_MODE_FULL_HIGH_PERF so Wi-Fi stays active during screen-off/background terminal sessions.
             WifiManager wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
             wifiLock = wm.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, TermuxConstants.TERMUX_APP_NAME.toLowerCase(Locale.ROOT));
             wifiLock.acquire();
+            mWakeLocks = new WakeLocks(wakeLock, wifiLock);
         } catch (Throwable t) {
-            if (wakeLock.isHeld()) {
-                wakeLock.release();
+            try {
+                if (wifiLock != null && wifiLock.isHeld()) {
+                    wifiLock.release();
+                }
+            } finally {
+                if (wakeLock.isHeld()) {
+                    wakeLock.release();
+                }
             }
             throw t;
         }
-
-        mWakeLocks = new WakeLocks(wakeLock, wifiLock);
 
         if (!PermissionUtils.checkIfBatteryOptimizationsDisabled(this)) {
             PermissionUtils.requestDisableBatteryOptimizations(this);
@@ -579,7 +583,7 @@ public final class TermuxService extends Service implements AppShell.AppShellCli
         return false;
     }
 
-    private static final Executor RESULT_WRITER = Executors.newSingleThreadExecutor();
+    private static final ExecutorService RESULT_WRITER = TermuxExecutors.newSingleDaemonExecutor("TermuxResultWriter");
     private int mPendingFileResults;
 
     // Called on main after the runner claims delivery and finishes producing output.

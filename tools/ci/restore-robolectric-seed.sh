@@ -2,14 +2,38 @@
 set -euo pipefail
 
 repository="$(mktemp -d "$FOLD_CI_WORK/robolectric-repository.XXXXXXXX")"
-trap 'rm -rf -- "$repository"' EXIT
+child_pid=""
+keep_repository=false
+cleanup() {
+    if [[ -n "$child_pid" ]]; then
+        kill "$child_pid" 2>/dev/null || true
+        wait "$child_pid" 2>/dev/null || true
+        child_pid=""
+    fi
+    if [[ "$keep_repository" != true ]]; then
+        rm -rf -- "$repository"
+    fi
+}
+trap cleanup EXIT
+trap 'keep_repository=false; cleanup; trap - EXIT; exit 130' INT
+trap 'keep_repository=false; cleanup; trap - EXIT; exit 143' TERM
+
 base='https://github.com/fitchmultz/termux-app/releases/download/ci-robolectric-cache-1.0.20'
 curl_args=(--disable --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --retry 3)
+
+run_tracked() {
+    "$@" &
+    child_pid=$!
+    local rc=0
+    wait "$child_pid" || rc=$?
+    child_pid=""
+    return "$rc"
+}
 
 fetch_verified() {
     local filename="$1" checksum="$2" directory="$3"
     mkdir -p "$directory" || exit 1
-    if ! curl "${curl_args[@]}" "$base/$filename" --output "$directory/$filename"; then
+    if ! run_tracked curl "${curl_args[@]}" "$base/$filename" --output "$directory/$filename"; then
         rm -f -- "$directory/$filename" || exit 1
         echo "::warning::$filename unavailable; normal dependency resolution remains enabled."
         return 1
@@ -49,5 +73,5 @@ if [[ "$runtime_ready" == true ]]; then
     printf 'FOLD_CI_ROBOLECTRIC_MAVEN_REPOSITORY=%s\n' "$repository" >> "$GITHUB_ENV"
 fi
 if [[ "$gradle_ready" == true || "$runtime_ready" == true ]]; then
-    trap - EXIT
+    keep_repository=true
 fi

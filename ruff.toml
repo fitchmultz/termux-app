@@ -1,0 +1,22 @@
+target-version = "py312"
+include = ["tools/bootstrap/*.py", "tools/ci/*.py"]
+
+[lint]
+# Python Engineering Standard v1.4 Appendix A; omits PT (flake8-pytest-style) because
+# this repository uses only the standard library's unittest runner (narrow tool-level exception).
+select = [
+    "F", "E", "W", "B", "I", "UP", "SIM", "ASYNC", "S", "BLE", "DTZ",
+    "T20", "RUF", "PERF", "FURB", "LOG", "G", "PIE", "RSE", "RET",
+    "TID", "PGH", "ISC001", "PLE", "PLW0120", "PLW1508", "PLW1510",
+    "C400", "C401", "C402", "ANN001", "ANN002", "ANN003", "ANN201",
+    "ANN202", "ANN204", "ANN205", "ANN206",
+]
+ignore = ["E111", "E114", "E117", "W191", "E501", "S311", "S603", "S606", "S607"]
+
+[lint.per-file-ignores]
+"tools/bootstrap/test_*.py" = ["S101", "ANN"]
+"tools/bootstrap/bootstrap.py" = ["T20"]
+"tools/bootstrap/check_payload.py" = ["T20"]
+"tools/bootstrap/smoke_android.py" = ["T20"]
+"tools/bootstrap/snapshot.py" = ["T20"]
+"tools/ci/*.py" = ["T20"]

@@ -92,6 +92,15 @@ public class FileReceiverActivityTest {
             Assert.assertNull(activity.saveStreamWithName(failed, "failed"));
             Assert.assertEquals(1, failed.reads);
             Assert.assertEquals(1, failed.closes);
+
+            for (String traversal : new String[]{"..", ".", "../escape", "sub/file", "sub\\file", "bad\0name"}) {
+                ReceivedInput rejected = new ReceivedInput();
+                Assert.assertNull("Expected rejection for " + traversal,
+                    activity.saveStreamWithName(rejected, traversal));
+                Assert.assertEquals(0, rejected.reads);
+                Assert.assertEquals(1, rejected.closes);
+            }
+            Assert.assertFalse(new File(activity.getCacheDir(), "escape").exists());
         }
     }
 

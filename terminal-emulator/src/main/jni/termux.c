@@ -372,7 +372,7 @@ static int create_subprocess(JNIEnv* env,
     struct termios tios;
     if (tcgetattr(ptm, &tios) == 0) {
         tios.c_iflag |= IUTF8;
-        tios.c_iflag &= ~(IXON | IXOFF);
+        tios.c_iflag &= ~(tcflag_t) (IXON | IXOFF);
         tcsetattr(ptm, TCSANOW, &tios);
     }
 
@@ -533,8 +533,15 @@ cleanup:
     jint process_id = (jint) procId;
     (*env)->SetIntArrayRegion(env, processIdArray, 0, 1, &process_id);
     if ((*env)->ExceptionCheck(env)) {
-        // Closing the PTY does not guarantee child termination or reap it.
         close(ptm);
+        if (procId > 0) {
+            kill(procId, SIGKILL);
+            int status = 0;
+            pid_t ret;
+            do {
+                ret = waitpid(procId, &status, 0);
+            } while (ret == -1 && errno == EINTR);
+        }
         return -1;
     }
 

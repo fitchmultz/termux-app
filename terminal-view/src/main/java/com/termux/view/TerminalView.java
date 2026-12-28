@@ -2125,6 +2125,9 @@ public final class TerminalView extends View {
                 // Recall the Runnable after mBlinkRate milliseconds only while still active and visible
                 if (reschedule && mCursorBlinker.runnable == this && isShown()) {
                     mCursorBlinker.handler.postDelayed(this, mBlinkRate);
+                } else {
+                    if (mCursorBlinker.runnable == this) mCursorBlinker.runnable = null;
+                    if (mEmulator != null) mEmulator.setCursorBlinkingEnabled(false);
                 }
             }
         }
