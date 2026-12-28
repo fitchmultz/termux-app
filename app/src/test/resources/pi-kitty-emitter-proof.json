@@ -7,8 +7,8 @@
   "sourceUrl": "https://github.com/fitchmultz/pi/blob/cd74c5a3615635c61e68c52922debcda7ed53b51/packages/tui/src/terminal-image.ts",
   "node": "v26.15.1",
   "generator": "tools/ci/generate-pi-kitty-fixture.mjs",
-  "generatorSha256": "20b37a7fd4f4de8a493c9920050de1b153d7d0766276801f4c1d50a184b643f0",
-  "scope": "Unchanged production Pi exports executed with Node >= 24; standard ANSI positions/text surround their actual graphics bytes. Native capture tests are separate and unrun at fixture generation; not a physical-device capture.",
+  "generatorSha256": "cc950225f5a1d33a66720a0690ec78c6691fafa8b0da4b462ff63821e3a8e912",
+  "scope": "Unchanged production Pi exports executed with Node >= 26; standard ANSI positions/text surround their actual graphics bytes. Native capture tests are separate and unrun at fixture generation; not a physical-device capture.",
   "capabilitySelection": "Public setCapabilities({images: 'kitty', trueColor: true, hyperlinks: false}); no terminal identity spoof",
   "input": {
     "recoveredFrom": "app/src/test/resources/pi-iterm2-preview.ansi",

@@ -25,7 +25,7 @@ Full Baseline v1.5 and matching language standards apply to all fork-owned addit
   - Verified tools: `ruff 0.17.8`, `ty 1.5.0`, `python3` (3.12+ runtime floor, 3.15.x quality interpreter).
 - **JavaScript (`tools/ci/generate-pi-kitty-fixture.mjs` — 1 file):**
   - Configs: `tools/ci/package.json`, `tools/ci/package-lock.json`, `tools/ci/tsconfig.json` (`allowJs: true`, `checkJs: true`, full v6.2 strict flags), `tools/ci/.oxlintrc.json` (v6.2 Appendix A, zero overrides beyond Appendix A), `tools/ci/.oxfmtrc.json` (v6.2 §7.1).
-  - Verified tools: Node.js 24, `oxlint 1.99.0`, `oxfmt 0.84.0`, `tsrs 7.1.0`, `typescript 7.1.2`, `@types/node 24.19.5`.
+  - Verified tools: Node.js 26, `oxlint 1.99.0`, `oxfmt 0.84.0`, `tsrs 7.1.0`, `typescript 7.1.2`, `@types/node 26.6.12`.
 - **C/C++ Host Harnesses (`tools/ci/jni_cleanup_harness.c`, `termux-shared/src/test/cpp/local-socket-test.cpp`, `termux-shared/src/test/cpp/android/log.h` — 3 files):**
   - Configs: `.clang-format` (ISO C23 v1.2 Appendix A.2), `tools/ci/check-jni-cleanup.py`, `tools/ci/check-local-sockets.py`.
   - C23 harness (`check-jni-cleanup.py`): `-std=c23 -Wall -Wextra -Werror -Wpedantic -Wswitch-enum -Wformat=2 -Wconversion -Wsign-conversion -Wshadow`, Clang Static Analyzer (`--analyze -Xanalyzer -analyzer-output=text -Xanalyzer -analyzer-werror`), fail-closed fatal ASan/UBSan (`-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer`, plus `-fsanitize=function` on Clang).

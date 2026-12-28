@@ -151,7 +151,7 @@ const decodePlacement = (value, label) => {
 };
 
 const nodeMajor = Number.parseInt(process.versions.node.split(".")[0] ?? "", 10);
-assert.ok(nodeMajor >= 24, `Use Node >= 24 native TypeScript support (found ${process.version})`);
+assert.ok(nodeMajor >= 26, `Use Node >= 26 native TypeScript support (found ${process.version})`);
 assert.equal(
   process.argv.length,
   3,
@@ -280,7 +280,7 @@ const proof = {
   generator: "tools/ci/generate-pi-kitty-fixture.mjs",
   generatorSha256: sha256(await readFile(fileURLToPath(import.meta.url))),
   scope:
-    "Unchanged production Pi exports executed with Node >= 24; standard ANSI positions/text surround their actual graphics bytes. Native capture tests are separate and unrun at fixture generation; not a physical-device capture.",
+    "Unchanged production Pi exports executed with Node >= 26; standard ANSI positions/text surround their actual graphics bytes. Native capture tests are separate and unrun at fixture generation; not a physical-device capture.",
   capabilitySelection:
     "Public setCapabilities({images: 'kitty', trueColor: true, hyperlinks: false}); no terminal identity spoof",
   input: {
