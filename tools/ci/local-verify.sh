@@ -160,8 +160,8 @@ if [ "$ACTUAL_ACTIONLINT_VERSION" != "$EXPECTED_ACTIONLINT_VERSION" ]; then
 fi
 
 NODE_MAJOR="$(node -p 'process.versions.node.split(".")[0]')"
-if [ -z "$NODE_MAJOR" ] || [ "$NODE_MAJOR" -lt 24 ]; then
-  echo "Node.js >= 24 is required for tools/ci quality checks (found $(node --version))." >&2
+if [ -z "$NODE_MAJOR" ] || [ "$NODE_MAJOR" -lt 26 ]; then
+  echo "Node.js >= 26 is required for tools/ci quality checks (found $(node --version))." >&2
   exit 1
 fi
 
