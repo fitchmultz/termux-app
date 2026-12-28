@@ -136,6 +136,13 @@ static jstring utf8_to_jstring(JNIEnv *env, const std::string& input) {
     return env->NewString(utf16.empty() ? &kEmpty : utf16.data(), static_cast<jsize>(utf16.size()));
 }
 
+static auto borrow_byte_array(JNIEnv *env, jbyteArray array, jint mode) noexcept {
+    auto release = [env, array, mode](jbyte *data) noexcept {
+        env->ReleaseByteArrayElements(array, data, mode);
+    };
+    return std::unique_ptr<jbyte, decltype(release)>(env->GetByteArrayElements(array, nullptr), release);
+}
+
 struct JniStringChars {
     JNIEnv *env;
     jstring str;
@@ -516,7 +523,7 @@ Java_com_termux_shared_net_socket_local_LocalSocketManager_createServerSocketNat
         return getJniResult(env, logTitle, -1, "createServerSocketNative(): Path passed is too long");
     }
 
-    jbyte* path = env->GetByteArrayElements(pathArray, nullptr);
+    auto path = borrow_byte_array(env, pathArray, JNI_ABORT);
     if (checkJniException(env)) return NULL;
     if (path == nullptr) {
         return getJniResult(env, logTitle, -1, "createServerSocketNative(): Path passed is null");
@@ -525,10 +532,10 @@ Java_com_termux_shared_net_socket_local_LocalSocketManager_createServerSocketNat
     struct sockaddr_un adr = {};
     adr.sun_family = AF_UNIX;
     if (chars > 0) {
-        memcpy(&adr.sun_path, path, static_cast<size_t>(chars));
+        memcpy(&adr.sun_path, path.get(), static_cast<size_t>(chars));
     }
 
-    env->ReleaseByteArrayElements(pathArray, path, JNI_ABORT);
+    path.reset();
     if (checkJniException(env)) return NULL;
 
     // Create server socket with SOCK_CLOEXEC (fallback fcntl(FD_CLOEXEC)).
@@ -640,21 +647,21 @@ Java_com_termux_shared_net_socket_local_LocalSocketManager_readNative(JNIEnv *en
     }
     if (bytes == 0) return getJniResult(env, logTitle, 0);
 
-    jbyte* data = env->GetByteArrayElements(dataArray, nullptr);
+    auto data = borrow_byte_array(env, dataArray, 0);
     if (checkJniException(env)) return NULL;
     if (data == nullptr) {
         return getJniResult(env, logTitle, -1, "readNative(): data passed is null");
     }
 
     struct timespec time = {};
-    jbyte* current = data + offset;
+    jbyte* current = data.get() + offset;
     int bytesRead = 0;
     while (bytesRead < bytes) {
         if (deadline > 0) {
             if (clock_gettime(CLOCK_REALTIME, &time) != -1) {
                 // If current time is greater than the time defined in deadline
                 if (timespec_to_milliseconds(&time) > deadline) {
-                    env->ReleaseByteArrayElements(dataArray, data, 0);
+                    data.reset();
                     if (checkJniException(env)) return NULL;
                     return getJniResult(env, logTitle, -1,
                                         "readNative(): Deadline \"" + to_string(deadline) + "\" timeout");
@@ -671,7 +678,7 @@ Java_com_termux_shared_net_socket_local_LocalSocketManager_readNative(JNIEnv *en
         if (ret == -1) {
             if (errno == EINTR) continue;
             int errnoBackup = errno;
-            env->ReleaseByteArrayElements(dataArray, data, 0);
+            data.reset();
             if (checkJniException(env)) return NULL;
             return getJniResult(env, logTitle, -1, errnoBackup, "readNative(): Failed to read on fd " + to_string(fd));
         }
@@ -685,7 +692,7 @@ Java_com_termux_shared_net_socket_local_LocalSocketManager_readNative(JNIEnv *en
         current += ret;
     }
 
-    env->ReleaseByteArrayElements(dataArray, data, 0);
+    data.reset();
     if (checkJniException(env)) return NULL;
 
     // Return success and bytes read in JniResult.intData field
@@ -715,20 +722,20 @@ Java_com_termux_shared_net_socket_local_LocalSocketManager_sendNative(JNIEnv *en
     }
     if (bytes == 0) return getJniResult(env, logTitle, 0);
 
-    jbyte* data = env->GetByteArrayElements(dataArray, nullptr);
+    auto data = borrow_byte_array(env, dataArray, JNI_ABORT);
     if (checkJniException(env)) return NULL;
     if (data == nullptr) {
         return getJniResult(env, logTitle, -1, "sendNative(): data passed is null");
     }
 
     struct timespec time = {};
-    jbyte* current = data + offset;
+    jbyte* current = data.get() + offset;
     while (bytes > 0) {
         if (deadline > 0) {
             if (clock_gettime(CLOCK_REALTIME, &time) != -1) {
                 // If current time is greater than the time defined in deadline
                 if (timespec_to_milliseconds(&time) > deadline) {
-                    env->ReleaseByteArrayElements(dataArray, data, JNI_ABORT);
+                    data.reset();
                     if (checkJniException(env)) return NULL;
                     return getJniResult(env, logTitle, -1,
                                         "sendNative(): Deadline \"" + to_string(deadline) + "\" timeout");
@@ -745,12 +752,12 @@ Java_com_termux_shared_net_socket_local_LocalSocketManager_sendNative(JNIEnv *en
         if (ret == -1) {
             if (errno == EINTR) continue;
             int errnoBackup = errno;
-            env->ReleaseByteArrayElements(dataArray, data, JNI_ABORT);
+            data.reset();
             if (checkJniException(env)) return NULL;
             return getJniResult(env, logTitle, -1, errnoBackup, "sendNative(): Failed to send on fd " + to_string(fd));
         }
         if (ret == 0) {
-            env->ReleaseByteArrayElements(dataArray, data, JNI_ABORT);
+            data.reset();
             if (checkJniException(env)) return NULL;
             return getJniResult(env, logTitle, -1, EPIPE, "sendNative(): Failed to send on fd " + to_string(fd));
         }
@@ -759,7 +766,7 @@ Java_com_termux_shared_net_socket_local_LocalSocketManager_sendNative(JNIEnv *en
         current += ret;
     }
 
-    env->ReleaseByteArrayElements(dataArray, data, JNI_ABORT);
+    data.reset();
     if (checkJniException(env)) return NULL;
 
     // Return success

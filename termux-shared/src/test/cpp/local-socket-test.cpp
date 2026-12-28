@@ -6,6 +6,7 @@
 #include <fstream>
 #include <future>
 #include <iostream>
+#include <new>
 #include <string>
 #include <thread>
 #include <vector>
@@ -23,15 +24,26 @@ static ssize_t observedRead(int fd, void *buffer, size_t length) {
     return count;
 }
 
+// Simulate an allocation failure during deadline handling while the array is borrowed.
+static thread_local bool failDeadlineCheck;
+static int checkedClockGettime(clockid_t id, timespec *value) {
+    if (failDeadlineCheck)
+        throw std::bad_alloc();
+    return ::clock_gettime(id, value);
+}
+
 #ifndef LOCAL_SOCKET_SOURCE
 #define LOCAL_SOCKET_SOURCE "../../main/cpp/local-socket.cpp"
 #endif
 #define read observedRead
+#define clock_gettime checkedClockGettime
 #include LOCAL_SOCKET_SOURCE
+#undef clock_gettime
 #undef read
 
 struct ByteArray {
     std::vector<jbyte> bytes;
+    jint releaseMode = -1;
 };
 
 struct NativeResult {
@@ -89,12 +101,17 @@ static jobject JNICALL newObjectV(JNIEnv *, jclass, jmethodID, va_list arguments
     return reinterpret_cast<jobject>(1);
 }
 static jbyte *JNICALL getByteArrayElements(JNIEnv *, jbyteArray array, jboolean *) {
-    return reinterpret_cast<ByteArray *>(array)->bytes.data();
+    auto *buffer = reinterpret_cast<ByteArray *>(array);
+    buffer->releaseMode = -1;
+    return buffer->bytes.data();
 }
 static jsize JNICALL getArrayLength(JNIEnv *, jarray array) {
     return static_cast<jsize>(reinterpret_cast<ByteArray *>(array)->bytes.size());
 }
-static void JNICALL releaseByteArrayElements(JNIEnv *, jbyteArray, jbyte *, jint) {
+static void JNICALL releaseByteArrayElements(JNIEnv *, jbyteArray array, jbyte *data, jint mode) {
+    auto *buffer = reinterpret_cast<ByteArray *>(array);
+    assert(buffer->releaseMode == -1 && data == buffer->bytes.data());
+    buffer->releaseMode = mode;
 }
 
 static JNIEnv environment() {
@@ -112,6 +129,16 @@ static JNIEnv environment() {
         };
         table.DeleteGlobalRef = [](JNIEnv *, jobject) {};
         table.DeleteLocalRef = deleteLocalRef;
+        table.ExceptionOccurred = [](JNIEnv *) -> jthrowable {
+            if (!lookupException)
+                return nullptr;
+            ++liveLocalRefs;
+            return reinterpret_cast<jthrowable>(1);
+        };
+        table.Throw = [](JNIEnv *, jthrowable) -> jint {
+            lookupException = true;
+            return JNI_OK;
+        };
         table.ThrowNew = [](JNIEnv *, jclass, const char *) -> jint {
             lookupException = true;
             return 0;
@@ -248,20 +275,38 @@ static void shortReadAndOffsetSend() {
     ByteArray output{{'1', '2', '3', '4', '5'}};
     Java_com_termux_shared_net_socket_local_LocalSocketManager_sendNative(
         &env, nullptr, nullptr, sockets[1], reinterpret_cast<jbyteArray>(&input), 1, 2, 0);
-    assert(result.retval == 0);
+    assert(result.retval == 0 && input.releaseMode == JNI_ABORT);
     // Keep the peer open: a fill-buffer read would hang waiting for a third byte.
     Java_com_termux_shared_net_socket_local_LocalSocketManager_readNative(
         &env, nullptr, nullptr, sockets[0], reinterpret_cast<jbyteArray>(&output), 1, 3, 0,
         JNI_FALSE);
-    assert(result.retval == 0 && result.data == 2);
+    assert(result.retval == 0 && result.data == 2 && output.releaseMode == 0);
     assert(output.bytes == std::vector<jbyte>({'1', 'A', 0, '4', '5'}));
     Java_com_termux_shared_net_socket_local_LocalSocketManager_readNative(
         &env, nullptr, nullptr, sockets[0], reinterpret_cast<jbyteArray>(&output), 0, 5, 1,
         JNI_FALSE);
-    assert(result.retval == -1);
+    assert(result.retval == -1 && output.releaseMode == 0);
     close(sockets[0]);
     close(sockets[1]);
     std::cout << "PASS short JNI read, offset send, NUL and deadline\n";
+}
+
+static void releaseArraysOnUnwind() {
+    JNIEnv env = environment();
+    assert(!env.ExceptionCheck());
+    ByteArray buffer{{'x'}};
+    auto array = reinterpret_cast<jbyteArray>(&buffer);
+    failDeadlineCheck = true;
+    assert(!Java_com_termux_shared_net_socket_local_LocalSocketManager_readNative(
+        &env, nullptr, nullptr, 0, array, 0, 1, 1, JNI_FALSE));
+    assert(env.ExceptionCheck() && buffer.releaseMode == 0);
+    env.ExceptionClear();
+    assert(!Java_com_termux_shared_net_socket_local_LocalSocketManager_sendNative(
+        &env, nullptr, nullptr, 0, array, 0, 1, 1));
+    assert(env.ExceptionCheck() && buffer.releaseMode == JNI_ABORT);
+    env.ExceptionClear();
+    failDeadlineCheck = false;
+    std::cout << "PASS JNI read and send release arrays on C++ unwinding\n";
 }
 
 int main(int argc, char **argv) {
@@ -331,5 +376,6 @@ int main(int argc, char **argv) {
     if (argc == 1 || std::string(argv[1]) == "read") {
         fragmentedReadStaysWithinArray();
         shortReadAndOffsetSend();
+        releaseArraysOnUnwind();
     }
 }
