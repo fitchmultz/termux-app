@@ -10,6 +10,7 @@ import com.termux.shared.termux.TermuxConstants;
 
 import java.io.BufferedWriter;
 import java.io.DataInputStream;
+import java.io.IOException;
 import java.io.OutputStreamWriter;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
@@ -33,19 +34,75 @@ public class SocketListener {
 
     private static Thread listener = null;
 
+    static final int INITIAL_RETRY_MS = 50;
+    static final int MAX_RETRY_MS = 1000;
+
     private static final String LOG_TAG = "SocketListener";
 
-    public static void createSocketListener(Application app) {
+    interface AcceptSource {
+        LocalSocket accept() throws IOException;
+    }
+
+    interface ConnectionHandler {
+        void handle(LocalSocket con) throws IOException;
+    }
+
+    interface BackoffSleeper {
+        void sleep(long millis) throws InterruptedException;
+    }
+
+    interface ErrorLogger {
+        void log(String message, Throwable error);
+    }
+
+    static void runAcceptLoop(AcceptSource source, ConnectionHandler handler,
+                              BackoffSleeper sleeper, ErrorLogger logger) {
+        int retryDelayMs = INITIAL_RETRY_MS;
+        String lastAcceptErrorKey = null;
+        while (!Thread.currentThread().isInterrupted()) {
+            final LocalSocket accepted;
+            try {
+                accepted = source.accept();
+            } catch (IOException e) {
+                if (Thread.currentThread().isInterrupted()) break;
+                String errorKey = e.getClass().getName() + ":" + e.getMessage();
+                if (retryDelayMs == INITIAL_RETRY_MS || !Objects.equals(errorKey, lastAcceptErrorKey)) {
+                    logger.log("Connection accept error", e);
+                    lastAcceptErrorKey = errorKey;
+                }
+                try {
+                    sleeper.sleep(retryDelayMs);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+                retryDelayMs = Math.min(retryDelayMs * 2, MAX_RETRY_MS);
+                continue;
+            }
+
+            retryDelayMs = INITIAL_RETRY_MS;
+            lastAcceptErrorKey = null;
+
+            if (accepted == null) break;
+
+            try (LocalSocket con = accepted) {
+                handler.handle(con);
+            } catch (IOException e) {
+                logger.log("Connection error", e);
+            }
+        }
+    }
+
+    public static synchronized void createSocketListener(Application app) {
         if (listener == null) {
             listener = new Thread(() -> {
                 try (LocalServerSocket listen = new LocalServerSocket(LISTEN_ADDRESS)) {
-                    while (true) {
-                        try (LocalSocket con = listen.accept();
-                             DataInputStream in = new DataInputStream(con.getInputStream());
+                    runAcceptLoop(listen::accept, con -> {
+                        try (DataInputStream in = new DataInputStream(con.getInputStream());
                              BufferedWriter out = new BufferedWriter(new OutputStreamWriter(con.getOutputStream()))) {
                             // only accept connections from Termux programs
                             if (con.getPeerCredentials().getUid() != app.getApplicationInfo().uid) {
-                                continue;
+                                return;
                             }
                             try {
                                 //System.out.println("connection");
@@ -227,7 +284,7 @@ public class SocketListener {
 
                                 if (err) {
                                     out.flush();
-                                    continue;
+                                    return;
                                 }
 
                                 // set the intent extras
@@ -266,15 +323,12 @@ public class SocketListener {
                                 out.flush();
                             }
                         }
-                        catch (java.io.IOException e) {
-                            Logger.logStackTraceWithMessage(LOG_TAG, "Connection error", e);
-                        }
-                    }
+                    }, Thread::sleep, (message, error) -> Logger.logStackTraceWithMessage(LOG_TAG, message, error));
                 }
                 catch (Exception e) {
                     Logger.logStackTraceWithMessage(LOG_TAG, "Error listening for connections", e);
                 }
-            });
+            }, "TermuxApiSocketListener");
             listener.start();
         }
     }

@@ -309,6 +309,27 @@ public abstract class ResultReturner {
      * Run in a separate thread, unless the context is an IntentService.
      */
     public static void returnData(Object context, final Intent intent, final ResultWriter resultWriter) {
+        returnData(context, intent, resultWriter, null);
+    }
+
+    /**
+     * Run synchronously on the caller's thread (for off-main workers that own their own lifetime).
+     */
+    public static void returnDataSync(Object context, final Intent intent, final ResultWriter resultWriter) {
+        returnDataInternal(context, intent, resultWriter, null, false);
+    }
+
+    /**
+     * Run in a separate thread, unless the context is an IntentService, invoking {@code onFinished}
+     * unconditionally when the transport attempt finishes or fails.
+     */
+    public static void returnData(Object context, final Intent intent, final ResultWriter resultWriter,
+                                  @Nullable final Runnable onFinished) {
+        returnDataInternal(context, intent, resultWriter, onFinished, shouldRunThreadForResultRunnable(context));
+    }
+
+    private static void returnDataInternal(Object context, final Intent intent, final ResultWriter resultWriter,
+                                           @Nullable final Runnable onFinished, boolean runInThread) {
         boolean returnDataCalled = intent.getBooleanExtra(__RETURN_DATA_CALLED_EXTRA, false);
         if (!returnDataCalled) {
             intent.putExtra(__RETURN_DATA_CALLED_EXTRA, true);
@@ -320,7 +341,7 @@ public abstract class ResultReturner {
 
         // Store caller function stack trace to add to exception messages thrown inside `Runnable`
         // lambda in case its run in a thread as it will not be included by default.
-        final Throwable callerStackTrace = shouldRunThreadForResultRunnable(context) ? new Exception("Called by:") : null;
+        final Throwable callerStackTrace = runInThread ? new Exception("Called by:") : null;
 
         final Runnable runnable = () -> {
             PrintWriter writer = null;
@@ -433,14 +454,33 @@ public abstract class ResultReturner {
                 } catch (Exception e) {
                     Logger.logStackTraceWithMessage(LOG_TAG, "Failed to finish", e);
                 }
+
+                if (onFinished != null) {
+                    try {
+                        onFinished.run();
+                    } catch (Exception e) {
+                        Logger.logStackTraceWithMessage(LOG_TAG, "Failed to run onFinished", e);
+                    }
+                }
             }
         };
 
-        if (shouldRunThreadForResultRunnable(context)) {
-            new Thread(runnable).start();
+        if (runInThread) {
+            try {
+                new Thread(runnable).start();
+            } catch (Throwable t) {
+                if (onFinished != null) {
+                    try {
+                        onFinished.run();
+                    } catch (Exception e) {
+                        Logger.logStackTraceWithMessage(LOG_TAG, "Failed to run onFinished", e);
+                    }
+                }
+                throw t;
+            }
         } else {
             runnable.run();
-       }
+        }
     }
 
 

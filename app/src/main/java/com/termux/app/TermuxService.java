@@ -146,6 +146,7 @@ public final class TermuxService extends Service implements AppShell.AppShellCli
     /** A self-stop can be reversed while bound. Destruction is final. */
     private enum StopRequest { NONE, USER, NOTHING_LEFT, DESTROYED }
     private StopRequest mStopRequest = StopRequest.NONE;
+    private int mLatestStartId = -1;
 
     private static final String LOG_TAG = "TermuxService";
 
@@ -169,6 +170,7 @@ public final class TermuxService extends Service implements AppShell.AppShellCli
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         Logger.logDebug(LOG_TAG, "onStartCommand");
+        mLatestStartId = startId;
 
         // A stopped service may still be bound when a new start arrives.
         runStartForeground();
@@ -196,9 +198,11 @@ public final class TermuxService extends Service implements AppShell.AppShellCli
                 case TERMUX_SERVICE.ACTION_SERVICE_EXECUTE:
                     Logger.logDebug(LOG_TAG, "ACTION_SERVICE_EXECUTE intent received");
                     actionServiceExecute(intent);
+                    updateNotification();
                     break;
                 default:
                     Logger.logError(LOG_TAG, "Invalid action: \"" + action + "\"");
+                    updateNotification();
                     break;
             }
         }
@@ -267,11 +271,20 @@ public final class TermuxService extends Service implements AppShell.AppShellCli
         stopForeground(STOP_FOREGROUND_REMOVE);
     }
 
-    /** Request to stop service. */
-    private void requestStopService() {
+    /** Request to stop service. Returns false if an automatic stop was deferred for a queued start. */
+    private boolean requestStopService(boolean explicitExit) {
         Logger.logDebug(LOG_TAG, "Requesting to stop service");
+        if (!explicitExit && mLatestStartId >= 0) {
+            if (!stopSelfResult(mLatestStartId)) {
+                Logger.logDebug(LOG_TAG, "Deferring service stop because a newer start is queued after startId=" + mLatestStartId);
+                return false;
+            }
+            runStopForeground();
+            return true;
+        }
         runStopForeground();
         stopSelf();
+        return true;
     }
 
     /** Process action to stop service. */
@@ -373,7 +386,8 @@ public final class TermuxService extends Service implements AppShell.AppShellCli
         WifiManager.WifiLock wifiLock = null;
         try {
             // http://tools.android.com/tech-docs/lint-in-studio-2-3#TOC-WifiManager-Leak
-            // Preserve WIFI_MODE_FULL_HIGH_PERF so Wi-Fi stays active during screen-off/background terminal sessions.
+            // WIFI_MODE_FULL_HIGH_PERF was deprecated in API 34 and is mapped by Android 14+ to
+            // WIFI_MODE_FULL_LOW_LATENCY; keep the existing lock mode here for compatibility.
             WifiManager wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
             wifiLock = wm.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, TermuxConstants.TERMUX_APP_NAME.toLowerCase(Locale.ROOT));
             wifiLock.acquire();
@@ -406,6 +420,8 @@ public final class TermuxService extends Service implements AppShell.AppShellCli
         WakeLocks wakeLocks = mWakeLocks;
         if (wakeLocks == null) {
             Logger.logDebug(LOG_TAG, "Ignoring releasing WakeLocks since none are already held");
+            if (updateNotification)
+                updateNotification();
             return;
         }
 
@@ -1003,8 +1019,15 @@ public final class TermuxService extends Service implements AppShell.AppShellCli
         boolean exiting = mStopRequest == StopRequest.USER;
         if ((exiting || mWakeLocks == null) && mShellManager.mTermuxSessions.isEmpty() && mShellManager.mTermuxTasks.isEmpty()) {
             if (mPendingFileResults != 0) return;
-            if (!exiting) mStopRequest = StopRequest.NOTHING_LEFT;
-            if (mForegroundState != null) requestStopService();
+            if (exiting) {
+                if (mForegroundState != null) requestStopService(true);
+            } else if (mForegroundState != null) {
+                if (requestStopService(false)) {
+                    mStopRequest = StopRequest.NOTHING_LEFT;
+                }
+            } else {
+                mStopRequest = StopRequest.NOTHING_LEFT;
+            }
         } else if (mForegroundState == null) {
             // Undo stopSelf() as well as stopForeground(), so the last unbind won't end this session.
             startForegroundService(new Intent(this, TermuxService.class));

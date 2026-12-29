@@ -50,8 +50,27 @@ public class LocationAPI {
 
         protected static final String LOG_TAG = "LocationService";
 
+        private final Object stateLock = new Object();
+        private int activeRequests = 0;
+        private int latestStartId = -1;
+
         public LocationService() {
             super();
+        }
+
+        protected void finishRequest() {
+            synchronized (stateLock) {
+                if (activeRequests > 0) {
+                    activeRequests--;
+                }
+                if (activeRequests == 0) {
+                    if (latestStartId >= 0) {
+                        stopSelfResult(latestStartId);
+                    } else {
+                        stopSelf();
+                    }
+                }
+            }
         }
 
         @Override
@@ -65,9 +84,23 @@ public class LocationAPI {
             super.onCreate();
         }
 
+        protected HandlerThread createLocationThread() {
+            return new HandlerThread("BackgroundLocationThread");
+        }
+
         @Override
         public int onStartCommand(Intent intent, int flags, int startId) {
             Logger.logDebug(LOG_TAG, "onStartCommand");
+
+            synchronized (stateLock) {
+                latestStartId = startId;
+                activeRequests++;
+            }
+
+            if (intent == null) {
+                finishRequest();
+                return Service.START_NOT_STICKY;
+            }
 
             ResultReturner.returnData(this, intent, new ResultJsonWriter() {
             @RequiresPermission(Manifest.permission.ACCESS_FINE_LOCATION)
@@ -148,38 +181,41 @@ public class LocationAPI {
                         };
                         locationMonitorStore.locationListener = locationListener;
 
-                        HandlerThread locationThread = new HandlerThread("BackgroundLocationThread");
+                        HandlerThread locationThread = createLocationThread();
                         locationThread.start();
 
                         try {
-                            if (REQUEST_ONCE.equals(request)) {
-                                manager.requestSingleUpdate(provider, locationListener, locationThread.getLooper());
-                            } else {
-                                manager.requestLocationUpdates(provider, 5000, 1.f, locationListener, locationThread.getLooper());
-                            }
-                        } catch (Throwable t) {
-                            out.beginObject().name("API_ERROR").value("Failed to request location:\n" + Logger.getStackTraceString(t)).endObject();
-                            return;
-                        }
-
-                        try {
-                            // Wait up to 30 seconds for `updates` request, or if `once` request
-                            // received a response and counted down from initial 1 to 0.
-                            latch.await(30, TimeUnit.SECONDS);
-                        } catch (InterruptedException e) {
-                        } finally {
-                            synchronized (out) {
-                                if (REQUEST_UPDATES.equals(request) && locationMonitorStore.responseReceived) {
-                                    try {
-                                        out.endArray();
-                                    } catch (IOException e) {
-                                        Logger.logStackTraceWithMessage(LOG_TAG, "Failed to end output location updates array", e);
-                                    }
+                            try {
+                                if (REQUEST_ONCE.equals(request)) {
+                                    manager.requestSingleUpdate(provider, locationListener, locationThread.getLooper());
+                                } else {
+                                    manager.requestLocationUpdates(provider, 5000, 1.f, locationListener, locationThread.getLooper());
                                 }
-
-                                cleanUpLocationUpdates(manager, locationMonitorStore);
+                            } catch (Throwable t) {
+                                out.beginObject().name("API_ERROR").value("Failed to request location:\n" + Logger.getStackTraceString(t)).endObject();
+                                return;
                             }
 
+                            try {
+                                // Wait up to 30 seconds for `updates` request, or if `once` request
+                                // received a response and counted down from initial 1 to 0.
+                                latch.await(30, TimeUnit.SECONDS);
+                            } catch (InterruptedException e) {
+                                Thread.currentThread().interrupt();
+                            } finally {
+                                synchronized (out) {
+                                    if (REQUEST_UPDATES.equals(request) && locationMonitorStore.responseReceived) {
+                                        try {
+                                            out.endArray();
+                                        } catch (IOException e) {
+                                            Logger.logStackTraceWithMessage(LOG_TAG, "Failed to end output location updates array", e);
+                                        }
+                                    }
+
+                                    cleanUpLocationUpdates(manager, locationMonitorStore);
+                                }
+                            }
+                        } finally {
                             try {
                                 locationThread.quitSafely();
                             } catch (Throwable t) {
@@ -195,7 +231,7 @@ public class LocationAPI {
                                     + "' supported").endObject();
                 }
             }
-        });
+        }, this::finishRequest);
 
             return Service.START_NOT_STICKY;
         }
