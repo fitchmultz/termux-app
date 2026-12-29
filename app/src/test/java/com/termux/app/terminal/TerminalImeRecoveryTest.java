@@ -415,6 +415,47 @@ public class TerminalImeRecoveryTest extends TerminalImeComposingFixture {
         }
     }
 
+    @Test public void emptyStaleCallbacksDoNotRestartReplacementOrArmTapRecovery() {
+        controller.windowFocusChanged(true);
+        InputConnection c1 = terminal.onCreateInputConnection(new EditorInfo());
+        InputConnection c2 = terminal.onCreateInputConnection(new EditorInfo());
+        RecordingImm.clear();
+
+        // Empty cleanup callbacks from stale C1 before C2's first write must not recover or arm tap retry.
+        assertFalse(c1.finishComposingText());
+        assertFalse(c1.commitText("", 1));
+        assertFalse(c1.setComposingText("", 1));
+        assertFalse(c1.deleteSurroundingText(0, 0));
+        assertFalse(c1.deleteSurroundingTextInCodePoints(0, 0));
+        assertFalse(c1.sendKeyEvent(null));
+        idle();
+        assertTrue("Empty stale callbacks must not restart healthy C2", RecordingImm.restarts.isEmpty());
+
+        tap(terminal);
+        idle();
+        assertTrue("Empty stale callbacks must not arm tap recovery", RecordingImm.restarts.isEmpty());
+
+        // Real stale input on C1 still triggers one-shot recovery without hurting C2.
+        assertFalse(c1.commitText("x", 1));
+        idle();
+        assertEquals(1, RecordingImm.restarts.size());
+        assertSame(terminal, RecordingImm.restarts.get(0));
+        assertTrue(c2.commitText("ok", 1));
+        assertEquals("ok", received(session));
+
+        // Non-empty stale finishComposingText() also still counts as real unaccepted input.
+        InputConnection c3 = terminal.onCreateInputConnection(new EditorInfo());
+        assertTrue(c3.setComposingText("buf", 1));
+        InputConnection c4 = terminal.onCreateInputConnection(new EditorInfo());
+        RecordingImm.clear();
+        assertFalse(c3.finishComposingText());
+        idle();
+        assertEquals(1, RecordingImm.restarts.size());
+        assertSame(terminal, RecordingImm.restarts.get(0));
+        assertTrue(c4.commitText("!", 1));
+        assertEquals("!", received(session));
+    }
+
     @Test public void singleTapUpOnFocusedTerminalWithInvalidatedConnectionRequestsRestart() {
         controller.windowFocusChanged(true);
         InputConnection old = terminal.onCreateInputConnection(new EditorInfo());

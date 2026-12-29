@@ -843,7 +843,7 @@ public final class TerminalView extends View {
                     }
                     return true;
                 }
-                recoverStaleConnection();
+                if (confirmsWrite) recoverStaleConnection();
                 return false;
             }
 
