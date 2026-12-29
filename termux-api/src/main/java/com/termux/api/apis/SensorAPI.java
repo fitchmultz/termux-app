@@ -639,6 +639,13 @@ public class SensorAPI {
 
             protected void runSession() throws IOException, JSONException {
                 try (LocalSocket outputSocket = new LocalSocket()) {
+                    // Even if cancelled before connect(), connect once and close immediately so
+                    // termux-api CLI accept() receives clean EOF instead of blocking forever.
+                    outputSocket.connect(ResultReturner.getApiLocalSocketAddress(
+                            ResultReturner.context, "output", this.outputSocketAddress));
+                    if (stopped.get() || isInterrupted()) {
+                        return;
+                    }
                     attachActiveOutput(new ActiveOutput() {
                         @Override
                         public void shutdownOutput() throws IOException {
@@ -658,8 +665,6 @@ public class SensorAPI {
                     if (stopped.get() || isInterrupted()) {
                         return;
                     }
-                    outputSocket.connect(ResultReturner.getApiLocalSocketAddress(
-                            ResultReturner.context, "output", this.outputSocketAddress));
 
                     try (PrintWriter writer = new PrintWriter(outputSocket.getOutputStream())) {
                         writeLoop(writer);
@@ -671,16 +676,8 @@ public class SensorAPI {
 
             @Override
             public void run() {
-                if (stopped.get() || isInterrupted()) {
-                    isRunning = false;
-                    closeActiveOutput();
-                    if (finishListener != null) {
-                        finishListener.onFinished(this);
-                    }
-                    return;
-                }
-                isRunning = true;
                 counter = 0;
+                isRunning = !stopped.get() && !isInterrupted();
 
                 try {
                     runSession();

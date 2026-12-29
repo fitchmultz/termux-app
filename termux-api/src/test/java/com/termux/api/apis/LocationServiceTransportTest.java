@@ -3,7 +3,10 @@ package com.termux.api.apis;
 import android.Manifest;
 import android.app.Application;
 import android.app.IntentService;
+import android.content.Context;
 import android.content.Intent;
+import android.hardware.Sensor;
+import android.hardware.SensorManager;
 import android.net.LocalSocket;
 import android.net.LocalSocketAddress;
 
@@ -18,11 +21,14 @@ import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
 import org.robolectric.annotation.Implementation;
 import org.robolectric.annotation.Implements;
+import org.robolectric.shadows.ShadowSensor;
+import org.robolectric.shadows.ShadowSensorManager;
 import org.robolectric.util.ReflectionHelpers;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -87,6 +93,7 @@ public class LocationServiceTransportTest {
     @After
     public void tearDown() {
         BlockingLocalSocketShadow.reset();
+        SensorAPI.SensorReaderService.writerFactory = SensorAPI.SensorReaderService.SensorOutputWriter::new;
         SensorAPI.SensorReaderService.cleanup();
         MediaPlayerAPI.MediaPlayerService.cleanUpMediaPlayer();
     }
@@ -96,16 +103,24 @@ public class LocationServiceTransportTest {
         static final Map<String, CountDownLatch> connectEnteredBySocket = new ConcurrentHashMap<>();
         static final Map<String, CountDownLatch> releaseConnectBySocket = new ConcurrentHashMap<>();
         static final Map<String, Thread> workerThreadBySocket = new ConcurrentHashMap<>();
+        static final Map<String, AtomicInteger> connectCountBySocket = new ConcurrentHashMap<>();
+        static final Map<String, AtomicInteger> closeCountBySocket = new ConcurrentHashMap<>();
+        static final Map<String, ByteArrayOutputStream> outputBySocket = new ConcurrentHashMap<>();
         static volatile CountDownLatch connectEntered;
         static volatile CountDownLatch releaseConnect;
         static volatile boolean failOnConnect;
         static final AtomicReference<Thread> workerThread = new AtomicReference<>();
         static final AtomicReference<ByteArrayOutputStream> capturedOutput = new AtomicReference<>();
 
+        private String connectedName;
+
         static void reset() {
             connectEnteredBySocket.clear();
             releaseConnectBySocket.clear();
             workerThreadBySocket.clear();
+            connectCountBySocket.clear();
+            closeCountBySocket.clear();
+            outputBySocket.clear();
             connectEntered = null;
             releaseConnect = null;
             failOnConnect = false;
@@ -116,6 +131,8 @@ public class LocationServiceTransportTest {
         @Implementation
         protected void connect(LocalSocketAddress endpoint) throws IOException {
             String name = endpoint != null ? endpoint.getName() : "";
+            connectedName = name;
+            connectCountBySocket.computeIfAbsent(name, k -> new AtomicInteger()).incrementAndGet();
             workerThread.set(Thread.currentThread());
             workerThreadBySocket.put(name, Thread.currentThread());
             CountDownLatch entered = connectEnteredBySocket.getOrDefault(name, connectEntered);
@@ -136,17 +153,26 @@ public class LocationServiceTransportTest {
             if (failOnConnect) {
                 throw new IOException("Simulated connect failure");
             }
-            capturedOutput.set(new ByteArrayOutputStream());
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            outputBySocket.put(name, out);
+            capturedOutput.set(out);
         }
 
         @Implementation
         protected OutputStream getOutputStream() {
+            if (connectedName != null) {
+                return outputBySocket.computeIfAbsent(connectedName, k -> new ByteArrayOutputStream());
+            }
             ByteArrayOutputStream out = capturedOutput.get();
             return out != null ? out : new ByteArrayOutputStream();
         }
 
         @Implementation
-        protected void close() {}
+        protected void close() {
+            if (connectedName != null) {
+                closeCountBySocket.computeIfAbsent(connectedName, k -> new AtomicInteger()).incrementAndGet();
+            }
+        }
     }
 
     public static class InstrumentedSensorService extends SensorAPI.SensorReaderService {
@@ -395,6 +421,116 @@ public class LocationServiceTransportTest {
             Thread worker = BlockingLocalSocketShadow.workerThread.get();
             if (worker != null) {
                 worker.join(3000);
+            }
+        }
+    }
+
+    @Test
+    @Config(shadows = BlockingLocalSocketShadow.class)
+    public void sensorWriterCancelledBeforeRunStillConnectsAndClosesCleanly() throws Exception {
+        Application app = RuntimeEnvironment.getApplication();
+        ResultReturner.setContext(app);
+
+        SensorManager sensorManager = (SensorManager) app.getSystemService(Context.SENSOR_SERVICE);
+        ShadowSensorManager shadowSensorManager = shadowOf(sensorManager);
+        Sensor accelerometer = ShadowSensor.newInstance(Sensor.TYPE_ACCELEROMETER);
+        ReflectionHelpers.setField(accelerometer, "mName", "Goldfish Accelerometer");
+        shadowSensorManager.addSensor(accelerometer);
+
+        CountDownLatch writer1EnteredRun = new CountDownLatch(1);
+        CountDownLatch allowWriter1Run = new CountDownLatch(1);
+        AtomicReference<SensorAPI.SensorReaderService.SensorOutputWriter> writer1Ref = new AtomicReference<>();
+
+        SensorAPI.SensorReaderService.writerFactory = addr -> {
+            SensorAPI.SensorReaderService.SensorOutputWriter w =
+                new SensorAPI.SensorReaderService.SensorOutputWriter(addr) {
+                    @Override
+                    public void run() {
+                        writer1EnteredRun.countDown();
+                        boolean interrupted = false;
+                        while (true) {
+                            try {
+                                if (allowWriter1Run.await(5, TimeUnit.SECONDS)) {
+                                    break;
+                                }
+                                throw new AssertionError("allowWriter1Run latch never opened");
+                            } catch (InterruptedException e) {
+                                interrupted = true;
+                            }
+                        }
+                        if (interrupted) {
+                            Thread.currentThread().interrupt();
+                        }
+                        super.run();
+                    }
+                };
+            writer1Ref.set(w);
+            return w;
+        };
+
+        InstrumentedSensorService service = Robolectric.buildService(InstrumentedSensorService.class).create().get();
+        CountDownLatch req2Connected = new CountDownLatch(1);
+        BlockingLocalSocketShadow.connectEnteredBySocket.put("sensor-preconn-2", req2Connected);
+        try {
+            // Request 1: finite sensor command gated before writer.run() connects.
+            Intent firstReq = new Intent("sensors")
+                .putExtra("sensors", "Goldfish")
+                .putExtra("limit", 1)
+                .putExtra("delay", 100)
+                .putExtra("socket_output", "sensor-preconn-1");
+            service.onStartCommand(firstReq, 0, 1);
+
+            assertTrue("First writer must enter run() gate", writer1EnteredRun.await(3, TimeUnit.SECONDS));
+            SensorAPI.SensorReaderService.SensorOutputWriter writer1 = writer1Ref.get();
+            assertNotNull(writer1);
+
+            // Request 2: non-matching sensor request interrupts writer1 before it ever connects.
+            Intent secondReq = new Intent("sensors")
+                .putExtra("sensors", "nonexistent-sensor")
+                .putExtra("socket_output", "sensor-preconn-2");
+            service.onStartCommand(secondReq, 0, 2);
+
+            assertTrue("Second request must connect to its output socket",
+                req2Connected.await(3, TimeUnit.SECONDS));
+            Thread req2Worker = BlockingLocalSocketShadow.workerThreadBySocket.get("sensor-preconn-2");
+            assertNotNull(req2Worker);
+            req2Worker.join(3000);
+            assertFalse("Second request transport thread must exit cleanly", req2Worker.isAlive());
+
+            // Release gated writer1 so it completes pre-connect cancellation teardown.
+            allowWriter1Run.countDown();
+            writer1.join(3000);
+            assertFalse("Cancelled writer1 thread must exit cleanly", writer1.isAlive());
+
+            AtomicInteger connects1 = BlockingLocalSocketShadow.connectCountBySocket.get("sensor-preconn-1");
+            AtomicInteger closes1 = BlockingLocalSocketShadow.closeCountBySocket.get("sensor-preconn-1");
+            ByteArrayOutputStream out1 = BlockingLocalSocketShadow.outputBySocket.get("sensor-preconn-1");
+            assertEquals("Cancelled pre-connect writer must still connect once so CLI accept() does not hang",
+                1, connects1 != null ? connects1.get() : 0);
+            assertTrue("Cancelled pre-connect writer must close its output socket for clean EOF",
+                closes1 != null && closes1.get() >= 1);
+            assertEquals("Cancelled pre-connect writer must write zero bytes",
+                0, out1 != null ? out1.size() : 0);
+
+            ByteArrayOutputStream out2 = BlockingLocalSocketShadow.outputBySocket.get("sensor-preconn-2");
+            assertNotNull(out2);
+            assertTrue("Second request must receive no-valid-sensors message",
+                out2.toString(StandardCharsets.UTF_8.name()).contains("No valid sensors were registered!"));
+
+            assertNull("outputWriter must remain cleared", SensorAPI.SensorReaderService.outputWriter);
+            assertFalse("Sensor listener must not remain registered",
+                shadowSensorManager.hasListener(SensorAPI.SensorReaderService.sensorEventListener));
+            assertTrue("Service must stop cleanly without leaking",
+                shadowOf(service).isStoppedBySelf());
+        } finally {
+            allowWriter1Run.countDown();
+            SensorAPI.SensorReaderService.SensorOutputWriter w1 = writer1Ref.get();
+            if (w1 != null) {
+                w1.join(3000);
+            }
+            Thread w2 = BlockingLocalSocketShadow.workerThreadBySocket.get("sensor-preconn-2");
+            if (w2 != null) {
+                w2.join(3000);
             }
         }
     }
