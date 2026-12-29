@@ -22,6 +22,8 @@ defaults:
 
 env:
   SHELL: /bin/bash
+  LANG: C.UTF-8
+  LC_ALL: C.UTF-8
 
 concurrency:
   group: bootstrap-validation-${{ github.ref }}

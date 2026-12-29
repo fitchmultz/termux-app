@@ -33,6 +33,8 @@ defaults:
 
 env:
   SHELL: /bin/bash
+  LANG: C.UTF-8
+  LC_ALL: C.UTF-8
   JDK_VERSION: '25'
   SIGNED_APK: Termux-API-0.54.1-fold.2.apk
   FOLD_CERT: 221f36cca6e32ee1666bb210046654b26900cd9ea98c2155d0cbe66102060437
