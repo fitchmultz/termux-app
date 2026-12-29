@@ -67,6 +67,7 @@ public class SensorAPI {
 
         private int latestStartId = -1;
         private int inFlightCommands = 0;
+        private int activeWriters = 0;
         private boolean destroyed = false;
 
         // prevent concurrent modifications w/ sensor readout
@@ -178,7 +179,8 @@ public class SensorAPI {
 
         private static void stopServiceIfIdleLocked() {
             SensorReaderService current = activeService;
-            if (outputWriter == null && current != null && !current.destroyed && current.inFlightCommands == 0) {
+            if (outputWriter == null && current != null && !current.destroyed
+                    && current.inFlightCommands == 0 && current.activeWriters == 0) {
                 if (current.latestStartId >= 0) {
                     current.stopSelfResult(current.latestStartId);
                 } else {
@@ -189,15 +191,23 @@ public class SensorAPI {
 
         static void onWriterFinished(SensorOutputWriter finishedWriter) {
             synchronized (STATE_LOCK) {
-                if (outputWriter != finishedWriter) {
-                    return;
+                SensorReaderService owner = finishedWriter != null ? finishedWriter.ownerService : null;
+                if (finishedWriter != null && !finishedWriter.finishAccounted) {
+                    finishedWriter.finishAccounted = true;
+                    if (owner != null && owner.activeWriters > 0) {
+                        owner.activeWriters--;
+                    }
                 }
-                outputWriter = null;
-                if (sensorManager != null) {
-                    sensorManager.unregisterListener(sensorEventListener);
-                    sensorManager = null;
+                if (outputWriter == finishedWriter) {
+                    outputWriter = null;
+                    if (sensorManager != null) {
+                        sensorManager.unregisterListener(sensorEventListener);
+                        sensorManager = null;
+                    }
                 }
-                stopServiceIfIdleLocked();
+                if (owner == null || (!owner.destroyed && activeService == owner)) {
+                    stopServiceIfIdleLocked();
+                }
             }
         }
 
@@ -378,6 +388,10 @@ public class SensorAPI {
                         writerToStop = outputWriter;
                         outputWriter = createSensorOutputWriter(intent);
                         writerToStart = outputWriter;
+                        if (activeService != null && !activeService.destroyed) {
+                            writerToStart.ownerService = activeService;
+                            activeService.activeWriters++;
+                        }
                     }
                 }
                 if (writerToStop != null) {
@@ -526,6 +540,8 @@ public class SensorAPI {
             protected int limit = DEFAULT_LIMIT;
             protected SocketWriterErrorListener errorListener;
             private WriterFinishListener finishListener;
+            SensorReaderService ownerService;
+            private boolean finishAccounted;
 
 
             public SensorOutputWriter(String outputSocketAddress, int delay) {

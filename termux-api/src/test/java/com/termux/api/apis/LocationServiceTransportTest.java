@@ -497,6 +497,9 @@ public class LocationServiceTransportTest {
             req2Worker.join(3000);
             assertFalse("Second request transport thread must exit cleanly", req2Worker.isAlive());
 
+            assertFalse("Service must stay alive until cancelled writer1 finishes connecting and closing",
+                shadowOf(service).isStoppedBySelf());
+
             // Release gated writer1 so it completes pre-connect cancellation teardown.
             allowWriter1Run.countDown();
             writer1.join(3000);
@@ -531,6 +534,87 @@ public class LocationServiceTransportTest {
             Thread w2 = BlockingLocalSocketShadow.workerThreadBySocket.get("sensor-preconn-2");
             if (w2 != null) {
                 w2.join(3000);
+            }
+        }
+    }
+
+    @Test
+    @Config(shadows = BlockingLocalSocketShadow.class)
+    public void sensorDestroyedInstanceWriterFinishDoesNotAffectReplacementInstance() throws Exception {
+        Application app = RuntimeEnvironment.getApplication();
+        ResultReturner.setContext(app);
+
+        SensorManager sensorManager = (SensorManager) app.getSystemService(Context.SENSOR_SERVICE);
+        ShadowSensorManager shadowSensorManager = shadowOf(sensorManager);
+        Sensor accelerometer = ShadowSensor.newInstance(Sensor.TYPE_ACCELEROMETER);
+        ReflectionHelpers.setField(accelerometer, "mName", "Goldfish Accelerometer");
+        shadowSensorManager.addSensor(accelerometer);
+
+        CountDownLatch writer1EnteredRun = new CountDownLatch(1);
+        CountDownLatch allowWriter1Run = new CountDownLatch(1);
+        AtomicReference<SensorAPI.SensorReaderService.SensorOutputWriter> writer1Ref = new AtomicReference<>();
+
+        SensorAPI.SensorReaderService.writerFactory = addr -> {
+            if ("sensor-old-inst".equals(addr)) {
+                SensorAPI.SensorReaderService.SensorOutputWriter w =
+                    new SensorAPI.SensorReaderService.SensorOutputWriter(addr) {
+                        @Override
+                        public void run() {
+                            writer1EnteredRun.countDown();
+                            boolean interrupted = false;
+                            while (true) {
+                                try {
+                                    if (allowWriter1Run.await(5, TimeUnit.SECONDS)) {
+                                        break;
+                                    }
+                                    throw new AssertionError("allowWriter1Run latch never opened");
+                                } catch (InterruptedException e) {
+                                    interrupted = true;
+                                }
+                            }
+                            if (interrupted) {
+                                Thread.currentThread().interrupt();
+                            }
+                            super.run();
+                        }
+                    };
+                writer1Ref.set(w);
+                return w;
+            }
+            return new SensorAPI.SensorReaderService.SensorOutputWriter(addr);
+        };
+
+        InstrumentedSensorService service1 = Robolectric.buildService(InstrumentedSensorService.class).create().get();
+        InstrumentedSensorService service2 = null;
+        try {
+            Intent req1 = new Intent("sensors")
+                .putExtra("sensors", "Goldfish")
+                .putExtra("limit", 1)
+                .putExtra("delay", 100)
+                .putExtra("socket_output", "sensor-old-inst");
+            service1.onStartCommand(req1, 0, 1);
+            assertTrue("Old instance writer must enter run() gate", writer1EnteredRun.await(3, TimeUnit.SECONDS));
+
+            // Destroy instance 1 while writer1 is still blocked pre-connect, then create idle replacement instance 2.
+            service1.onDestroy();
+            service2 = Robolectric.buildService(InstrumentedSensorService.class).create().get();
+
+            // Release old writer1; its late onWriterFinished must account only to destroyed service1 and NEVER stop service2.
+            allowWriter1Run.countDown();
+            SensorAPI.SensorReaderService.SensorOutputWriter writer1 = writer1Ref.get();
+            assertNotNull(writer1);
+            writer1.join(3000);
+            assertFalse(writer1.isAlive());
+
+            assertEquals("Destroyed instance 1 activeWriters must drop to 0",
+                0, (int) ReflectionHelpers.getField(service1, "activeWriters"));
+            assertFalse("Late writer finish from destroyed instance 1 must NOT stop replacement instance 2",
+                shadowOf(service2).isStoppedBySelf());
+        } finally {
+            allowWriter1Run.countDown();
+            SensorAPI.SensorReaderService.SensorOutputWriter w1 = writer1Ref.get();
+            if (w1 != null) {
+                w1.join(3000);
             }
         }
     }
