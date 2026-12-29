@@ -9,7 +9,7 @@ Android commands such as `termux-battery-status` and `termux-clipboard-get` need
 
 ## Build and verify
 
-The in-tree `:termux-api` module is based on [termux/termux-api v0.54.1](https://github.com/termux/termux-api/tree/7d907a41dc4812a0177c0afa1afe2263c7bd165c) (GPLv3). Fold version `0.54.1-fold.1` increments the upstream version code from `1004` to `1005`. It uses this checkout’s `:termux-shared` directly, with the same Java 21, Android SDK and ARM64 [Fold profile](../FOLD_PROFILE.md) as `:app`. R8 shrinks code and resources while retaining named notification icons. No JNI libraries are packaged.
+The in-tree `:termux-api` module is based on [termux/termux-api v0.54.1](https://github.com/termux/termux-api/tree/7d907a41dc4812a0177c0afa1afe2263c7bd165c) (GPLv3). Fold version `0.54.1-fold.2` uses version code `1006` (upstream `1004`). It uses this checkout’s `:termux-shared` directly, with the same Java 21, Android SDK and ARM64 [Fold profile](../FOLD_PROFILE.md) as `:app`. R8 shrinks code and resources while retaining named notification icons. No JNI libraries are packaged.
 
 ```sh
 ./gradlew :termux-api:testDebugUnitTest :termux-api:assembleRelease
