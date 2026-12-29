@@ -17,6 +17,8 @@ After device reboot (first unlock) or Termux Fold APK update, this fork executes
 
 Keep boot scripts alive while supervised daemons run. When sessions, tracked tasks, wake locks, and pending file results are all empty, `TermuxService` stops and Android freezes cached processes within seconds.
 
+If your existing `~/.termux/boot` script polls the `termux-services` supervisor, switch it to the recipe below. APK updates run existing boot scripts without rewriting them.
+
 Start `termux-services` with `service-daemon start` (preserving `$PREFIX/var/run/service-daemon.pid` so `profile.d/start-services.sh` does not start a duplicate supervisor on shell login), then block on the supervisor PID with `exec waitpid` instead of polling with `tail -s 5 --pid=... -f /dev/null` (17,280 extra wakeups/day):
 
 ```sh

@@ -15,14 +15,14 @@ defaults:
 
 env:
   SHELL: /bin/bash
-  SIGNED_APK: Termux-API-0.54.1-fold.1.apk
+  SIGNED_APK: Termux-API-0.54.1-fold.2.apk
   FOLD_CERT: 221f36cca6e32ee1666bb210046654b26900cd9ea98c2155d0cbe66102060437
   VERIFY_APK: |
     set -euo pipefail
     tools="$ANDROID_HOME/build-tools/37.0.0"
     "$tools/zipalign" -c -P 16 4 "$1"
     badging="$("$tools/aapt" dump badging "$1")"
-    grep -F "package: name='com.termux.api' versionCode='1005' versionName='0.54.1-fold.1'" <<<"$badging"
+    grep -F "package: name='com.termux.api' versionCode='1006' versionName='0.54.1-fold.2'" <<<"$badging"
     grep -Fx "sdkVersion:'28'" <<<"$badging"
     grep -Fx "targetSdkVersion:'28'" <<<"$badging"
     manifest="$("$tools/aapt" dump xmltree "$1" AndroidManifest.xml)"
