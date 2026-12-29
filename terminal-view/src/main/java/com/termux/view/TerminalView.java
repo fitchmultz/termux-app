@@ -164,12 +164,19 @@ public final class TerminalView extends View {
 
     private final class ImeConnection {
         private BaseInputConnection connection;
+        private TerminalSession adoptedInitialSession;
+        private BaseInputConnection acceptedWriteConnection;
+        private boolean missedRebind;
         private long generation;
         private long queuedRestartGeneration = -1;
         private boolean composingEnabled;
+        private boolean hadBoundSession;
+        private boolean initialUnboundEligible;
+        private boolean initialCharBased;
+        private boolean initialHoneyboard;
         /** Every served connection is session-bound, including ordinary OFF editors. */
         private boolean restartAfterSessionChange;
-        /** Only composing and Honeyboard editors need invalidation on window-focus loss alone. */
+        /** Only composing editors need invalidation on window-focus loss alone. */
         private boolean invalidateOnWindowFocusLoss;
         /** Defer rebinding after a known window-focus loss until the matching gain callback. */
         private boolean windowFocusLost;
@@ -182,17 +189,41 @@ public final class TerminalView extends View {
             // An uncommitted preview belongs to its original editor/session, never a new pane.
             if (composingEnabled && connection != null) connection.getEditable().clear();
             connection = null;
+            adoptedInitialSession = null;
+            acceptedWriteConnection = null;
             generation++;
             composingEnabled = false;
             setComposingTextPreview(null, -1);
         }
 
         /** Make the connection just created by {@link #onCreateInputConnection(EditorInfo)} current. */
-        void adopt(BaseInputConnection served, boolean composing, boolean honeyboard) {
+        void adopt(BaseInputConnection served, boolean composing, boolean unboundEligible,
+                   boolean charBased, boolean honeyboard) {
             connection = served;
+            adoptedInitialSession = null;
+            acceptedWriteConnection = null;
             composingEnabled = composing;
+            initialUnboundEligible = unboundEligible;
+            initialCharBased = charBased;
+            initialHoneyboard = honeyboard;
             restartAfterSessionChange = served != null;
-            invalidateOnWindowFocusLoss = composing || honeyboard;
+            invalidateOnWindowFocusLoss = composing;
+        }
+
+        /** Adopt the very first session onto a cold-start connection created while unbound. */
+        boolean adoptInitialSession(TerminalSession session) {
+            if (connection == null || composingEnabled || hadBoundSession || !initialUnboundEligible ||
+                mClient == null || mClient.shouldEnableImeComposing() || !hasFocus() ||
+                !mClient.isTerminalViewSelected() ||
+                initialCharBased != mClient.shouldEnforceCharBasedInput() ||
+                initialHoneyboard != isSamsungHoneyboardInputMethod()) return false;
+            connection.getEditable().clear();
+            adoptedInitialSession = session;
+            return true;
+        }
+
+        boolean hasConfirmedReplacement() {
+            return connection != null && acceptedWriteConnection == connection;
         }
 
         boolean needsRestart(boolean enableComposing) {
@@ -211,26 +242,40 @@ public final class TerminalView extends View {
         mIme.invalidate();
     }
 
-    private void restartInvalidatedInputConnection() {
-        if ((mIme.windowFocusLost && !hasWindowFocus()) ||
-            mTermSession == null || !hasFocus() || !isAttachedToWindow() ||
-            !mIme.needsRestart(mClient.shouldEnableImeComposing())) return;
-        long generation = mIme.generation;
+    private boolean canRequestImeRestart() {
+        return mTermSession != null && mClient != null && hasFocus() && isAttachedToWindow() &&
+            mClient.isTerminalViewSelected() && (!mIme.windowFocusLost || hasWindowFocus());
+    }
+
+    private boolean needsImeRestart(boolean invalidateCurrent) {
+        if (invalidateCurrent) return mIme.needsRestart(mClient.shouldEnableImeComposing());
+        return mIme.missedRebind && !mIme.hasConfirmedReplacement() && mIme.previewText == null;
+    }
+
+    private void scheduleImeRestart(boolean invalidateCurrent) {
+        if (!canRequestImeRestart() || !needsImeRestart(invalidateCurrent)) return;
+        final long generation = mIme.generation;
+        final TerminalSession session = mTermSession;
+        final BaseInputConnection expectedConnection = mIme.connection;
         if (!mIme.queueRestart(generation)) return;
-        TerminalSession session = mTermSession;
         post(() -> {
             // An obsolete runnable must not release a newer generation's queued restart.
             if (mIme.queuedRestartGeneration == generation) mIme.queuedRestartGeneration = -1;
             if (generation != mIme.generation || mTermSession != session ||
-                (mIme.windowFocusLost && !hasWindowFocus()) || !hasFocus() || !isAttachedToWindow() ||
-                !mClient.isTerminalViewSelected() || !mIme.needsRestart(mClient.shouldEnableImeComposing())) return;
+                mIme.connection != expectedConnection || !canRequestImeRestart() ||
+                !needsImeRestart(invalidateCurrent)) return;
             InputMethodManager imm = (InputMethodManager) getContext().getSystemService(Context.INPUT_METHOD_SERVICE);
             if (imm != null) {
                 // Base closure can run synchronously inside restartInput, before the replacement callback.
-                if (mIme.connection != null) invalidateInputConnection();
+                // Skip pre-invalidation for stale-write retries so a healthy newer editor stays intact.
+                if (invalidateCurrent && mIme.connection != null) invalidateInputConnection();
                 imm.restartInput(TerminalView.this);
             }
         });
+    }
+
+    private void restartInvalidatedInputConnection() {
+        scheduleImeRestart(true);
     }
 
     private void setComposingTextPreview(String text, int cursor) {
@@ -278,11 +323,10 @@ public final class TerminalView extends View {
 
     /** Apply a changed opt-in setting on return without stealing focus from a native editor. */
     public void refreshImeComposingPreference() {
-        if (!hasFocus() || !isAttachedToWindow() || !mClient.isTerminalViewSelected() || mTermSession == null ||
-            (mIme.windowFocusLost && !hasWindowFocus())) return;
+        if (!canRequestImeRestart()) return;
         // Keep an ordinary OFF editor current until a requested ON restart is actually admitted.
         if (mIme.composingEnabled && !mClient.shouldEnableImeComposing()) invalidateInputConnection();
-        restartInvalidatedInputConnection();
+        scheduleImeRestart(true);
     }
 
     /** Only terminal-delivered physical keys may produce a matching release. */
@@ -507,6 +551,8 @@ public final class TerminalView extends View {
                     return true;
                 }
                 requestFocus();
+                refreshImeComposingPreference();
+                scheduleImeRestart(false);
                 if (mEmulator.isMouseTrackingActive()) {
                     if (!event.isFromSource(InputDevice.SOURCE_MOUSE)) mClient.onTrackedSingleTapUp(event);
                 } else {
@@ -634,12 +680,17 @@ public final class TerminalView extends View {
      */
     public boolean attachSession(TerminalSession session) {
         if (session == mTermSession) return false;
+        TerminalSession previousSession = mTermSession;
         clearKittyKeyPresses();
-        invalidateInputConnection();
+        mIme.missedRebind = false;
+        boolean adoptedInitialSession = previousSession == null && session != null &&
+            !mIme.hadBoundSession && mIme.adoptInitialSession(session);
+        if (!adoptedInitialSession) invalidateInputConnection();
         stopTextSelectionMode();
         cancelPendingInputGesture();
         setTerminalCursorBlinkerState(false, true);
         mTermSession = session;
+        if (session != null) mIme.hadBoundSession = true;
         mEmulator = null;
         if (mRenderer != null) mRenderer.clearRowCache();
         mAccessibleViewport = null;
@@ -709,18 +760,21 @@ public final class TerminalView extends View {
     @Override
     public InputConnection onCreateInputConnection(EditorInfo outAttrs) {
         invalidateInputConnection();
-        final boolean composing = mClient.isTerminalViewSelected() && hasFocus() && mClient.shouldEnableImeComposing();
+        final boolean selected = mClient.isTerminalViewSelected();
+        final boolean focused = hasFocus();
+        final boolean charBased = mClient.shouldEnforceCharBasedInput();
+        final boolean composing = selected && focused && mClient.shouldEnableImeComposing();
         // Ensure that inputType is only set if TerminalView is selected view with the keyboard and
         // an alternate view is not selected, like an EditText. This is necessary if an activity is
         // initially started with the alternate view or if activity is returned to from another app
         // and the alternate view was the one selected the last time.
-        if (mClient.isTerminalViewSelected()) {
+        if (selected) {
             if (composing) {
                 outAttrs.inputType = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_NORMAL |
                     InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS;
                 outAttrs.initialSelStart = outAttrs.initialSelEnd = 0;
                 outAttrs.setInitialSurroundingText("");
-            } else if (mClient.shouldEnforceCharBasedInput()) {
+            } else if (charBased) {
                 // Some keyboards seems do not reset the internal state on TYPE_NULL.
                 // Affects mostly Samsung stock keyboards.
                 // https://github.com/termux/termux-app/issues/686
@@ -751,7 +805,7 @@ public final class TerminalView extends View {
         // Honeyboard may suppress RIGHT before emitting a DPAD event if an empty terminal
         // Editable looks like its right boundary. This virtual context is metadata only.
         // The opt-in composing editor exposes its actual Editable, never Honeyboard's sentinels.
-        final boolean honeyboard = !composing && mClient.isTerminalViewSelected() && hasFocus() && isSamsungHoneyboardInputMethod();
+        final boolean honeyboard = !composing && selected && focused && isSamsungHoneyboardInputMethod();
         if (honeyboard) {
             outAttrs.initialSelStart = outAttrs.initialSelEnd = 1;
             outAttrs.setInitialSurroundingText("xx");
@@ -760,13 +814,16 @@ public final class TerminalView extends View {
         final TerminalSession boundSession = mTermSession;
         BaseInputConnection connection = new BaseInputConnection(this, true) {
             private boolean mClosed;
+            private boolean mClosing;
+            private boolean mRequestedStaleRestart;
             private int mExtractedTextToken = -1;
             private boolean mExtractedTextMonitor;
             private boolean mEditorUpdatePending;
 
             private boolean isCurrentConnection() {
                 return !mClosed && mIme.connection == this && generation == mIme.generation &&
-                    boundSession == mTermSession;
+                    (boundSession == mTermSession ||
+                        (boundSession == null && mTermSession != null && mIme.adoptedInitialSession == mTermSession));
             }
 
             private boolean isActiveComposingConnection() {
@@ -774,12 +831,36 @@ public final class TerminalView extends View {
             }
 
             private boolean canWrite() {
-                return composing ? isActiveComposingConnection() : isCurrentConnection();
+                return composing ? isActiveComposingConnection() :
+                    (isCurrentConnection() && (!honeyboard || !mIme.windowFocusLost || hasWindowFocus()));
+            }
+
+            private boolean canWriteOrRecover(boolean confirmsWrite) {
+                if (canWrite()) {
+                    if (confirmsWrite && !mClosing) {
+                        mIme.acceptedWriteConnection = this;
+                        mIme.missedRebind = false;
+                    }
+                    return true;
+                }
+                if (confirmsWrite) recoverStaleConnection();
+                return false;
+            }
+
+            private void recoverStaleConnection() {
+                if (mClosed || mClosing || !canRequestImeRestart() || !hasWindowFocus() ||
+                    mIme.hasConfirmedReplacement()) return;
+                // Record missed-rebind evidence on the active session so a dropped or coalesced
+                // restart still allows an explicit tap retry until session change or real input.
+                mIme.missedRebind = true;
+                if (mRequestedStaleRestart) return;
+                mRequestedStaleRestart = true;
+                scheduleImeRestart(false);
             }
 
             @Override
             public boolean sendKeyEvent(KeyEvent event) {
-                return canWrite() && super.sendKeyEvent(event);
+                return canWriteOrRecover(event != null) && super.sendKeyEvent(event);
             }
 
             private boolean hasNonEmptyComposingSpan() {
@@ -799,6 +880,7 @@ public final class TerminalView extends View {
 
             private boolean useHoneyboardVirtualEditor() {
                 return honeyboard && isCurrentConnection() && hasFocus() && isAttachedToWindow() &&
+                    (!mIme.windowFocusLost || hasWindowFocus()) &&
                     mClient.isTerminalViewSelected() && isSamsungHoneyboardInputMethod();
             }
 
@@ -858,23 +940,26 @@ public final class TerminalView extends View {
 
             @Override
             public CharSequence getTextBeforeCursor(int length, int flags) {
-                return useHoneyboardVirtualEditor() ? (length > 0 ? "x" : "") : super.getTextBeforeCursor(length, flags);
+                if (useHoneyboardVirtualEditor()) return length > 0 ? "x" : "";
+                return honeyboard ? "" : super.getTextBeforeCursor(length, flags);
             }
 
             @Override
             public CharSequence getTextAfterCursor(int length, int flags) {
-                return useHoneyboardVirtualEditor() ? (length > 0 ? "x" : "") : super.getTextAfterCursor(length, flags);
+                if (useHoneyboardVirtualEditor()) return length > 0 ? "x" : "";
+                return honeyboard ? "" : super.getTextAfterCursor(length, flags);
             }
 
             @Override
             public CharSequence getSelectedText(int flags) {
-                return useHoneyboardVirtualEditor() ? null : super.getSelectedText(flags);
+                return honeyboard ? null : super.getSelectedText(flags);
             }
 
             @Override
             public ExtractedText getExtractedText(ExtractedTextRequest request, int flags) {
                 if (composing && !isActiveComposingConnection()) return null;
-                if (!composing && !useHoneyboardVirtualEditor()) return super.getExtractedText(request, flags);
+                if (!composing && !useHoneyboardVirtualEditor())
+                    return honeyboard ? null : super.getExtractedText(request, flags);
                 if (request != null) {
                     mExtractedTextToken = request.token;
                     mExtractedTextMonitor = (flags & InputConnection.GET_EXTRACTED_TEXT_MONITOR) != 0;
@@ -899,7 +984,7 @@ public final class TerminalView extends View {
 
             @Override
             public boolean setComposingText(CharSequence text, int newCursorPosition) {
-                if (!canWrite()) return false;
+                if (!canWriteOrRecover(text != null && text.length() > 0)) return false;
                 boolean result = super.setComposingText(text, newCursorPosition);
                 if (!finishComposingTextIfNoPreedit()) synchronizeComposingEditor();
                 synchronizeHoneyboardVirtualEditor();
@@ -920,16 +1005,21 @@ public final class TerminalView extends View {
                 if (mClosed) return;
                 mExtractedTextMonitor = false;
                 // Base closure calls finishComposingText. Only a current OFF editor may flush.
-                if (composing || !isCurrentConnection()) getEditable().clear();
-                super.closeConnection();
-                mClosed = true;
+                if (composing || !isCurrentConnection() || (honeyboard && mIme.windowFocusLost && !hasWindowFocus()))
+                    getEditable().clear();
+                mClosing = true;
+                try {
+                    super.closeConnection();
+                } finally {
+                    mClosed = true;
+                }
                 if (mIme.connection == this) invalidateInputConnection();
             }
 
             @Override
             public boolean finishComposingText() {
                 if (TERMINAL_VIEW_KEY_LOGGING_ENABLED) mClient.logInfo(LOG_TAG, "IME: finishComposingText()");
-                if (!canWrite()) return false;
+                if (!canWriteOrRecover(!mClosing && getEditable().length() > 0)) return false;
                 super.finishComposingText();
                 if (composing) setComposingTextPreview(null, -1);
 
@@ -945,7 +1035,7 @@ public final class TerminalView extends View {
                 if (TERMINAL_VIEW_KEY_LOGGING_ENABLED) {
                     mClient.logInfo(LOG_TAG, "IME: commitText(\"" + text + "\", " + newCursorPosition + ")");
                 }
-                if (!canWrite()) return false;
+                if (!canWriteOrRecover(text != null && text.length() > 0)) return false;
                 super.commitText(text, newCursorPosition);
                 if (composing) setComposingTextPreview(null, -1);
 
@@ -974,7 +1064,7 @@ public final class TerminalView extends View {
                 if (TERMINAL_VIEW_KEY_LOGGING_ENABLED) {
                     mClient.logInfo(LOG_TAG, "IME: deleteSurroundingText(" + leftLength + ", " + rightLength + ")");
                 }
-                if (!canWrite()) return false;
+                if (!canWriteOrRecover(leftLength > 0 || rightLength > 0)) return false;
                 if (composing && hasNonEmptyComposingSpan()) {
                     boolean result = super.deleteSurroundingText(leftLength, rightLength);
                     synchronizeComposingEditor();
@@ -990,7 +1080,8 @@ public final class TerminalView extends View {
 
             @Override
             public boolean deleteSurroundingTextInCodePoints(int beforeLength, int afterLength) {
-                if (!canWrite() || beforeLength < 0 || afterLength < 0) return false;
+                boolean validRange = beforeLength >= 0 && afterLength >= 0;
+                if (!canWriteOrRecover(validRange && (beforeLength > 0 || afterLength > 0)) || !validRange) return false;
                 if (composing && !hasNonEmptyComposingSpan())
                     return deleteSurroundingText(beforeLength, afterLength);
                 boolean result = super.deleteSurroundingTextInCodePoints(beforeLength, afterLength);
@@ -1059,7 +1150,8 @@ public final class TerminalView extends View {
             }
 
         };
-        mIme.adopt(connection, composing, honeyboard);
+        mIme.adopt(connection, composing, boundSession == null && !composing && selected && focused,
+            charBased, honeyboard);
         return connection;
     }
 
@@ -1710,6 +1802,8 @@ public final class TerminalView extends View {
         if (!gainFocus) {
             clearKittyKeyPresses();
             invalidateInputConnection();
+        } else {
+            refreshImeComposingPreference();
         }
     }
 
@@ -1721,12 +1815,12 @@ public final class TerminalView extends View {
             clearKittyKeyPresses();
             // Android can keep serving the same ordinary OFF editor across a window focus round trip.
             if (mIme.invalidateOnWindowFocusLoss) invalidateInputConnection();
+            else if (mIme.initialHoneyboard && mIme.connection != null) mIme.connection.getEditable().clear();
         } else {
-            boolean restoreInvalidatedInput = mIme.windowFocusLost;
             mIme.windowFocusLost = false;
             // Non-IME windows can leave Android serving the invalidated connection on return.
             // Rebind the selected editor without asking the keyboard to become visible.
-            if (restoreInvalidatedInput && hasWindowFocus()) refreshImeComposingPreference();
+            if (hasWindowFocus()) refreshImeComposingPreference();
         }
     }
 
@@ -2251,6 +2345,7 @@ public final class TerminalView extends View {
         if (mTextSelectionCursorController != null) {
             getViewTreeObserver().addOnTouchModeChangeListener(mTextSelectionCursorController);
         }
+        refreshImeComposingPreference();
     }
 
     @Override
