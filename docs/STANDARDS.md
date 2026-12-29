@@ -1,6 +1,6 @@
 # Engineering Standards
 
-This repository is a personal single-owner fork of `termux/termux-app` (`fold/main`) targeting Mitch's Samsung Z Fold 8 (`SM-F971U1`, Android 17 / API 37). Apply these standards to all fork-owned and modified code; avoid gratuitous churn on untouched upstream files, but never let upstream alignment block deleting dead code or modernizing code we touch.
+This repository is a personal single-owner fork of `termux/termux-app` (`main`) targeting Mitch's Samsung Z Fold 8 (`SM-F971U1`, Android 17 / API 37). Apply these standards to all fork-owned and modified code; avoid gratuitous churn on untouched upstream files, but never let upstream alignment block deleting dead code or modernizing code we touch.
 
 ## Canonical Standards
 

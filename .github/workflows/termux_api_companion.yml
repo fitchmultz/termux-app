@@ -2,7 +2,7 @@ name: Termux API companion
 
 on:
   pull_request:
-    branches: [fold/main]
+    branches: [main]
     paths: &companion-paths
       - 'termux-api/**'
       - 'termux-shared/**'
@@ -17,12 +17,12 @@ on:
       - '.github/actions/prepare-fold-container/**'
       - '.python-version'
   push:
-    branches: [fold/main]
+    branches: [main]
     paths: *companion-paths
   workflow_dispatch:
     inputs:
       sign_companion:
-        description: Sign with the Fold key on fold/main (no publication or installation)
+        description: Sign with the Fold key on main (no publication or installation)
         type: boolean
         default: false
 
@@ -112,7 +112,7 @@ jobs:
 
   sign:
     needs: build
-    if: github.event_name == 'workflow_dispatch' && inputs.sign_companion && github.ref == 'refs/heads/fold/main' && github.repository == 'fitchmultz/termux-app'
+    if: github.event_name == 'workflow_dispatch' && inputs.sign_companion && github.ref == 'refs/heads/main' && github.repository == 'fitchmultz/termux-app'
     runs-on: ubuntu-26.04
     container: *ubuntu
     environment: termux-fold-signing

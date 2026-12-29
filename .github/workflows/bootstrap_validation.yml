@@ -2,14 +2,14 @@ name: Bootstrap validation
 
 on:
   pull_request:
-    branches: [fold/main]
+    branches: [main]
     paths: &bootstrap-paths
       - 'tools/bootstrap/**'
       - '.github/workflows/bootstrap_validation.yml'
       - '.github/actions/prepare-fold-container/**'
       - '.python-version'
   push:
-    branches: [fold/main]
+    branches: [main]
     paths: *bootstrap-paths
   workflow_dispatch:
 
