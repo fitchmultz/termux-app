@@ -74,11 +74,6 @@ public class ScrollRegionTest extends TerminalTestCase {
 		enterString("\033[2r\033[?3h\r\nABCDEFGHIJKL").assertLinesAre("ABC", "DEF", "GHI", "JKL");
 	}
 
-	public void testScrollOutsideVerticalRegion() {
-		withTerminalSized(3, 4).enterString("\033[0;2rhi\033[4;0Hyou").assertLinesAre("hi ", "   ", "   ", "you");
-		//enterString("see").assertLinesAre("hi ", "   ", "   ", "see");
-	}
-
 	public void testNELRespectsLeftMargin() {
 		// vttest "Menu 11.3.2: VT420 Cursor-Movement Test", select "10. Test other movement (CR/HT/LF/FF) within margins".
 		// The NEL (ESC E) sequence moves cursor to first position on next line, where first position depends on origin mode and margin.

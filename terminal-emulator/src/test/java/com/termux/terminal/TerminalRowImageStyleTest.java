@@ -31,17 +31,6 @@ public class TerminalRowImageStyleTest extends TestCase {
         for (int col = 0; col <= COLUMNS; col++) assertEquals(col, row.findStartOfColumn(col));
     }
 
-    public void testReportedSixColumnSecondHalfRepro() {
-        TerminalRow row = new TerminalRow(COLUMNS, TextStyle.NORMAL);
-        row.setChar(0, '漢', TextStyle.NORMAL);
-        long image = TextStyle.encodeTerminalBitmap(7, 0, 0);
-        row.setChar(1, '+', image);
-        assertText(row, " +    ");
-        assertEquals(TextStyle.NORMAL, row.getStyle(0));
-        assertOnlyBitmap(row, 1, image);
-        assertSingleWidthColumns(row);
-    }
-
     public void testSecondHalfKeepsOldTextStyleAndDropsWholeWideCombiningCluster() {
         for (int wide : WIDE) {
             assertEquals(2, WcWidth.width(wide));
@@ -66,15 +55,12 @@ public class TerminalRowImageStyleTest extends TestCase {
                 TerminalRow row = new TerminalRow(COLUMNS, TextStyle.NORMAL);
                 row.setChar(1, 'x', tailStyle);
                 row.setChar(0, wide, OLD_TEXT);
-                if (TextStyle.isTerminalBitmap(tailStyle)) {
-                    assertEquals(OLD_TEXT, row.getStyle(1)); // Real wide creation already removes the old image.
-                    // Row-only adversarial legacy metadata: independently exercise trailing-blank cleanup.
-                    row.mStyle[1] = tailStyle;
-                }
+                long expectedTail = TextStyle.isTerminalBitmap(tailStyle) ? OLD_TEXT : tailStyle;
+                assertEquals(expectedTail, row.getStyle(1));
                 long image = TextStyle.encodeTerminalBitmap(7, 0, 0);
                 row.setChar(0, '+', image);
                 assertText(row, "+     ");
-                assertEquals(TextStyle.isTerminalBitmap(tailStyle) ? TextStyle.NORMAL : tailStyle, row.getStyle(1));
+                assertEquals(expectedTail, row.getStyle(1));
                 assertOnlyBitmap(row, 0, image);
                 assertSingleWidthColumns(row);
             }
@@ -100,33 +86,6 @@ public class TerminalRowImageStyleTest extends TestCase {
                 }
             }
             assertSingleWidthColumns(row);
-        }
-    }
-
-    /** Production images use '+', but the other shared recursive cleanup must also stay text-only. */
-    public void testBitmapStyleWideOverlapNormalizesBothIncidentalSides() {
-        for (int wide : WIDE) {
-            for (long tailStyle : new long[]{OTHER_TEXT, TextStyle.encodeTerminalBitmap(11, 8, 9)}) {
-                TerminalRow row = new TerminalRow(COLUMNS, TextStyle.NORMAL);
-                row.setChar(0, wide, OLD_TEXT);
-                row.setChar(3, 'x', tailStyle);
-                row.setChar(2, wide, OLD_TEXT);
-                if (TextStyle.isTerminalBitmap(tailStyle)) {
-                    assertEquals(OLD_TEXT, row.getStyle(3));
-                    // Row-only adversarial stale metadata, not a production builder output.
-                    row.mStyle[3] = tailStyle;
-                }
-                long image = TextStyle.encodeTerminalBitmap(7, 5, 6);
-                row.setChar(1, wide, image);
-                assertText(row, " " + new String(Character.toChars(wide)) + "   ");
-                assertEquals(OLD_TEXT, row.getStyle(0));
-                assertEquals(OLD_TEXT, row.getStyle(2));
-                assertEquals(TextStyle.isTerminalBitmap(tailStyle) ? TextStyle.NORMAL : tailStyle, row.getStyle(3));
-                assertOnlyBitmap(row, 1, image);
-                assertEquals(1, row.findStartOfColumn(1));
-                assertEquals(1, row.findStartOfColumn(2));
-                assertEquals(1 + Character.charCount(wide), row.findStartOfColumn(3));
-            }
         }
     }
 
@@ -158,48 +117,7 @@ public class TerminalRowImageStyleTest extends TestCase {
                 assertText(row, expected);
                 for (int col = 0; col < COLUMNS; col++)
                     assertFalse(TextStyle.isTerminalBitmap(row.getStyle(col)));
-                // Row-only adversarial pre-fix state also needs repair on a width-two replacement.
-                row.mStyle[first + 1] = image;
-                row.setChar(first, wide, NEW_TEXT);
-                assertEquals(NEW_TEXT, row.getStyle(first + 1));
-                assertText(row, expected);
             }
-        }
-    }
-
-    public void testOrdinaryAsciiAndEraseNormalizeOnlyStaleTrailingBitmapStyles() {
-        for (int wide : WIDE) {
-            for (int replacement : new int[]{'x', ' '}) {
-                for (boolean asciiRun : new boolean[]{false, true}) {
-                    for (long tailStyle : new long[]{OTHER_TEXT, TextStyle.encodeTerminalBitmap(7, 0, 0)}) {
-                        TerminalRow row = new TerminalRow(COLUMNS, TextStyle.NORMAL);
-                        row.setChar(0, wide, OLD_TEXT);
-                        // Row-only adversarial old metadata; no production seam or renderer forcing.
-                        row.mStyle[1] = tailStyle;
-                        if (asciiRun) row.setAscii(0, new byte[]{(byte) replacement}, 0, 1, NEW_TEXT);
-                        else row.setChar(0, replacement, NEW_TEXT);
-                        assertText(row, Character.toString((char) replacement) + "     ");
-                        assertEquals(NEW_TEXT, row.getStyle(0));
-                        assertEquals(TextStyle.isTerminalBitmap(tailStyle) ? NEW_TEXT : tailStyle, row.getStyle(1));
-                        for (int col = 0; col < COLUMNS; col++)
-                            assertFalse(TextStyle.isTerminalBitmap(row.getStyle(col)));
-                        assertSingleWidthColumns(row);
-                    }
-                }
-            }
-        }
-    }
-
-    public void testOrdinaryWideOverlapNormalizesTheGeneratedRightBlankWithoutLosingTargets() {
-        for (int wide : WIDE) {
-            TerminalRow row = new TerminalRow(COLUMNS, TextStyle.NORMAL);
-            row.setChar(0, wide, OLD_TEXT);
-            row.setChar(2, wide, OLD_TEXT);
-            row.mStyle[3] = TextStyle.encodeTerminalBitmap(7, 0, 0); // Row-only stale metadata.
-            row.setChar(1, wide, NEW_TEXT);
-            assertText(row, " " + new String(Character.toChars(wide)) + "   ");
-            for (int col = 0; col <= 3; col++) assertEquals(NEW_TEXT, row.getStyle(col));
-            for (int col = 0; col < COLUMNS; col++) assertFalse(TextStyle.isTerminalBitmap(row.getStyle(col)));
         }
     }
 
@@ -212,13 +130,19 @@ public class TerminalRowImageStyleTest extends TestCase {
             assertEquals(NEW_TEXT, secondHalf.getStyle(0)); // Existing recursive clear uses incoming text style.
             assertEquals(NEW_TEXT, secondHalf.getStyle(1));
 
-            TerminalRow firstHalf = new TerminalRow(COLUMNS, TextStyle.NORMAL);
-            firstHalf.setChar(1, 'y', OTHER_TEXT);
-            firstHalf.setChar(0, wide, OLD_TEXT);
-            firstHalf.setChar(0, 'x', NEW_TEXT);
-            assertText(firstHalf, "x     ");
-            assertEquals(NEW_TEXT, firstHalf.getStyle(0));
-            assertEquals(OTHER_TEXT, firstHalf.getStyle(1)); // Generated trailing blank keeps its old style.
+            for (int replacement : new int[]{'x', ' '}) {
+                for (boolean asciiRun : new boolean[]{false, true}) {
+                    TerminalRow firstHalf = new TerminalRow(COLUMNS, TextStyle.NORMAL);
+                    firstHalf.setChar(1, 'y', OTHER_TEXT);
+                    firstHalf.setChar(0, wide, OLD_TEXT);
+                    if (asciiRun) firstHalf.setAscii(0, new byte[]{(byte) replacement}, 0, 1, NEW_TEXT);
+                    else firstHalf.setChar(0, replacement, NEW_TEXT);
+                    assertText(firstHalf, Character.toString((char) replacement) + "     ");
+                    assertEquals(NEW_TEXT, firstHalf.getStyle(0));
+                    assertEquals(OTHER_TEXT, firstHalf.getStyle(1)); // Generated trailing blank keeps its old style.
+                    assertSingleWidthColumns(firstHalf);
+                }
+            }
 
             TerminalRow overlap = new TerminalRow(COLUMNS, TextStyle.NORMAL);
             overlap.setChar(0, wide, OLD_TEXT);

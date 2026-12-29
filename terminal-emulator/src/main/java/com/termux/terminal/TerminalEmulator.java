@@ -1094,7 +1094,7 @@ public final class TerminalEmulator implements TerminalRendererState {
                         setCursorRowCol(previousRow, mRightMargin - 1);
                     }
                 } else {
-                    setCursorCol(mCursorCol - 1);
+                    setCursorCol(Math.max(0, mCursorCol - 1));
                 }
                 break;
             case 9: // Horizontal tab (HT, \t) - move to next tab stop, but not past edge of screen
@@ -3288,9 +3288,14 @@ public final class TerminalEmulator implements TerminalRendererState {
                 break;
             case 52: // Manipulate Selection Data. Skip the optional first selection parameter(s).
                 int startIndex = textParameter.indexOf(";") + 1;
+                String clipboardData = textParameter.substring(startIndex);
+                // Clipboard queries are unsupported.
+                if (clipboardData.trim().equals("?")) break;
                 try {
-                    String clipboardText = new String(Base64.decode(textParameter.substring(startIndex), Base64.DEFAULT), StandardCharsets.UTF_8);
-                    mSession.onCopyTextToClipboard(clipboardText);
+                    byte[] decoded = Base64.decode(clipboardData, Base64.DEFAULT);
+                    // A payload ignored by the decoder must not clear the clipboard.
+                    if (!clipboardData.isEmpty() && decoded.length == 0) break;
+                    mSession.onCopyTextToClipboard(new String(decoded, StandardCharsets.UTF_8));
                 } catch (Exception e) {
                     Logger.logError(mClient, LOG_TAG, "OSC 52: invalid clipboard payload");
                 }
@@ -3752,7 +3757,7 @@ public final class TerminalEmulator implements TerminalRendererState {
             }
         } else {
             Logger.logError(mClient, LOG_TAG, "Terminal control args input will" +
-                " overflow max args length " + mTerminalControlArgsMaxLength + " at length " + mTerminalControlArgs.length());
+                " overflow max args length " + maxLength + " at length " + mTerminalControlArgs.length());
         }
 
         abortControlString(b);

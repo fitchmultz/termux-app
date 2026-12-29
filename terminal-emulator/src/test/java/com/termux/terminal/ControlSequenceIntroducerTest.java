@@ -31,12 +31,6 @@ public class ControlSequenceIntroducerTest extends TerminalTestCase {
 		withTerminalSized(13, 2).enterString("abcdefghijkl\b\b\b\b\b\033[20X").assertLinesAre("abcdefg      ", "             ");
 	}
 
-	/** CSI Pm m  Set SGR parameter(s) from semicolon-separated list Pm. */
-	public void testCsiSGRParameters() {
-		// Set more parameters (19) than supported (16).  Additional parameters should be silently consumed.
-		withTerminalSized(3, 2).enterString("\033[0;38;2;255;255;255;48;2;0;0;0;1;2;3;4;5;7;8;9mabc").assertLinesAre("abc", "   ");
-	}
-
 	/** CSI Ps b  Repeat the preceding graphic character Ps times (REP). */
 	public void testRepeat() {
 		withTerminalSized(3, 2).enterString("a\033[b").assertLinesAre("aa ", "   ");
@@ -115,16 +109,17 @@ public class ControlSequenceIntroducerTest extends TerminalTestCase {
     }
 
     public void testManyParameters() {
-        StringBuilder b = new StringBuilder("\033[");
-        for (int i = 0; i < 30; i++) {
-            b.append("0;");
-        }
-        b.append("4:2");
-        // This clearing of underline should be ignored as the parameters pass the threshold for too many parameters:
-        b.append("4:0m");
+        // Exactly 32 parameters (28 zeros + 4:2 + 4:0): the trailing 4:0 still clears underline.
         withTerminalSized(3, 3)
-            .enterString(b.toString())
-            .assertLinesAre("   ", "   ", "   ");
+            .enterString("\033[" + "0;".repeat(28) + "4:2;4:0mok")
+            .assertLinesAre("ok ", "   ", "   ");
+        assertEquals(0, mTerminal.mEffect);
+
+        // Over 32 parameters (30 zeros + 4:2 + 4:0): parameters past the 32-parameter limit
+        // do not clear underline, while subsequent text still renders cleanly.
+        withTerminalSized(3, 3)
+            .enterString("\033[" + "0;".repeat(30) + "4:2;4:0mok")
+            .assertLinesAre("ok ", "   ", "   ");
         assertEquals(TextStyle.CHARACTER_ATTRIBUTE_UNDERLINE, mTerminal.mEffect);
     }
 

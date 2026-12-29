@@ -1,7 +1,5 @@
 package com.termux.shared.termux.extrakeys;
 
-import android.text.TextUtils;
-
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
@@ -99,7 +97,7 @@ public class ExtraKeyButton {
             keys[i] = replaceAlias(extraKeyAliasMap, keys[i]);
         }
 
-        this.key = TextUtils.join(" ", keys);
+        this.key = String.join(" ", keys);
 
         String displayFromConfig = getStringFromJson(config, KEY_DISPLAY_NAME);
         customDisplay = displayFromConfig != null;

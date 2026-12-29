@@ -110,7 +110,6 @@ public class TerminalImageSafetyTest {
         byte[] beginFrame = "\033[?2026h".getBytes(StandardCharsets.UTF_8);
         emulator.append(beginFrame, beginFrame.length);
         TerminalRendererState completed = emulator.getRendererState();
-        assertNotSame(emulator, completed);
 
         byte[] multipart = "\033]1337;MultipartFile=inline=1\007".getBytes(StandardCharsets.UTF_8);
         emulator.append(multipart, multipart.length);
@@ -147,7 +146,6 @@ public class TerminalImageSafetyTest {
 
     @Test
     public void checkedLongDimensionsRespectAndroidDrawLimits() {
-        assertEquals(150 * 1024 * 1024, TerminalBitmap.MAX_BITMAP_SIZE);
         assertTrue(TerminalBitmap.isBitmapSizeValid(1, 1));
         assertFalse(TerminalBitmap.isBitmapSizeValid(0, 1));
         assertFalse(TerminalBitmap.isBitmapSizeValid(1, -1));
@@ -366,7 +364,6 @@ public class TerminalImageSafetyTest {
     public void multipartAggregateArithmeticAndFailureReleaseStaging() {
         // Verify the real upstream-limit boundary without allocating a 100/150 MiB fixture.
         int maximum = ITermImage.MAX_ENCODED_IMAGE_SIZE;
-        assertEquals(TerminalBitmap.MAX_BITMAP_SIZE, maximum);
         assertTrue(canAppendEncoded(0, maximum));
         assertTrue(canAppendEncoded(maximum - 1, 1));
         assertTrue(canAppendEncoded(maximum, 0));

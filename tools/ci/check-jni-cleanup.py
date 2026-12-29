@@ -2,7 +2,7 @@
 """Compile/run included-source JNI fault tests on the Linux CI host, not Android.
 
 Requires a host C23 compiler, Clang Static Analyzer, libc development headers,
-and Java 21 JAVA_HOME. The actual termux.c is included by jni_cleanup_harness.c,
+and JDK 25 JAVA_HOME. The actual termux.c is included by jni_cleanup_harness.c,
 with fake JNI callbacks, tracked allocators, and PTM/fork stubs. It never starts
 a terminal subprocess. A separate full NDK build remains required; this is not an
 ART or socket test.
@@ -18,6 +18,9 @@ import tempfile
 from pathlib import Path
 
 from native_gate_common import find_executable, is_clang, run
+
+CLANG_CANDIDATES = ("clang-22", "clang-21", "clang-20", "clang")
+CC_CANDIDATES = (*CLANG_CANDIDATES, "gcc-15", "gcc-14", "gcc")
 
 C23_FLAGS = [
     "-std=c23",
@@ -39,12 +42,12 @@ def main() -> int:
     parser.add_argument(
         "--cc",
         default=os.environ.get("CC"),
-        help="host C23 compiler executable (default: CC env or clang-20/clang-19/clang/gcc-14/gcc)",
+        help=f"host C23 compiler executable (default: CC env or {'/'.join(CC_CANDIDATES)})",
     )
     parser.add_argument(
         "--analyzer",
         default=os.environ.get("CLANG"),
-        help="Clang executable for static analysis (default: CLANG env or clang-20/clang-19/clang)",
+        help=f"Clang executable for static analysis (default: CLANG env or {'/'.join(CLANG_CANDIDATES)})",
     )
     parser.add_argument(
         "--source",
@@ -67,23 +70,21 @@ def main() -> int:
         parser.error(
             "this CI harness requires a Linux host (not an Android binary or emulator)"
         )
-    compiler = find_executable(
-        args.cc, ("clang-20", "clang-19", "clang", "gcc-14", "gcc")
-    )
+    compiler = find_executable(args.cc, CC_CANDIDATES)
     if compiler is None:
         parser.error(
-            f"host C23 compiler unavailable: {args.cc or 'clang-20/clang-19/clang/gcc-14/gcc'}; "
-            "install clang-20 (or gcc-14) and libc6-dev in the test container",
+            f"host C23 compiler unavailable: {args.cc or '/'.join(CC_CANDIDATES)}; "
+            "install clang-22 (or gcc-15) and libc6-dev in the test container",
         )
-    analyzer = find_executable(args.analyzer, ("clang-20", "clang-19", "clang"))
+    analyzer = find_executable(args.analyzer, CLANG_CANDIDATES)
     if analyzer is None:
         parser.error(
-            f"Clang Static Analyzer unavailable: {args.analyzer or 'clang-20/clang-19/clang'}; "
-            "install clang-20 (or clang-19) in the test container",
+            f"Clang Static Analyzer unavailable: {args.analyzer or '/'.join(CLANG_CANDIDATES)}; "
+            "install clang-22 in the test container",
         )
     java_home = os.environ.get("JAVA_HOME")
     if not java_home:
-        parser.error("JAVA_HOME must select the CI Java 21 installation")
+        parser.error("JAVA_HOME must select a JDK 25 installation")
     include = Path(java_home) / "include"
     if not (include / "jni.h").is_file() or not (include / "linux/jni_md.h").is_file():
         parser.error(f"JNI headers missing from JAVA_HOME: {include}")

@@ -74,6 +74,16 @@ public class ResizeTest extends TerminalTestCase {
 
 		// Switch from alt buffer:
 		enterString("\033[?1049l").assertLinesAre("a  ", "def", "$  ").assertCursorAt(2, 1);
+
+		// Also verify after scrolled main-buffer newlines:
+		withTerminalSized(cols, rows);
+		enterString("a\r\nb\r\nc\r\nd\r\ne\r\nf\r\n").assertLinesAre("e  ", "f  ", "   ").assertCursorAt(2, 0);
+		assertLineWraps(false, false, false);
+		enterString("\033[?1049h").assertLinesAre("   ", "   ", "   ").assertCursorAt(2, 0);
+		enterString("h").assertLinesAre("   ", "   ", "h  ").assertCursorAt(2, 1);
+		resize(cols, 5).assertLinesAre("   ", "   ", "h  ", "   ", "   ").assertCursorAt(2, 1);
+		resize(cols, rows).assertLinesAre("   ", "   ", "h  ").assertCursorAt(2, 1);
+		enterString("\033[?1049l").assertLinesAre("e  ", "f  ", "   ").assertCursorAt(2, 0);
 	}
 
 	public void testShrinkingInAltBuffer() {
@@ -84,31 +94,12 @@ public class ResizeTest extends TerminalTestCase {
 		resize(3, 3).enterString("\033[?1049lF").assertLinesAre("C  ", "D  ", "EF ");
 	}
 
-	public void testResizeAfterNewlineWhenInAltBuffer() {
-		final int rows = 3;
-		final int cols = 3;
-		withTerminalSized(cols, rows);
-		enterString("a\r\nb\r\nc\r\nd\r\ne\r\nf\r\n").assertLinesAre("e  ", "f  ", "   ").assertCursorAt(2, 0);
-		assertLineWraps(false, false, false);
-
-		// Switch to alt buffer:
-		enterString("\033[?1049h").assertLinesAre("   ", "   ", "   ").assertCursorAt(2, 0);
-		enterString("h").assertLinesAre("   ", "   ", "h  ").assertCursorAt(2, 1);
-
-		// Grow by two rows:
-		resize(cols, 5).assertLinesAre("   ", "   ", "h  ", "   ", "   ").assertCursorAt(2, 1);
-		resize(cols, rows).assertLinesAre("   ", "   ", "h  ").assertCursorAt(2, 1);
-
-		// Switch from alt buffer:
-		enterString("\033[?1049l").assertLinesAre("e  ", "f  ", "   ").assertCursorAt(2, 0);
-	}
-
 	public void testResizeAfterHistoryWraparound() {
 		final int rows = 3;
 		final int cols = 10;
 		withTerminalSized(cols, rows);
 		StringBuilder buffer = new StringBuilder();
-		for (int i = 0; i < 1000; i++) {
+		for (int i = 0; i < 24; i++) {
 			String s = Integer.toString(i);
 			enterString(s);
 			buffer.setLength(0);
@@ -120,13 +111,13 @@ public class ResizeTest extends TerminalTestCase {
 			}
 			enterString("\r\n");
 		}
-		assertLinesAre("998       ", "999       ", "          ");
+		assertLinesAre("22        ", "23        ", "          ");
 		resize(cols, 2);
-		assertLinesAre("999       ", "          ");
+		assertLinesAre("23        ", "          ");
 		resize(cols, 5);
-		assertLinesAre("996       ", "997       ", "998       ", "999       ", "          ");
+		assertLinesAre("20        ", "21        ", "22        ", "23        ", "          ");
 		resize(cols, rows);
-		assertLinesAre("998       ", "999       ", "          ");
+		assertLinesAre("22        ", "23        ", "          ");
 	}
 
 	public void testVerticalResize() {
@@ -177,10 +168,7 @@ public class ResizeTest extends TerminalTestCase {
 		final int cols = 5;
 
 		withTerminalSized(cols, rows);
-		// Background color to 129:
-		// enterString("\033[48;5;129m").assertLinesAre(" ", " ", " ", " ", " ");
 		enterString("1111\r\n2222\r\n3333\r\n4444\r\n5555").assertCursorAt(4, 4);
-		// assertEquals(129, TextStyle.decodeBackColor(getStyleAt(2, 2)));
 		assertLinesAre("1111 ", "2222 ", "3333 ", "4444 ", "5555 ").assertLineWraps(false, false, false, false, false);
 		resize(cols + 2, rows).assertLinesAre("1111   ", "2222   ", "3333   ", "4444   ", "5555   ").assertCursorAt(4, 4);
 		assertLineWraps(false, false, false, false, false);

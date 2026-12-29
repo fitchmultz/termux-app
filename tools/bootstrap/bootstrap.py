@@ -65,6 +65,18 @@ REQUIRED_PACKAGE_FIELDS = (
     "SHA256",
 )
 SHA256_RE = re.compile(r"[0-9a-f]{64}")
+DEPENDENCY_ATOM_RE = re.compile(
+    r"([a-z0-9][a-z0-9+.-]*)(?:\s*\((<<|<=|=|>=|>>)\s*([^()\s]+)\))?"
+)
+# Upstream generate-bootstraps.sh copies maintainer scripts into dpkg metadata,
+# but second-stage setup never runs preinst scripts. Allow only explicitly
+# reviewed no-op preinst scripts pinned by package name and SHA-256.
+ALLOWED_PREINST_SHA256: dict[str, str] = {
+    # Deletes removed mirror files on upgrades; no-op in a fresh bootstrap.
+    "termux-tools": (
+        "16a5e3b67c5ba82998a8125991da922d2ce283bc139a41ca34815b9e371b3f9b"
+    ),
+}
 # Public Android NDK libraries available on API 24 (not host/Termux libraries).
 SYSTEM_LIBS = {
     "libc.so",
@@ -204,12 +216,8 @@ def paragraphs(text: str) -> list[dict[str, str]]:
     return records
 
 
-def dependency(expression: str) -> tuple[str, str | None, str | None]:
-    # Match the pinned generator: use the FIRST alternative, not a custom solver.
-    token = expression.split("|")[0].strip()
-    match = re.fullmatch(
-        r"([a-z0-9][a-z0-9+.-]*)(?:\s*\((<<|<=|=|>=|>>)\s*([^()\s]+)\))?", token
-    )
+def _dependency_atom(token: str, expression: str) -> tuple[str, str | None, str | None]:
+    match = DEPENDENCY_ATOM_RE.fullmatch(token.strip())
     if match is None:
         raise ValueError(f"Unsupported dependency: {expression}")
     dep = str(match.group(1))
@@ -218,6 +226,17 @@ def dependency(expression: str) -> tuple[str, str | None, str | None]:
     operator = str(op_raw) if op_raw is not None else None
     version = str(ver_raw) if ver_raw is not None else None
     return dep, operator, version
+
+
+def dependency(expression: str) -> tuple[str, str | None, str | None]:
+    # Match the pinned generator: use the FIRST alternative, not a custom solver.
+    return _dependency_atom(expression.split("|")[0], expression)
+
+
+def dependency_alternatives(
+    expression: str,
+) -> list[tuple[str, str | None, str | None]]:
+    return [_dependency_atom(branch, expression) for branch in expression.split("|")]
 
 
 def version_matches(actual: str, operator: str, expected: str) -> bool:
@@ -252,10 +271,10 @@ def closure(records: list[dict[str, str]]) -> list[dict[str, str]]:
         require(
             record["Architecture"] in ("all", "aarch64"), f"Wrong architecture: {name}"
         )
-        # Upstream does not process Pre-Depends: don't silently produce broken bootstraps.
-        require(not record.get("Pre-Depends"), f"Unsupported Pre-Depends: {name}")
+        depends_names: set[str] = set()
         for expression in filter(None, record.get("Depends", "").split(",")):
             dep, operator, version = dependency(expression)
+            depends_names.add(dep)
             visit(dep)
             require(
                 not operator
@@ -264,6 +283,33 @@ def closure(records: list[dict[str, str]]) -> list[dict[str, str]]:
                     and version_matches(packages[dep]["Version"], operator, version)
                 ),
                 f"Unsatisfied dependency: {name} requires {expression}",
+            )
+        # Upstream generate-bootstraps.sh only traverses Depends:, not Pre-Depends:.
+        # Allow Pre-Depends only when every alternative branch is well-formed and at
+        # least one alternative is covered by Depends: with a satisfied version.
+        for expression in (
+            e.strip() for e in record.get("Pre-Depends", "").split(",") if e.strip()
+        ):
+            alternatives = dependency_alternatives(expression)
+            covered = [
+                (dep, operator, version)
+                for dep, operator, version in alternatives
+                if dep in depends_names and dep in packages
+            ]
+            require(
+                covered,
+                f"Unsupported Pre-Depends: {name} requires {expression}",
+            )
+            require(
+                any(
+                    not operator
+                    or (
+                        version is not None
+                        and version_matches(packages[dep]["Version"], operator, version)
+                    )
+                    for dep, operator, version in covered
+                ),
+                f"Unsatisfied Pre-Depends: {name} requires {expression}",
             )
 
     for name in (
@@ -493,6 +539,23 @@ def check_debs(packages: list[dict[str, str]], files: list[Path]) -> list[str]:
                         ),
                         f"Unsafe control archive entry: {member.name}",
                     )
+                    if name == "preinst":
+                        stream = archive.extractfile(member)
+                        if stream is None:
+                            raise ValueError(
+                                f"Unreadable preinst script: {record['Package']}"
+                            )
+                        hasher = hashlib.sha256()
+                        with stream:
+                            while chunk := stream.read(65536):
+                                hasher.update(chunk)
+                        digest = hasher.hexdigest()
+                        expected = ALLOWED_PREINST_SHA256.get(record["Package"])
+                        require(
+                            expected is not None and digest == expected,
+                            f"Unreviewed preinst script in {record['Package']} "
+                            f"(sha256={digest}); second-stage bootstrap never runs preinst",
+                        )
             require(process.wait() == 0, "dpkg-deb control inspection failed")
         metadata = subprocess.check_output(["dpkg-deb", "--field", str(deb)], text=True)
         actual = paragraphs(metadata)[0]

@@ -9,10 +9,10 @@ Android commands such as `termux-battery-status` and `termux-clipboard-get` need
 
 ## Build and verify
 
-The in-tree `:termux-api` module is based on [termux/termux-api v0.54.1](https://github.com/termux/termux-api/tree/7d907a41dc4812a0177c0afa1afe2263c7bd165c) (GPLv3). Fold version `0.54.1-fold.2` uses version code `1006` (upstream `1004`). It uses this checkout’s `:termux-shared` directly, with the same Java 21, Android SDK and ARM64 [Fold profile](../FOLD_PROFILE.md) as `:app`. R8 shrinks code and resources while retaining named notification icons. No JNI libraries are packaged.
+The in-tree `:termux-api` module is based on [termux/termux-api v0.54.1](https://github.com/termux/termux-api/tree/7d907a41dc4812a0177c0afa1afe2263c7bd165c) (GPLv3). Fold version `0.54.1-fold.2` uses version code `1006` (upstream `1004`). It uses this checkout's `:termux-shared` directly, with the same Java 25 LTS, Android SDK, and ARM64 [Fold profile](../FOLD_PROFILE.md) as `:app`. `:termux-api` keeps `targetSdk 28` because `sharedUserId="com.termux"` couples its SELinux domain with `com.termux` ([TARGET_SDK.md](TARGET_SDK.md)). R8 shrinks code and resources while retaining named notification icons. No JNI libraries are packaged.
 
 ```sh
 ./gradlew :termux-api:testDebugUnitTest :termux-api:assembleRelease
 ```
 
-This produces `termux-api/build/outputs/apk/release/termux-api-release-unsigned.apk`. For an installable artifact, dispatch **Termux API companion** on `fold/main` with `sign_companion` enabled. The workflow checks the APK and passes it to the isolated `termux-fold-signing` job, which verifies its digest, signs it and checks the Fold certificate. Download `termux-api-signed` from that run. The workflow does not publish a release, install an APK or grant permissions.
+This produces `termux-api/build/outputs/apk/release/termux-api-release-unsigned.apk`. The **Termux API companion** workflow (`termux_api_companion.yml`) runs build and unit-test verification automatically on PRs and pushes to `fold/main`, while signing remains manual: dispatch it on `fold/main` with `sign_companion=true` for an installable artifact. The workflow checks the APK and passes it to the isolated `termux-fold-signing` job, which verifies its digest, signs it, and checks the Fold certificate. Download `termux-api-signed` from that run. The workflow does not publish a release, install an APK, or grant permissions.

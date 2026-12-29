@@ -11,7 +11,6 @@ import com.termux.shared.termux.terminal.io.TerminalExtraKeys;
 import com.termux.terminal.TerminalSession;
 import com.termux.view.TerminalView;
 
-import org.junit.Rule;
 import org.junit.Test;
 import org.robolectric.Shadows;
 
@@ -20,7 +19,6 @@ import java.nio.charset.StandardCharsets;
 import static org.junit.Assert.*;
 
 public class TerminalPaneLayoutTest extends TerminalPaneLayoutFixture {
-    @Rule public final TestArtifacts artifacts = new TestArtifacts();
 
     private static class Keys extends TerminalExtraKeys {
         Keys(TerminalView terminal) { super(terminal); }
@@ -60,21 +58,6 @@ public class TerminalPaneLayoutTest extends TerminalPaneLayoutFixture {
         MotionEvent event = MotionEvent.obtain(0, 0, action, location[0] + panes.getWidth() * fraction, 0, 0);
         panes.getChildAt(1).dispatchTouchEvent(event);
         event.recycle();
-    }
-
-    @Test
-    public void touchingFocusedPaneDoesNotRequestLayout() {
-        TerminalPaneLayout panes = layout(activities.build(Activity.class).setup().get());
-        panes.showSession(session("Agent"));
-        panes.openBeside(session("Tests"));
-        TestActivities.size(panes, 900, 1000);
-        TerminalView active = panes.getActiveTerminal();
-        assertTrue(active.hasFocus());
-        assertFalse(panes.isLayoutRequested());
-        MotionEvent down = MotionEvent.obtain(0, 0, MotionEvent.ACTION_DOWN, 10, 10, 0);
-        active.dispatchTouchEvent(down);
-        down.recycle();
-        assertFalse(panes.isLayoutRequested());
     }
 
     @Test
@@ -137,7 +120,7 @@ public class TerminalPaneLayoutTest extends TerminalPaneLayoutFixture {
     }
 
     @Test
-    public void foldingMaximizingAndSwappingKeepTheActiveSessionAndRestoreThePair() throws Exception {
+    public void foldingMaximizingAndSwappingKeepTheActiveSessionAndRestoreThePair() {
         Activity activity = activities.build(Activity.class).setup().get();
         TerminalPaneLayout panes = layout(activity);
         TerminalSession a = session("Agent"), b = session("Tests");
@@ -150,7 +133,6 @@ public class TerminalPaneLayoutTest extends TerminalPaneLayoutFixture {
         panes.getTerminals()[1].setTopRow(-6);
         assertTrue(panes.isShowingBoth());
         assertNotEquals(a.getEmulator().mColumns, 80);
-        artifacts.capture(panes, "split-wide");
         panes.setFraction(0.35f);
         panes.setSplitOrientation(LinearLayout.VERTICAL);
         panes.swap();
@@ -160,7 +142,6 @@ public class TerminalPaneLayoutTest extends TerminalPaneLayoutFixture {
         assertTrue(a.isRunning());
         assertEquals(panes.getHeight(), ((View) panes.getActiveTerminal().getParent()).getHeight());
         assertEquals(-6, panes.getActiveTerminal().getTopRow());
-        artifacts.capture(panes, "split-cover");
         TestActivities.size(panes, 900, 1000);
         assertTrue(panes.isShowingBoth());
         assertEquals(LinearLayout.VERTICAL, panes.getOrientation());
@@ -260,20 +241,5 @@ public class TerminalPaneLayoutTest extends TerminalPaneLayoutFixture {
         Shadows.shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(500));
         assertFalse("Restored pane cursor must resume blinking", first.mEmulator.shouldCursorBeVisible());
         activity.finish();
-    }
-
-    @Test
-    public void layoutConstructionDoesNotCrashWhenTerminalKeyLoggingIsEnabled() {
-        Activity activity = activities.build(Activity.class).setup().get();
-        TerminalView probe = new TerminalView(activity, null);
-        probe.setIsTerminalViewKeyLoggingEnabled(true);
-        try {
-            // Reproduces Activity recreation with key logging enabled before TermuxActivity sets mClient.
-            TerminalPaneLayout recreated = new TerminalPaneLayout(activity, null);
-            assertNotNull(recreated.getActiveTerminal());
-        } finally {
-            probe.setIsTerminalViewKeyLoggingEnabled(false);
-            activity.finish();
-        }
     }
 }

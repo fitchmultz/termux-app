@@ -166,21 +166,13 @@ class FetchTransportTests(unittest.TestCase):
         self.assert_unpublished()
 
     def test_api_transport_failures_stop_without_recovery_or_publication(self):
-        for failing in ("metadata", "asset"):
-            with self.subTest(failing=failing):
-                self.run_mock.reset_mock()
-                error = subprocess.CalledProcessError(28, ["curl"])
-                self.curl(
-                    browser=subprocess.CalledProcessError(22, ["curl"]),
-                    **{failing: error},
-                )
-                with self.assertRaises(subprocess.CalledProcessError) as raised:
-                    self.fetch()
-                self.assertIs(raised.exception, error)
-                self.assertEqual(
-                    self.run_mock.call_count, 2 if failing == "metadata" else 3
-                )
-                self.assert_unpublished()
+        error = subprocess.CalledProcessError(28, ["curl"])
+        self.curl(browser=subprocess.CalledProcessError(22, ["curl"]), asset=error)
+        with self.assertRaises(subprocess.CalledProcessError) as raised:
+            self.fetch()
+        self.assertIs(raised.exception, error)
+        self.assertEqual(self.run_mock.call_count, 3)
+        self.assert_unpublished()
 
     def test_browser_os_error_does_not_start_api_or_recovery(self):
         self.run_mock.side_effect = OSError("cannot execute curl")

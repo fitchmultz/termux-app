@@ -104,12 +104,15 @@ public class TermuxTmpdirTest {
         Path stale = Files.createFile(tmp.resolve("stale"));
         modified(stale, Instant.EPOCH);
         Files.setPosixFilePermissions(blocked, PosixFilePermissions.fromString("---------"));
+        boolean permissionsEnforced = !Files.isReadable(blocked);
         try {
             TermuxShellUtils.clearTermuxTMPDIR(tmp, 0, exit, () -> false);
             assertFalse(Files.exists(stale));
-            assertTrue(Files.isDirectory(blocked));
+            if (permissionsEnforced) assertTrue(Files.isDirectory(blocked));
         } finally {
-            Files.setPosixFilePermissions(blocked, PosixFilePermissions.fromString("rwx------"));
+            if (Files.exists(blocked)) {
+                Files.setPosixFilePermissions(blocked, PosixFilePermissions.fromString("rwx------"));
+            }
         }
 
         Path kept = Files.createFile(tmp.resolve("kept"));

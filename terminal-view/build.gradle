@@ -4,7 +4,7 @@ plugins {
 
 java {
     toolchain {
-        languageVersion = JavaLanguageVersion.of(21)
+        languageVersion = JavaLanguageVersion.of(25)
     }
 }
 
@@ -27,16 +27,16 @@ android {
     }
 
     compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_21
-        targetCompatibility = JavaVersion.VERSION_21
+        sourceCompatibility = JavaVersion.VERSION_25
+        targetCompatibility = JavaVersion.VERSION_25
     }
 
     testOptions {
         unitTests {
             includeAndroidResources = true
             all {
-                // Android 17 Robolectric FileDescriptor bridge, as in :app.
-                jvmArgs("--add-exports=java.base/jdk.internal.access=ALL-UNNAMED")
+                // Silence JDK 25 restricted-method warnings from Robolectric native runtime loading.
+                jvmArgs("--enable-native-access=ALL-UNNAMED")
             }
         }
     }

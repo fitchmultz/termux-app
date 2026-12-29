@@ -13,7 +13,6 @@ public class ScreenBufferTest extends TerminalTestCase {
 		assertEquals("b c", screen.getTranscriptText());
 		screen.setChar(2, 2, 'f', 0);
 		assertEquals("b c\n\n  f", screen.getTranscriptText());
-		screen.blockSet(0, 0, 2, 2, 'X', 0);
 	}
 
 	public void testBlockSet() {

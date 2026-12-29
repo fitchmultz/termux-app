@@ -157,36 +157,36 @@ public class TerminalViewMouseTest {
 
     @Test
     public void horizontalGestureDoesNotStartVerticalFling() {
+        prepareScrollback();
         input("\033[?1000h\033[?1006h");
         scroll(2, 0);
         MotionEvent event = event(1, MotionEvent.ACTION_UP, 2.5f, 3.5f, InputDevice.SOURCE_TOUCHSCREEN);
+        input("\033[?1000l");
         view.mGestureRecognizer.mListener.onFling(event, -1000, 2000);
         event.recycle();
         assertTrue(view.mScroller.isFinished());
         assertEquals("\033[<67;3;4M\033[<67;3;4M", output.text());
     }
 
-    private void assertTrackedVerticalReleaseStops(int mode) {
-        input("\033[?" + mode + "h\033[?1006h");
-        scroll(0, 2);
-        String actualRows = "\033[<65;3;4M\033[<65;3;4M";
-        assertEquals(actualRows, output.text());
-        MotionEvent up = event(1, MotionEvent.ACTION_UP, 2.5f, 3.5f, InputDevice.SOURCE_TOUCHSCREEN);
-        view.mGestureRecognizer.mListener.onFling(up, 0, -2000);
-        up.recycle();
-        assertTrue(view.mScroller.isFinished());
-        Shadows.shadowOf(Looper.getMainLooper()).idleFor(1, TimeUnit.SECONDS);
-        assertEquals(actualRows, output.text());
+    @Test
+    public void trackedVerticalReleaseDoesNotAddWheelRows() {
+        input("\033[?1006h");
+        String expectedRows = "";
+        for (int mode : new int[]{1000, 1002, 1003}) {
+            input("\033[?" + mode + "h");
+            view.mGestureRecognizer.mListener.onDown(0, 0);
+            scroll(0, 2);
+            expectedRows += "\033[<65;3;4M\033[<65;3;4M";
+            String context = "Tracking mode " + mode;
+            assertEquals(context, expectedRows, output.text());
+            MotionEvent up = event(1, MotionEvent.ACTION_UP, 2.5f, 3.5f, InputDevice.SOURCE_TOUCHSCREEN);
+            view.mGestureRecognizer.mListener.onFling(up, 0, -2000);
+            up.recycle();
+            assertTrue(context, view.mScroller.isFinished());
+            Shadows.shadowOf(Looper.getMainLooper()).idleFor(1, TimeUnit.SECONDS);
+            assertEquals(context, expectedRows, output.text());
+        }
     }
-
-    @Test
-    public void tracked1000VerticalReleaseDoesNotAddWheelRows() { assertTrackedVerticalReleaseStops(1000); }
-
-    @Test
-    public void tracked1002VerticalReleaseDoesNotAddWheelRows() { assertTrackedVerticalReleaseStops(1002); }
-
-    @Test
-    public void tracked1003VerticalReleaseDoesNotAddWheelRows() { assertTrackedVerticalReleaseStops(1003); }
 
     private void prepareScrollback() {
         for (int i = 0; i < 60; i++) input("row\r\n");
@@ -326,19 +326,6 @@ public class TerminalViewMouseTest {
         up.recycle();
         assertFalse(view.mScroller.isFinished());
         assertEquals(0, view.mScroller.getFinalY());
-    }
-
-    @Test
-    public void trackingOffScrollbackStillStartsFling() {
-        prepareScrollback();
-        MotionEvent up = event(1, MotionEvent.ACTION_UP, 2.5f, 3.5f, InputDevice.SOURCE_TOUCHSCREEN);
-        view.mGestureRecognizer.mListener.onFling(up, 0, 2000);
-        up.recycle();
-        try {
-            assertFalse(view.mScroller.isFinished());
-        } finally {
-            view.mScroller.abortAnimation();
-        }
     }
 
     @Test

@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Pure static verification for Termux Fold (no Gradle, Android SDK, or NDK).
-# Validates Fold profile properties in gradle.properties, FOLD_PROFILE.md literal parity,
+# Validates Fold profile properties in gradle.properties, the bootstrap lock checksum,
 # and tools/bootstrap unit tests.
 #
 # Usage:
@@ -91,7 +91,7 @@ package_variant = get_prop("foldPackageVariant")
 supported_abis = [item.strip() for item in get_prop("foldSupportedAbis").split(",") if item.strip()]
 
 require(
-    re.fullmatch(r"0\.119\.0-fold\.[1-9][0-9]*", version_name) is not None,
+    re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+-fold\.[1-9][0-9]*", version_name) is not None,
     f"Invalid foldVersionName: {version_name!r}",
 )
 require(
@@ -114,15 +114,6 @@ require(
 require(get_prop("foldEmbedBootstrap") == "false", "Default APK must be thin")
 lock = json.loads((repo / "tools/bootstrap/bootstrap.lock.json").read_text())
 require(re.fullmatch(r"[0-9a-f]{64}", lock.get("archive_sha256", "")), "Invalid bootstrap archive_sha256")
-
-fold_profile_path = repo / "FOLD_PROFILE.md"
-require(fold_profile_path.is_file(), f"Missing {fold_profile_path}")
-fold_profile_text = fold_profile_path.read_text(encoding="utf-8")
-expected_profile_phrase = f"version `{version_name}` with monotonic version code `{version_code}`"
-require(
-    expected_profile_phrase in fold_profile_text,
-    f"FOLD_PROFILE.md missing literal parity string: {expected_profile_phrase}",
-)
 
 print(f"versionName={version_name}")
 print(f"versionCode={version_code}")

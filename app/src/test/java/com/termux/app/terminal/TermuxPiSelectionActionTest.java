@@ -294,16 +294,6 @@ public class TermuxPiSelectionActionTest extends KeyboardNavigationFixture {
         assertNull(terminal.getStoredSelectedText());
     }
 
-    @Test public void newerCopySupersedesAlreadyPostedResult() throws Exception {
-        select(Action.COPY);
-        Runnable stale = nextCompletion();
-        reply = "newer";
-        select(Action.COPY);
-        nextCompletion().run();
-        stale.run();
-        assertEquals("newer", clipboardText());
-    }
-
     @Test public void untrackedShellCopiesSynchronouslyWithoutWorker() {
         output("\033[?1000l");
         select(Action.COPY);

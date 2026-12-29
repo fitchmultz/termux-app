@@ -7,3 +7,9 @@ updates:
   commit-message:
     # Prefix all commit messages with "Changed: "
     prefix: "Changed"
+- package-ecosystem: npm
+  directory: /tools/ci
+  schedule:
+    interval: daily
+  commit-message:
+    prefix: "Changed"

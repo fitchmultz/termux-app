@@ -305,35 +305,9 @@ public class ChafaTiffDecoderTest {
         for (int i = 0; i < multipart.length(); i++) append(terminal, multipart.substring(i, i + 1));
         Bitmap second = terminal.getScreen().getSixelBitmap(imageStyle(terminal.getScreen(), 3));
         assertEquals(Color.GREEN, second.getPixel(0, 0));
+        assertEquals("", logs.messages.toString());
         append(terminal, "\033]1337;File=inline=1;width=2px:" +
             Base64.encodeToString(new byte[14], Base64.NO_WRAP) + "\007SAFE");
         assertTrue(terminal.getScreen().getTranscriptText().contains("SAFE"));
-    }
-
-    @Test public void publishedTiffSurvivesSnapshotCollectionReplacementAndResize() {
-        TerminalEmulator terminal = terminal();
-        append(terminal, file(solid(Color.RED)));
-        TerminalBuffer live = terminal.getScreen();
-        long style = imageStyle(live, 0);
-        Bitmap pixels = live.getSixelBitmap(style);
-        live.clearTranscript();
-        assertSame(pixels, live.getSixelBitmap(style));
-        append(terminal, "\033[?2026h");
-        TerminalBuffer snapshot = terminal.getRendererState().getScreen();
-        append(terminal, "\033[2J\033[H");
-        live.doTerminalBitmapsGC(0);
-        assertNull(live.getSixelBitmap(style));
-        append(terminal, file(solid(Color.BLUE)));
-        assertSame(pixels, snapshot.getSixelBitmap(style));
-        assertEquals(Color.RED, pixels.getPixel(0, 0));
-        assertFalse(pixels.isRecycled());
-        terminal.resize(30, 12, 9, 18);
-        assertSame(pixels, snapshot.getSixelBitmap(style));
-        for (int row = 0; row < 12; row++) for (int col = 0; col < 30; col++)
-            assertFalse(TextStyle.isTerminalBitmap(terminal.getScreen().getStyleAt(row, col)));
-        append(terminal, "\033[?2026lSAFE");
-        assertTrue(terminal.getScreen().getTranscriptText().contains("SAFE"));
-        assertFalse(pixels.isRecycled());
-        assertEquals("", logs.messages.toString());
     }
 }

@@ -2,7 +2,7 @@
 include = ["tools/bootstrap", "tools/ci"]
 
 [environment]
-python-version = "3.12"
+python-version = "3.15"
 
 [analysis]
 respect-type-ignore-comments = false

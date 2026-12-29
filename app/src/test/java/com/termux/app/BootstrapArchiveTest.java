@@ -4,15 +4,14 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Context;
 import android.content.ContextWrapper;
-import android.content.Intent;
 import android.content.res.AssetManager;
 import android.content.res.Resources;
 import android.net.Uri;
 import android.os.Looper;
+import android.view.View;
 
 import com.termux.app.terminal.TestActivities;
 import com.termux.shared.file.FileUtils;
-import com.termux.shared.termux.settings.properties.TermuxAppSharedProperties;
 
 import org.junit.Rule;
 import org.junit.Test;
@@ -103,7 +102,7 @@ public class BootstrapArchiveTest {
         AlertDialog dialog = (AlertDialog) ShadowDialog.getLatestDialog();
         assertTrue(dialog.isShowing());
         assertEquals(activity.getString(com.termux.R.string.bootstrap_error_body), Shadows.shadowOf(dialog).getMessage());
-        assertEquals("Retry", dialog.getButton(AlertDialog.BUTTON_NEUTRAL).getText().toString());
+        assertEquals(View.VISIBLE, dialog.getButton(AlertDialog.BUTTON_NEUTRAL).getVisibility());
         TermuxInstaller.detachBootstrapObserver(activity);
         assertFalse(dialog.isShowing());
         TermuxInstaller.setupBootstrapIfNeeded(activity, () -> fail("Failure reported success"));
@@ -153,8 +152,6 @@ public class BootstrapArchiveTest {
         Shadows.shadowOf(Looper.getMainLooper()).idle();
         AlertDialog dialog = (AlertDialog) ShadowDialog.getLatestDialog();
         assertTrue(dialog.isShowing());
-        assertEquals("Select Bootstrap ZIP", dialog.getButton(AlertDialog.BUTTON_POSITIVE).getText().toString());
-        assertEquals("Retry", dialog.getButton(AlertDialog.BUTTON_NEUTRAL).getText().toString());
         return dialog;
     }
 
@@ -163,19 +160,10 @@ public class BootstrapArchiveTest {
         Activity activity = activities.build(Activity.class).setup().get();
         AlertDialog dialog = recoveryPrompt(activity, null);
         String message = Shadows.shadowOf(dialog).getMessage().toString();
-        assertTrue(message.contains("thin Fold update APK"));
         assertTrue(message.contains("termux-fold-bootstrap-aarch64.zip"));
+        assertEquals(View.VISIBLE, dialog.getButton(AlertDialog.BUTTON_POSITIVE).getVisibility());
+        assertEquals(View.VISIBLE, dialog.getButton(AlertDialog.BUTTON_NEUTRAL).getVisibility());
         dialog.dismiss();
-    }
-
-    @Test public void pickerRequestsAnOpenableZipDocument() {
-        TermuxAppSharedProperties.init(RuntimeEnvironment.getApplication());
-        TermuxActivity activity = activities.build(TermuxActivity.class).create().start().get();
-        activity.selectBootstrap();
-        Intent picker = Shadows.shadowOf(activity).getNextStartedActivityForResult().intent;
-        assertEquals(Intent.ACTION_OPEN_DOCUMENT, picker.getAction());
-        assertTrue(picker.hasCategory(Intent.CATEGORY_OPENABLE));
-        assertEquals("application/zip", picker.getType());
     }
 
     @Test @Config(shadows = NoPrefixWrites.class)

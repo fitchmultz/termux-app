@@ -77,19 +77,24 @@ public class SynchronizedOutputTest extends TestCase {
         assertEquals("AB", firstCompletedLine(mEmulator.getRendererState()));
     }
 
-    public void testRepeatedSetDoesNotPresentFrameEarly() {
-        append("\033[?2026habc");
+    public void testRepeatedSetRetainsOriginalSnapshotAndDefersPresentation() {
+        append("old\033[?2026h");
         mSession.notifyScreenUpdate();
+        TerminalRendererState completed = mEmulator.getRendererState();
 
-        append("\033[?2026hdef");
+        append("\rNEW\033[?2026h");
         mSession.notifyScreenUpdate();
         assertTrue(mEmulator.isSynchronizedOutputActive());
         assertEquals(0, mClient.textChanged);
+        assertSame(completed, mEmulator.getRendererState());
+        assertEquals("old", firstCompletedLine(completed));
 
         append("\033[?2026l");
         mSession.notifyScreenUpdate();
         assertFalse(mEmulator.isSynchronizedOutputActive());
         assertEquals(1, mClient.textChanged);
+        assertSame(mEmulator, mEmulator.getRendererState());
+        assertEquals("NEW", firstCompletedLine(mEmulator.getRendererState()));
     }
 
     public void testWatchdogPresentsAndEndsAbandonedFrame() {
@@ -137,15 +142,6 @@ public class SynchronizedOutputTest extends TestCase {
         assertTrue(mEmulator.shouldCursorBeVisible());
         append("\033[?2026l");
         assertTrue(mEmulator.getRendererState().isCursorEnabled());
-    }
-
-    public void testRepeatedSetRetainsOriginalCompletedSnapshot() {
-        append("old\033[?2026h");
-        TerminalRendererState completed = mEmulator.getRendererState();
-        append("\rNEW\033[?2026h");
-
-        assertSame(completed, mEmulator.getRendererState());
-        assertEquals("old", firstCompletedLine(completed));
     }
 
     public void testRendererSnapshotSharesPaletteUntilOscChangeAndSurvivesReset() {

@@ -281,7 +281,7 @@ public class TextSelectionHandleView extends View {
     @SuppressLint("ClickableViewAccessibility")
     @Override
     public boolean onTouchEvent(MotionEvent event) {
-        terminalView.updateFloatingToolbarVisibility(event);
+        terminalView.updateFloatingToolbarVisibility(event, true);
         switch (event.getActionMasked()) {
             case MotionEvent.ACTION_DOWN: {
                 final float rawX = event.getRawX();

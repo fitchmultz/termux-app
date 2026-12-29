@@ -1,6 +1,6 @@
 # Locked Offline Bootstrap (`tools/bootstrap/`)
 
-Generates the reproducible `apt-android-7` `arm64-v8a` recovery ZIP for fresh Termux Fold installations, adding `git`, `openssh`, `tmux`, `jq`, `ripgrep`, `fd`, `fzf`, `rsync`, `tree`, `zip`, `wget`, `zsh`, `zsh-completions`, `lsd`, `bat`, `git-delta`, `direnv`, `git-lfs`, `chezmoi`, and `termux-api` (121 total packages in `bootstrap.lock.json`) without first-launch network access.
+Generates the reproducible `apt-android-7` `arm64-v8a` recovery ZIP for fresh Termux Fold installations, adding `git`, `openssh`, `tmux`, `jq`, `ripgrep`, `fd`, `fzf`, `rsync`, `tree`, `zip`, `wget`, `zsh`, `zsh-completions`, `lsd`, `bat`, `git-delta`, `direnv`, `git-lfs`, `chezmoi`, and `termux-api` (122 total packages in `bootstrap.lock.json`) without first-launch network access.
 
 ## Offline recovery
 

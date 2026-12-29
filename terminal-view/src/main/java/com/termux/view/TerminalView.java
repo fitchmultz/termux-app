@@ -69,6 +69,12 @@ public final class TerminalView extends View {
 
     private TextSelectionCursorController mTextSelectionCursorController;
 
+    private enum ToolbarGesture { NONE, SELECTION_START, DOWN, DRAGGING }
+    private ToolbarGesture mToolbarGesture = ToolbarGesture.NONE;
+    private boolean mToolbarFromHandle;
+    private int mToolbarPointerId;
+    private float mToolbarDownRawX, mToolbarDownRawY;
+
     /**
      * The cursor blinker: OFF posts no toggles, RUNNING posts its own toggle at the configured
      * rate. A rate outside the supported range means OFF, never a half-started blinker.
@@ -547,7 +553,7 @@ public final class TerminalView extends View {
                 if (mEmulator == null) return true;
 
                 if (isSelectingText()) {
-                    dismissTextSelectionMode();
+                    if (!hasToolbarPointer()) dismissTextSelectionMode();
                     return true;
                 }
                 requestFocus();
@@ -640,6 +646,10 @@ public final class TerminalView extends View {
                 if (!isSelectingText()) {
                     performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
                     startTextSelectionMode(event);
+                    if (isSelectingText()) {
+                        mToolbarGesture = ToolbarGesture.SELECTION_START;
+                        mToolbarFromHandle = false;
+                    }
                 }
             }
         });
@@ -716,6 +726,8 @@ public final class TerminalView extends View {
         MotionEvent cancel = MotionEvent.obtain(now, now, MotionEvent.ACTION_CANCEL, 0, 0, 0);
         mGestureRecognizer.onTouchEvent(cancel);
         cancel.recycle();
+        mToolbarGesture = ToolbarGesture.NONE;
+        mToolbarFromHandle = false;
         stopFling();
     }
 
@@ -1778,6 +1790,8 @@ public final class TerminalView extends View {
                 return true;
             } else if (event.isSystem() && (!mClient.shouldBackButtonBeMappedToEscape() || keyCode != KeyEvent.KEYCODE_BACK)) {
                 return super.onKeyUp(keyCode, event);
+            } else if (keyCode == KeyEvent.KEYCODE_LANGUAGE_SWITCH) {
+                return super.onKeyUp(keyCode, event);
             }
             if (press != null && mKittyKeyPresses.isCurrent(press) && event.getDownTime() == press.downTime &&
                 (mEmulator.getKittyKeyboardFlags() & KeyHandler.KITTY_REPORT_EVENTS) != 0 && !event.isCanceled()) {
@@ -2315,6 +2329,8 @@ public final class TerminalView extends View {
     }
 
     public void stopTextSelectionMode() {
+        mToolbarGesture = ToolbarGesture.NONE;
+        mToolbarFromHandle = false;
         removeCallbacks(mShowFloatingToolbar);
         if (mTextSelectionCursorController != null && mTextSelectionCursorController.finish()) {
             mClient.copyModeChanged(isSelectingText());
@@ -2324,6 +2340,8 @@ public final class TerminalView extends View {
 
     private void dismissTextSelectionMode() {
         if (hideTextSelectionCursors()) {
+            mToolbarGesture = ToolbarGesture.NONE;
+            mToolbarFromHandle = false;
             removeCallbacks(mShowFloatingToolbar);
             mClient.copyModeChanged(isSelectingText());
             invalidate();
@@ -2396,16 +2414,63 @@ public final class TerminalView extends View {
         }
     }
 
+    private boolean hasToolbarPointer() {
+        return mToolbarGesture == ToolbarGesture.DOWN || mToolbarGesture == ToolbarGesture.DRAGGING;
+    }
+
     public void updateFloatingToolbarVisibility(MotionEvent event) {
-        if (getTextSelectionActionMode() != null) {
-            switch (event.getActionMasked()) {
-                case MotionEvent.ACTION_MOVE:
-                    hideFloatingToolbar();
+        updateFloatingToolbarVisibility(event, false);
+    }
+
+    public void updateFloatingToolbarVisibility(MotionEvent event, boolean fromSelectionHandle) {
+        int action = event.getActionMasked();
+        boolean trackingPointer = hasToolbarPointer();
+        int pointerIndex = trackingPointer ? event.findPointerIndex(mToolbarPointerId) : -1;
+        // Split touch can deliver separate down and up events to the terminal and handle windows.
+        // Let a handle press preempt a terminal press, but ignore secondary terminal touches during a handle drag.
+        boolean handlePreemptsTerminal = fromSelectionHandle && action == MotionEvent.ACTION_DOWN && !mToolbarFromHandle;
+        if (trackingPointer && pointerIndex < 0 && !handlePreemptsTerminal) return;
+
+        switch (action) {
+            case MotionEvent.ACTION_DOWN:
+                mToolbarFromHandle = fromSelectionHandle;
+                mToolbarPointerId = event.getPointerId(0);
+                mToolbarDownRawX = event.getRawX();
+                mToolbarDownRawY = event.getRawY();
+                mToolbarGesture = ToolbarGesture.DOWN;
+                break;
+            case MotionEvent.ACTION_MOVE:
+                // Motion after the selection-start long press does not move the handles.
+                // Hiding for that jitter can leave the Android 17 toolbar stuck hidden.
+                if (mToolbarGesture == ToolbarGesture.DOWN) {
+                    float dx = event.getRawX(pointerIndex) - mToolbarDownRawX;
+                    float dy = event.getRawY(pointerIndex) - mToolbarDownRawY;
+                    int slop = ViewConfiguration.get(getContext()).getScaledTouchSlop();
+                    if (dx * dx + dy * dy > slop * slop) mToolbarGesture = ToolbarGesture.DRAGGING;
+                }
+                if (mToolbarGesture == ToolbarGesture.DRAGGING) hideFloatingToolbar();
+                break;
+            case MotionEvent.ACTION_POINTER_UP: {
+                int actionIndex = event.getActionIndex();
+                if (actionIndex != pointerIndex) break;
+                if (mToolbarFromHandle && event.getPointerCount() > 1) {
+                    int remainingIndex = actionIndex == 0 ? 1 : 0;
+                    mToolbarPointerId = event.getPointerId(remainingIndex);
+                    mToolbarDownRawX = event.getRawX(remainingIndex);
+                    mToolbarDownRawY = event.getRawY(remainingIndex);
                     break;
-                case MotionEvent.ACTION_UP:  // fall through
-                case MotionEvent.ACTION_CANCEL:
-                    showFloatingToolbar();
+                }
+                mToolbarGesture = ToolbarGesture.NONE;
+                mToolbarFromHandle = false;
+                showFloatingToolbar();
+                break;
             }
+            case MotionEvent.ACTION_UP:
+            case MotionEvent.ACTION_CANCEL:
+                mToolbarGesture = ToolbarGesture.NONE;
+                mToolbarFromHandle = false;
+                showFloatingToolbar();
+                break;
         }
     }
 

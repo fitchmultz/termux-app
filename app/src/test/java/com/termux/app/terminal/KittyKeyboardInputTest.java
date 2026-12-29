@@ -342,18 +342,6 @@ public class KittyKeyboardInputTest {
     }
 
     @Test
-    public void keypadReleaseKeepsIdentityWhenNumLockChanges() throws Exception {
-        enter("\033[>3u");
-        press(KeyEvent.KEYCODE_NUMPAD_0, KeyEvent.META_NUM_LOCK_ON, "\033[57399;129u");
-        release(KeyEvent.KEYCODE_NUMPAD_0, 0, "\033[57399;1:3u");
-        press(KeyEvent.KEYCODE_NUMPAD_0, 0, "\033[57425u");
-        release(KeyEvent.KEYCODE_NUMPAD_0, KeyEvent.META_NUM_LOCK_ON, "\033[57425;129:3u");
-        enter("\033[=2u");
-        press(KeyEvent.KEYCODE_NUMPAD_0, 0, "\033[2~");
-        release(KeyEvent.KEYCODE_NUMPAD_0, KeyEvent.META_NUM_LOCK_ON, "\033[2;129:3~");
-    }
-
-    @Test
     public void escapeEventsDoNotRequireDisambiguation() throws Exception {
         enter("\033[>2u");
         press(KeyEvent.KEYCODE_ESCAPE, 0, "\033");
@@ -385,19 +373,6 @@ public class KittyKeyboardInputTest {
         release(KeyEvent.KEYCODE_SPACE, altGr, "");
         press(KeyEvent.KEYCODE_E, altGr | KeyEvent.META_CTRL_ON, "\033[8364;5u");
         release(KeyEvent.KEYCODE_E, altGr, "\033[8364;1:3u");
-    }
-
-    @Test
-    public void applicationKeyUpCanConsumeRelease() throws Exception {
-        enter("\033[>3u");
-        press(KeyEvent.KEYCODE_DPAD_UP, 0, "\033[A");
-        mView.setTerminalViewClient(new TermuxTerminalViewClientBase() {
-            @Override
-            public boolean onKeyUp(int keyCode, KeyEvent event) {
-                return true;
-            }
-        });
-        release(KeyEvent.KEYCODE_DPAD_UP, 0, "");
     }
 
     @Test

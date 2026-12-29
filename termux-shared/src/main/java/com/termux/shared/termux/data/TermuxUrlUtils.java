@@ -92,13 +92,29 @@ public class TermuxUrlUtils {
         Matcher matcher = getUrlMatchRegex().matcher(text);
 
         while (matcher.find()) {
-            int matchStart = matcher.start(1);
-            int matchEnd = matcher.end();
-            String url = text.substring(matchStart, matchEnd);
-            urlSet.add(url);
+            urlSet.add(trimTrailingPunctuation(matcher.group()));
         }
 
         return urlSet;
+    }
+
+    private static String trimTrailingPunctuation(String url) {
+        int openParentheses = 0;
+        int end = 0;
+        for (int i = 0; i < url.length(); i++) {
+            char c = url.charAt(i);
+            if (c == '(') {
+                openParentheses++;
+            } else if (c == ')') {
+                if (openParentheses == 0) continue;
+                openParentheses--;
+            } else if (".,;:!?".indexOf(c) >= 0) {
+                continue;
+            }
+            // Skipped characters are still part of the URL if more content follows.
+            end = i + 1;
+        }
+        return url.substring(0, end);
     }
 
 }

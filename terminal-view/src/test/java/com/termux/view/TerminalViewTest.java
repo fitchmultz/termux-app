@@ -6,9 +6,11 @@ import android.graphics.Canvas;
 import android.graphics.Typeface;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
 import android.view.inputmethod.InputMethodManager;
@@ -17,6 +19,7 @@ import com.termux.terminal.TerminalEmulator;
 import com.termux.terminal.TerminalSession;
 import com.termux.terminal.TerminalSessionClient;
 import com.termux.view.textselection.TextSelectionCursorController;
+import com.termux.view.textselection.TextSelectionHandleView;
 
 import org.junit.After;
 import org.junit.Before;
@@ -31,6 +34,7 @@ import org.robolectric.annotation.GraphicsMode;
 import org.robolectric.annotation.Implementation;
 import org.robolectric.annotation.Implements;
 import org.robolectric.shadows.ShadowInputMethodManager;
+import org.robolectric.shadows.ShadowView;
 import org.robolectric.util.ReflectionHelpers;
 
 import java.lang.reflect.Proxy;
@@ -61,6 +65,26 @@ public class TerminalViewTest {
         @Implementation protected void updateSelection(View view, int start, int end, int from, int to) {
             updates++;
             cursor = start;
+        }
+    }
+
+    @Implements(className = "com.android.internal.view.FloatingActionMode", isInAndroidSdk = false)
+    public static class RecordingFloatingActionMode {
+        static int hides, shows;
+
+        @Implementation protected void hide(long duration) {
+            if (duration == 0) shows++;
+            else hides++;
+        }
+    }
+
+    @Implements(View.class)
+    public static class RecordingKeyUp extends ShadowView {
+        static KeyEvent languageSwitch;
+
+        @Implementation protected boolean onKeyUp(int keyCode, KeyEvent event) {
+            if (keyCode == KeyEvent.KEYCODE_LANGUAGE_SWITCH) languageSwitch = event;
+            return false;
         }
     }
 
@@ -208,6 +232,146 @@ public class TerminalViewTest {
         Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1));
         assertEquals(0, taps);
         assertEquals("\033[<0;1;1M\033[<0;1;1m", input(session));
+    }
+
+    @Test
+    @Config(shadows = RecordingKeyUp.class)
+    public void languageSwitchPassesBothKeyEventsToTheSystem() {
+        attach();
+        InputConnection editor = view.onCreateInputConnection(new EditorInfo());
+        assertTrue(editor.setComposingText("한글", 1));
+        int key = KeyEvent.KEYCODE_LANGUAGE_SWITCH;
+        assertFalse(view.onKeyDown(key, new KeyEvent(KeyEvent.ACTION_DOWN, key)));
+        Object ime = ReflectionHelpers.getField(view, "mIme");
+        assertEquals("한글", ReflectionHelpers.getField(ime, "previewText"));
+        KeyEvent release = new KeyEvent(KeyEvent.ACTION_UP, key);
+        assertFalse(view.onKeyUp(key, release));
+        assertSame(release, RecordingKeyUp.languageSwitch);
+    }
+
+    @Test
+    @Config(shadows = RecordingFloatingActionMode.class)
+    public void selectionToolbarStaysVisibleThroughLongPressJitterButHidesForAHandleDrag() {
+        append(view.mEmulator, "one two");
+        long down = SystemClock.uptimeMillis();
+        float x = view.mRenderer.mFontWidth;
+        float y = view.getPointY(1) - 1;
+        int slop = ViewConfiguration.get(view.getContext()).getScaledTouchSlop();
+
+        selectionTouch(view, down, MotionEvent.ACTION_DOWN, x, y);
+        var looper = Shadows.shadowOf(Looper.getMainLooper());
+        looper.idleFor(Duration.ofMillis(ViewConfiguration.getLongPressTimeout()));
+        assertEquals("one", view.getSelectedText());
+        TextSelectionCursorController selection = view.getTextSelectionCursorController();
+        assertNotNull(selection.getActionMode());
+
+        RecordingFloatingActionMode.hides = 0;
+        selectionTouch(view, down, MotionEvent.ACTION_MOVE, x + slop + 1, y);
+        assertEquals(0, RecordingFloatingActionMode.hides);
+        selectionTouch(view, down, MotionEvent.ACTION_UP, x, y);
+        assertEquals("one", view.getSelectedText());
+
+        Duration toolbarDelay = Duration.ofMillis(ViewConfiguration.getDoubleTapTimeout());
+        looper.idleFor(toolbarDelay); // Let the initial selection's dismissal grace period expire.
+        RecordingFloatingActionMode.shows = 0;
+        TextSelectionHandleView handle = ReflectionHelpers.getField(selection, "mEndHandle");
+        down = SystemClock.uptimeMillis();
+        selectionTouch(handle, down, MotionEvent.ACTION_DOWN, x, y);
+        selectionTouch(handle, down, MotionEvent.ACTION_MOVE, x + slop / 2f, y);
+        assertEquals(0, RecordingFloatingActionMode.hides);
+        selectionTouch(handle, down, MotionEvent.ACTION_MOVE, x + slop + 1, y);
+        assertEquals(1, RecordingFloatingActionMode.hides);
+        String draggedSelection = view.getSelectedText();
+        assertNotNull(draggedSelection);
+
+        // The terminal and the handle are different touch windows; each sees only its own pointer.
+        long tap = SystemClock.uptimeMillis();
+        selectionTouch(view, tap, MotionEvent.ACTION_DOWN, x, y, 1);
+        selectionTouch(view, tap, MotionEvent.ACTION_UP, x, y, 1);
+        looper.idleFor(toolbarDelay);
+        assertEquals(draggedSelection, view.getSelectedText());
+        assertEquals(0, RecordingFloatingActionMode.shows);
+
+        selectionTouch(handle, down, MotionEvent.ACTION_UP, x + slop + 1, y);
+        looper.idleFor(toolbarDelay);
+        assertEquals(1, RecordingFloatingActionMode.shows);
+
+        // A handle drag preempts a finger already resting on the terminal and stays hidden across a handle pointer handoff.
+        RecordingFloatingActionMode.hides = 0;
+        RecordingFloatingActionMode.shows = 0;
+        long heldDown = SystemClock.uptimeMillis();
+        selectionTouch(view, heldDown, MotionEvent.ACTION_DOWN, x, y, 0);
+        long handleDown = SystemClock.uptimeMillis();
+        selectionTouch(handle, handleDown, MotionEvent.ACTION_DOWN, x, y, 1);
+        selectionTouch(handle, handleDown, MotionEvent.ACTION_MOVE, x + slop + 1, y, 1);
+        assertEquals(1, RecordingFloatingActionMode.hides);
+        selectionTouch(view, heldDown, MotionEvent.ACTION_UP, x, y, 0);
+        looper.idleFor(toolbarDelay);
+        assertEquals(0, RecordingFloatingActionMode.shows);
+        selectionTouchTwoPointers(
+            handle,
+            handleDown,
+            MotionEvent.ACTION_POINTER_UP,
+            1,
+            x + slop + 1,
+            y,
+            2,
+            x + slop + 2,
+            y
+        );
+        looper.idleFor(toolbarDelay);
+        assertEquals(0, RecordingFloatingActionMode.shows);
+        selectionTouch(handle, handleDown, MotionEvent.ACTION_UP, x + slop + 2, y, 2);
+        looper.idleFor(toolbarDelay);
+        assertEquals(1, RecordingFloatingActionMode.shows);
+    }
+
+    private void selectionTouchTwoPointers(
+        View target,
+        long down,
+        int action,
+        int firstId,
+        float firstX,
+        float firstY,
+        int secondId,
+        float secondX,
+        float secondY
+    ) {
+        var p0 = new MotionEvent.PointerProperties();
+        p0.id = firstId;
+        p0.toolType = MotionEvent.TOOL_TYPE_FINGER;
+        var p1 = new MotionEvent.PointerProperties();
+        p1.id = secondId;
+        p1.toolType = MotionEvent.TOOL_TYPE_FINGER;
+        var c0 = new MotionEvent.PointerCoords();
+        c0.x = firstX;
+        c0.y = firstY;
+        var c1 = new MotionEvent.PointerCoords();
+        c1.x = secondX;
+        c1.y = secondY;
+        MotionEvent event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, 2,
+            new MotionEvent.PointerProperties[]{p0, p1}, new MotionEvent.PointerCoords[]{c0, c1},
+            0, 0, 1, 1, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0);
+        target.onTouchEvent(event);
+        event.recycle();
+    }
+
+    private void selectionTouch(View target, long down, int action, float x, float y) {
+        selectionTouch(target, down, action, x, y, 0);
+    }
+
+    private void selectionTouch(View target, long down, int action, float x, float y, int pointerId) {
+        var pointer = new MotionEvent.PointerProperties();
+        pointer.id = pointerId;
+        pointer.toolType = MotionEvent.TOOL_TYPE_FINGER;
+        var coords = new MotionEvent.PointerCoords();
+        coords.x = x;
+        coords.y = y;
+        MotionEvent event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, 1,
+            new MotionEvent.PointerProperties[]{pointer}, new MotionEvent.PointerCoords[]{coords},
+            0, 0, 1, 1, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0);
+        target.onTouchEvent(event);
+        event.recycle();
     }
 
     @Test public void selectionUsesPresentedRowsWhileParserSwitchesScreens() {

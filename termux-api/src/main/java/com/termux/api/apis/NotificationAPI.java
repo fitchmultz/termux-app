@@ -4,18 +4,17 @@ import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
+import android.app.RemoteInput;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.drawable.Icon;
 import android.net.Uri;
 import android.os.Bundle;
 import android.provider.Settings;
 import android.text.TextUtils;
 
-import androidx.core.app.NotificationCompat;
-import androidx.core.app.NotificationManagerCompat;
-import androidx.core.app.RemoteInput;
 import androidx.core.util.Pair;
 
 import com.termux.api.R;
@@ -47,8 +46,8 @@ public class NotificationAPI {
     public static void onReceiveShowNotification(TermuxApiReceiver apiReceiver, final Context context, final Intent intent) {
         Logger.logDebug(LOG_TAG, "onReceiveShowNotification");
 
-        Pair<NotificationCompat.Builder, String> pair = buildNotification(context, intent);
-        NotificationCompat.Builder notification = pair.first;
+        Pair<Notification.Builder, String> pair = buildNotification(context, intent);
+        Notification.Builder notification = pair.first;
         String notificationId = pair.second;
         ResultReturner.returnData(apiReceiver, intent, new ResultReturner.WithStringInput() {
             @Override
@@ -57,9 +56,7 @@ public class NotificationAPI {
 
                 if (!TextUtils.isEmpty(inputString)) {
                     if (inputString.contains("\n")) {
-                        NotificationCompat.BigTextStyle style = new NotificationCompat.BigTextStyle();
-                        style.bigText(inputString);
-                        notification.setStyle(style);
+                        notification.setStyle(new Notification.BigTextStyle().bigText(inputString));
                     } else {
                         notification.setContentText(inputString);
                     }
@@ -128,7 +125,7 @@ public class NotificationAPI {
         return importance;
     }
 
-    static Pair<NotificationCompat.Builder, String> buildNotification(final Context context, final Intent intent) {
+    static Pair<Notification.Builder, String> buildNotification(final Context context, final Intent intent) {
         String priorityExtra = intent.getStringExtra("priority");
         if (priorityExtra == null) priorityExtra = "default";
         int priority;
@@ -182,8 +179,7 @@ public class NotificationAPI {
             channel = CHANNEL_ID;
         }
 
-        final NotificationCompat.Builder notification = new NotificationCompat.Builder(context,
-                channel);
+        final Notification.Builder notification = new Notification.Builder(context, channel);
         notification.setSmallIcon(R.drawable.ic_event_note_black_24dp);
         notification.setColor(0xFF000000);
         notification.setContentTitle(title);
@@ -226,8 +222,8 @@ public class NotificationAPI {
                 Bitmap myBitmap = BitmapFactory.decodeFile(imgFile.getAbsolutePath());
 
                 notification.setLargeIcon(myBitmap)
-                        .setStyle(new NotificationCompat.BigPictureStyle()
-                                .bigPicture(myBitmap));
+                        .setStyle(new Notification.BigPictureStyle()
+                                .bigPicture(myBitmap == null ? null : Icon.createWithBitmap(myBitmap)));
             }
         }
 
@@ -248,12 +244,12 @@ public class NotificationAPI {
                 PendingIntent playIntent = createAction(context, mediaPlay);
                 PendingIntent nextIntent = createAction(context, mediaNext);
 
-                notification.addAction(new NotificationCompat.Action(android.R.drawable.ic_media_previous, "previous", previousIntent));
-                notification.addAction(new NotificationCompat.Action(android.R.drawable.ic_media_pause, "pause", pauseIntent));
-                notification.addAction(new NotificationCompat.Action(android.R.drawable.ic_media_play, "play", playIntent));
-                notification.addAction(new NotificationCompat.Action(android.R.drawable.ic_media_next, "next", nextIntent));
+                notification.addAction(actionBuilder(android.R.drawable.ic_media_previous, "previous", previousIntent).build());
+                notification.addAction(actionBuilder(android.R.drawable.ic_media_pause, "pause", pauseIntent).build());
+                notification.addAction(actionBuilder(android.R.drawable.ic_media_play, "play", playIntent).build());
+                notification.addAction(actionBuilder(android.R.drawable.ic_media_next, "next", nextIntent).build());
 
-                notification.setStyle(new androidx.media.app.NotificationCompat.MediaStyle()
+                notification.setStyle(new Notification.MediaStyle()
                         .setShowActionsInCompactView(0, 1, 3));
             }
         }
@@ -278,6 +274,11 @@ public class NotificationAPI {
 
         if (useSound) notification.setSound(Settings.System.DEFAULT_NOTIFICATION_URI);
 
+        // As in Compat, the channel takes precedence over legacy per-notification alert values.
+        if (!channel.isEmpty()) {
+            notification.setSound(null).setDefaults(0).setLights(0, 0, 0).setVibrate(null);
+        }
+
         notification.setAutoCancel(true);
 
         if (actionExtra != null) {
@@ -291,13 +292,13 @@ public class NotificationAPI {
 
             if (buttonText != null && buttonAction != null) {
                 if (buttonAction.contains("$REPLY")) {
-                    NotificationCompat.Action action = createReplyAction(context, intent,
+                    Notification.Action action = createReplyAction(context, intent,
                             button,
                             buttonText, buttonAction, notificationId);
                     notification.addAction(action);
                 } else {
                 PendingIntent pi = createAction(context, buttonAction);
-                    notification.addAction(new NotificationCompat.Action(android.R.drawable.ic_input_add, buttonText, pi));
+                    notification.addAction(actionBuilder(android.R.drawable.ic_input_add, buttonText, pi).build());
                 }
             }
         }
@@ -328,10 +329,14 @@ public class NotificationAPI {
         }
     }
 
-    static NotificationCompat.Action createReplyAction(final Context context, Intent intent,
-                                                       int buttonNum,
-                                                       String buttonText,
-                                                       String buttonAction, String notificationId) {
+    private static Notification.Action.Builder actionBuilder(int icon, String title, PendingIntent pendingIntent) {
+        return new Notification.Action.Builder(Icon.createWithResource("", icon), title, pendingIntent);
+    }
+
+    static Notification.Action createReplyAction(final Context context, Intent intent,
+                                                 int buttonNum,
+                                                 String buttonText,
+                                                 String buttonAction, String notificationId) {
         RemoteInput remoteInput = new RemoteInput.Builder(KEY_TEXT_REPLY)
                 .setLabel(buttonText)
                 .build();
@@ -344,9 +349,7 @@ public class NotificationAPI {
                         PendingIntent.FLAG_UPDATE_CURRENT);
 
         // Create the reply action and add the remote input.
-        return new NotificationCompat.Action.Builder(R.drawable.ic_event_note_black_24dp,
-                        buttonText,
-                        replyPendingIntent)
+        return actionBuilder(R.drawable.ic_event_note_black_24dp, buttonText, replyPendingIntent)
                         .addRemoteInput(remoteInput)
                         .build();
     }
@@ -394,7 +397,7 @@ public class NotificationAPI {
         String notificationId = intent.getStringExtra("id");
         boolean ongoing = intent.getBooleanExtra("ongoing", false);
         Notification repliedNotification;
-        NotificationManagerCompat notificationManager = NotificationManagerCompat.from(context);
+        NotificationManager notificationManager = context.getSystemService(NotificationManager.class);
         if (ongoing) {
             // Re-issue the new notification to clear the spinner
             repliedNotification = buildNotification(context, intent).first.build();

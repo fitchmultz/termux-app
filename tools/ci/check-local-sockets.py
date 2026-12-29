@@ -2,7 +2,7 @@
 """Run production JNI socket code against real Linux sockets with Clang Static Analyzer, ASan/UBSan, and TSan.
 
 Requires a C++23 compiler, Clang Static Analyzer, libc development headers, and
-JAVA_HOME JNI headers. The harness supplies JNI values, not an Android VM; full
+JDK 25 JAVA_HOME JNI headers. The harness supplies JNI values, not an Android VM; full
 Android tests/builds remain separate.
 """
 
@@ -16,6 +16,9 @@ import tempfile
 from pathlib import Path
 
 from native_gate_common import find_executable, run
+
+CLANGXX_CANDIDATES = ("clang++-22", "clang++-21", "clang++-20", "clang++")
+CXX_CANDIDATES = (*CLANGXX_CANDIDATES, "g++-15", "g++-14", "g++")
 
 CXX23_FLAGS = [
     "-std=c++23",
@@ -32,12 +35,12 @@ def main() -> int:
     parser.add_argument(
         "--cxx",
         default=os.environ.get("CXX"),
-        help="host C++23 compiler executable (default: CXX env or clang++-20/clang++-19/clang++/g++-14/g++)",
+        help=f"host C++23 compiler executable (default: CXX env or {'/'.join(CXX_CANDIDATES)})",
     )
     parser.add_argument(
         "--analyzer",
         default=os.environ.get("CLANGXX"),
-        help="Clang++ executable for static analysis (default: CLANGXX env or clang++-20/clang++-19/clang++)",
+        help=f"Clang++ executable for static analysis (default: CLANGXX env or {'/'.join(CLANGXX_CANDIDATES)})",
     )
     parser.add_argument(
         "--source",
@@ -49,25 +52,22 @@ def main() -> int:
     if not sys.platform.startswith("linux"):
         parser.error("this harness uses Linux AF_UNIX sockets")
 
-    compiler = find_executable(
-        args.cxx,
-        ("clang++-20", "clang++-19", "clang++", "g++-14", "g++"),
-    )
+    compiler = find_executable(args.cxx, CXX_CANDIDATES)
     if compiler is None:
         parser.error(
-            f"host C++23 compiler unavailable: {args.cxx or 'clang++-20/clang++-19/clang++/g++-14/g++'}; "
-            "install clang-20 (or g++-14) and libc6-dev in the test container",
+            f"host C++23 compiler unavailable: {args.cxx or '/'.join(CXX_CANDIDATES)}; "
+            "install clang-22 (or g++-15) and libc6-dev in the test container",
         )
-    analyzer = find_executable(args.analyzer, ("clang++-20", "clang++-19", "clang++"))
+    analyzer = find_executable(args.analyzer, CLANGXX_CANDIDATES)
     if analyzer is None:
         parser.error(
-            f"Clang++ Static Analyzer unavailable: {args.analyzer or 'clang++-20/clang++-19/clang++'}; "
-            "install clang-20 (or clang-19) in the test container",
+            f"Clang++ Static Analyzer unavailable: {args.analyzer or '/'.join(CLANGXX_CANDIDATES)}; "
+            "install clang-22 in the test container",
         )
 
     java_home = os.environ.get("JAVA_HOME")
     if not java_home:
-        parser.error("JAVA_HOME must select the CI Java 21 installation")
+        parser.error("JAVA_HOME must select a JDK 25 installation")
     include = Path(java_home) / "include"
     if not (include / "jni.h").is_file() or not (include / "linux/jni_md.h").is_file():
         parser.error(f"JNI headers missing from JAVA_HOME: {include}")

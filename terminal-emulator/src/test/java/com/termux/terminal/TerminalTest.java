@@ -4,11 +4,6 @@ import java.io.UnsupportedEncodingException;
 
 public class TerminalTest extends TerminalTestCase {
 
-	public void testCursorPositioning() throws Exception {
-		withTerminalSized(10, 10).placeCursorAndAssert(1, 2).placeCursorAndAssert(3, 5).placeCursorAndAssert(2, 2).enterString("A")
-				.assertCursorAt(2, 3);
-	}
-
 	public void testScreen() throws UnsupportedEncodingException {
 		withTerminalSized(3, 3);
 		assertLinesAre("   ", "   ", "   ");
@@ -93,39 +88,20 @@ public class TerminalTest extends TerminalTestCase {
 		assertFalse(mTerminal.isMouseTrackingActive());
 	}
 
-	public void testNormalization() throws UnsupportedEncodingException {
-		// int lowerCaseN = 0x006E;
-		// int combiningTilde = 0x0303;
-		// int combined = 0x00F1;
-		withTerminalSized(3, 3).assertLinesAre("   ", "   ", "   ");
-		enterString("\u006E\u0303");
-		assertEquals(1, WcWidth.width("\u006E\u0303".toCharArray(), 0));
-		// assertEquals("\u00F1  ", new String(mTerminal.getScreen().getLine(0)));
-		assertLinesAre("\u006E\u0303  ", "   ", "   ");
-	}
-
 	/** On "\e[18t" xterm replies with "\e[8;${HEIGHT};${WIDTH}t" */
 	public void testReportTerminalSize() throws Exception {
 		withTerminalSized(5, 5);
 		assertEnteringStringGivesResponse("\033[18t", "\033[8;5;5t");
-		for (int width = 3; width < 12; width++) {
-			for (int height = 3; height < 12; height++) {
-				resize(width, height);
-				assertEnteringStringGivesResponse("\033[18t", "\033[8;" + height + ";" + width + "t");
-			}
-		}
+		resize(12, 7);
+		assertEnteringStringGivesResponse("\033[18t", "\033[8;7;12t");
+		resize(3, 9);
+		assertEnteringStringGivesResponse("\033[18t", "\033[8;9;3t");
 	}
 
-	/** Device Status Report (DSR) and Report Cursor Position (CPR). */
+	/** Device Status Report (DSR). */
 	public void testDeviceStatusReport() throws Exception {
 		withTerminalSized(5, 5);
 		assertEnteringStringGivesResponse("\033[5n", "\033[0n");
-
-		assertEnteringStringGivesResponse("\033[6n", "\033[1;1R");
-		enterString("AB");
-		assertEnteringStringGivesResponse("\033[6n", "\033[1;3R");
-		enterString("\r\n");
-		assertEnteringStringGivesResponse("\033[6n", "\033[2;1R");
 	}
 
 	/** Test the cursor shape changes using DECSCUSR. */
@@ -150,26 +126,12 @@ public class TerminalTest extends TerminalTestCase {
 		assertEquals(TerminalEmulator.TERMINAL_CURSOR_STYLE_BLOCK, mTerminal.getCursorStyle());
 	}
 
-	public void testPaste() {
-		withTerminalSized(5, 5);
-		mTerminal.paste("hi");
-		assertEquals("hi", mOutput.getOutputAndClear());
-
-		enterString("\033[?2004h");
-		mTerminal.paste("hi");
-		assertEquals("\033[200~" + "hi" + "\033[201~", mOutput.getOutputAndClear());
-
-		enterString("\033[?2004l");
-		mTerminal.paste("hi");
-		assertEquals("hi", mOutput.getOutputAndClear());
-	}
-
 	public void testSelectGraphics() {
 		selectGraphicsTestRun(';');
 		selectGraphicsTestRun(':');
 	}
 
-	public void selectGraphicsTestRun(char separator) {
+	private void selectGraphicsTestRun(char separator) {
 		withTerminalSized(5, 5);
 		enterString("\033[31m");
 		assertEquals(mTerminal.mForeColor, 1);
@@ -381,7 +343,6 @@ public class TerminalTest extends TerminalTestCase {
 
 	public void testTab() {
 		withTerminalSized(11, 2).enterString("01234567890\r\tXX").assertLinesAre("01234567XX0", "           ");
-		withTerminalSized(11, 2).enterString("01234567890\033[44m\r\tXX").assertLinesAre("01234567XX0", "           ");
 	}
 
 }

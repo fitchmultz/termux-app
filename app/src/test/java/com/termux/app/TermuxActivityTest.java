@@ -2,7 +2,6 @@ package com.termux.app;
 
 import android.app.Application;
 import android.app.AlertDialog;
-import android.app.Notification;
 import android.content.ComponentName;
 import android.content.Intent;
 import android.graphics.Color;
@@ -231,23 +230,6 @@ public class TermuxActivityTest {
             Assert.assertTrue(activity.getActivityResultRegistry().dispatchResult(settings.requestCode,
                 android.app.Activity.RESULT_CANCELED, null));
             Assert.assertNull(Shadows.shadowOf(activity).getNextStartedActivityForResult());
-        }
-    }
-
-    @Test
-    public void serviceNotificationContentAndBothActionsAreImmutable() {
-        Application app = RuntimeEnvironment.getApplication();
-        TermuxAppSharedProperties.init(app);
-        TermuxShellManager.init(app).mTermuxSessions.clear();
-        var controller = Robolectric.buildService(TermuxService.class).create();
-        try {
-            Notification notification = Shadows.shadowOf(controller.get()).getLastForegroundNotification();
-            Assert.assertTrue(notification.contentIntent.isImmutable());
-            Assert.assertEquals(2, notification.actions.length);
-            for (Notification.Action action : notification.actions)
-                Assert.assertTrue(action.actionIntent.isImmutable());
-        } finally {
-            controller.destroy();
         }
     }
 

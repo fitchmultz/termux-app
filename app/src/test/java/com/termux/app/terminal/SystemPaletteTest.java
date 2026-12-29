@@ -16,7 +16,6 @@ import com.termux.terminal.TerminalColors;
 import com.termux.terminal.TerminalSession;
 import com.termux.terminal.TextStyle;
 
-import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.Robolectric;
@@ -36,7 +35,6 @@ import static org.junit.Assert.*;
 @Config(application = TestApplication.class,
     qualifiers = "w900dp-h1000dp-night-mdpi", shadows = TestSessions.NoPty.class)
 public class SystemPaletteTest {
-    @Rule public final TestArtifacts artifacts = new TestArtifacts();
 
     private TerminalSession session(String name, TermuxShellManager manager) {
         TerminalSession terminal = TestSessions.register(name, manager);
@@ -46,7 +44,7 @@ public class SystemPaletteTest {
     }
 
     @Test
-    public void systemAppearanceUpdatesVisibleAndHiddenSessionsWithoutLosingDrafts() throws Exception {
+    public void systemAppearanceUpdatesVisibleAndHiddenSessionsWithoutLosingDrafts() {
         Properties dark = new Properties();
         dark.setProperty("background", "#000000");
         dark.setProperty("foreground", "#ffffff");
@@ -74,7 +72,6 @@ public class SystemPaletteTest {
                 EditText editor = activity.findViewById(R.id.terminal_toolbar_stacked_text_input);
                 editor.setText("Unsent draft");
                 TestActivities.size(activity.findViewById(R.id.activity_termux_root_view), 900, 650);
-                artifacts.capture(activity.findViewById(R.id.activity_termux_root_view), "palette-dark");
                 assertEquals(0xff000000, first.getEmulator().mColors.mCurrentColors[TextStyle.COLOR_INDEX_BACKGROUND]);
 
                 RuntimeEnvironment.setQualifiers("+notnight");
@@ -89,7 +86,6 @@ public class SystemPaletteTest {
                     assertEquals("\033[?997;2n", TestSessions.input(terminal));
                 }
                 TestActivities.size(activity.findViewById(R.id.activity_termux_root_view), 900, 650);
-                artifacts.capture(activity.findViewById(R.id.activity_termux_root_view), "palette-light");
 
                 RuntimeEnvironment.setQualifiers("+night");
                 controller.configurationChange();

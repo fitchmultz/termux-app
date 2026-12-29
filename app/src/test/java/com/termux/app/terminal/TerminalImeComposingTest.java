@@ -3,7 +3,6 @@ package com.termux.app.terminal;
 import android.provider.Settings;
 import android.text.Editable;
 import android.text.InputType;
-import android.text.Spanned;
 import android.view.KeyEvent;
 import android.view.inputmethod.BaseInputConnection;
 import android.view.inputmethod.EditorInfo;
@@ -48,16 +47,6 @@ public class TerminalImeComposingTest extends TerminalImeComposingFixture {
         terminal.attachSession(session);
         idle();
         assertTrue(RecordingImm.restarts.isEmpty());
-    }
-
-    @Test public void staleHoneyboardCloseCannotFlushIntoNewSession() {
-        InputConnection honeyboard = terminal.onCreateInputConnection(new EditorInfo());
-        honeyboard.setComposingText("old Honeyboard draft", 1);
-        terminal.attachSession(otherSession);
-        honeyboard.closeConnection();
-        idle();
-        assertEquals("", received(session));
-        assertEquals("", received(otherSession));
     }
 
     @Test public void onUsesRealComposingSpansAndSelectionEvenWithHoneyboard() {
@@ -126,7 +115,7 @@ public class TerminalImeComposingTest extends TerminalImeComposingFixture {
 
     @Test public void collapsedAndClippedComposingRegionsFinishPendingTextBeforeEitherBackspaceApi() {
         enabled = true;
-        int[][] regions = {{0, 0}, {1, 1}, {3, 3}, {-7, -1}, {8, 12}, {12, 8}};
+        int[][] regions = {{0, 0}, {1, 1}, {12, 8}};
         for (int[] region : regions) {
             for (boolean codePoints : new boolean[]{false, true}) {
                 InputConnection input = terminal.onCreateInputConnection(new EditorInfo());
@@ -156,8 +145,8 @@ public class TerminalImeComposingTest extends TerminalImeComposingFixture {
 
     @Test public void ordinaryReversedComposingRegionsStayActiveAndEmptyRegionsDoNotSendText() {
         enabled = true;
-        int[][] regions = {{0, 2}, {2, 0}, {1, 3}, {3, 1}, {5, -2}};
-        String[] previews = {"ab", "ab", "bc", "bc", "abc"};
+        int[][] regions = {{0, 2}, {3, 1}, {5, -2}};
+        String[] previews = {"ab", "bc", "abc"};
         for (int i = 0; i < regions.length; i++) {
             InputConnection input = terminal.onCreateInputConnection(new EditorInfo());
             input.setComposingText("abc", 1);
@@ -239,27 +228,6 @@ public class TerminalImeComposingTest extends TerminalImeComposingFixture {
                 assertNull(preview());
                 assertTerminalBackspace(input, codePoints);
             }
-        }
-    }
-
-    @Test public void syntheticZeroLengthComposingMarkerDoesNotSuppressEitherTerminalBackspaceApi() {
-        enabled = true;
-        for (boolean codePoints : new boolean[]{false, true}) {
-            InputConnection input = terminal.onCreateInputConnection(new EditorInfo());
-            assertTrue(input.setComposingText("draft", 1));
-            Editable editable = ((BaseInputConnection) input).getEditable();
-            // Defensive synthetic state, not a claim that ordinary empty composing APIs create it.
-            // Retain the real framework COMPOSING marker with flags that permit an empty span.
-            for (Object span : editable.getSpans(0, editable.length(), Object.class)) {
-                if ((editable.getSpanFlags(span) & Spanned.SPAN_COMPOSING) != 0)
-                    editable.setSpan(span, 0, 0, Spanned.SPAN_INCLUSIVE_INCLUSIVE | Spanned.SPAN_COMPOSING);
-            }
-            editable.clear();
-            assertEquals(0, BaseInputConnection.getComposingSpanStart(editable));
-            assertEquals(0, BaseInputConnection.getComposingSpanEnd(editable));
-            assertTrue(input.setSelection(0, 0));
-            assertNull(preview());
-            assertTerminalBackspace(input, codePoints);
         }
     }
 

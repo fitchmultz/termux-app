@@ -4,7 +4,7 @@ plugins {
 
 java {
     toolchain {
-        languageVersion = JavaLanguageVersion.of(21)
+        languageVersion = JavaLanguageVersion.of(25)
     }
 }
 
@@ -16,7 +16,6 @@ android {
         }
     }
     buildToolsVersion = providers.gradleProperty("buildToolsVersion").get()
-    ndkVersion = providers.gradleProperty("ndkVersion").get()
 
     defaultConfig {
         applicationId = "com.termux.api"
@@ -51,8 +50,8 @@ android {
     }
 
     compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_21
-        targetCompatibility = JavaVersion.VERSION_21
+        sourceCompatibility = JavaVersion.VERSION_25
+        targetCompatibility = JavaVersion.VERSION_25
     }
 
     lint {
@@ -63,7 +62,12 @@ android {
         unitTests {
             includeAndroidResources = true
             all {
-                jvmArgs("--add-exports=java.base/jdk.internal.access=ALL-UNNAMED")
+                def defaultForks = Math.max(1, Math.min(2, Runtime.runtime.availableProcessors().intdiv(2)))
+                maxParallelForks = providers.gradleProperty("foldTestForks").map { it.toInteger() }.orElse(defaultForks).get()
+                maxHeapSize = "1536m"
+                // Silence JDK 25 restricted-method warnings from Robolectric native runtime loading.
+                jvmArgs("--enable-native-access=ALL-UNNAMED")
+                testLogging.exceptionFormat = "full"
             }
         }
     }
@@ -79,7 +83,6 @@ dependencies {
     implementation "androidx.biometric:biometric:1.4.0"
     implementation "androidx.core:core:$coreVersion"
     implementation "androidx.documentfile:documentfile:1.1.0"
-    implementation "androidx.media:media:1.8.0"
     implementation "androidx.preference:preference:1.2.1"
     implementation "com.google.android.material:material:$materialVersion"
 

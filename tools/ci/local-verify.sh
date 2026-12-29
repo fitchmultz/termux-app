@@ -72,13 +72,13 @@ require_cmd() {
 }
 
 # Gradle's client JVM must start before evaluating build.gradle toolchains; keg-only
-# Homebrew openjdk@21 on macOS is not registered with /usr/libexec/java_home.
+# Homebrew openjdk@25 on macOS is not registered with /usr/libexec/java_home.
 if [ -z "${JAVA_HOME:-}" ]; then
-  if command -v brew >/dev/null 2>&1 && [ -d "$(brew --prefix openjdk@21 2>/dev/null)/libexec/openjdk.jdk/Contents/Home" ]; then
-    JAVA_HOME="$(brew --prefix openjdk@21)/libexec/openjdk.jdk/Contents/Home"
+  if brew_jdk="$(brew --prefix openjdk@25 2>/dev/null)" && [ -d "$brew_jdk/libexec/openjdk.jdk/Contents/Home" ]; then
+    JAVA_HOME="$brew_jdk/libexec/openjdk.jdk/Contents/Home"
     export JAVA_HOME
-  elif command -v mise >/dev/null 2>&1 && mise where java@temurin-21 >/dev/null 2>&1; then
-    JAVA_HOME="$(mise where java@temurin-21)"
+  elif temurin_jdk="$(mise where java@temurin-25 2>/dev/null)"; then
+    JAVA_HOME="$temurin_jdk"
     export JAVA_HOME
   fi
 fi
@@ -138,26 +138,19 @@ require_cmd actionlint
 require_cmd node
 require_cmd npm
 
-EXPECTED_RUFF_VERSION="0.17.8"
-ACTUAL_RUFF_VERSION="$(ruff --version | awk '{print $2}')"
-if [ "$ACTUAL_RUFF_VERSION" != "$EXPECTED_RUFF_VERSION" ]; then
-  echo "ruff $EXPECTED_RUFF_VERSION is required to match CI (found ${ACTUAL_RUFF_VERSION:-unknown})." >&2
-  exit 1
-fi
+require_version() {
+  local name="$1" minimum="$2" actual="$3"
+  if [[ ! "$actual" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] ||
+    [ "$(printf '%s\n' "$minimum" "$actual" | LC_ALL=C sort -V | head -n 1)" != "$minimum" ]; then
+    echo "$name >= $minimum is required (found ${actual:-unknown})." >&2
+    exit 1
+  fi
+}
 
-EXPECTED_TY_VERSION="1.5.0"
-ACTUAL_TY_VERSION="$(ty --version | awk '{print $2}')"
-if [ "$ACTUAL_TY_VERSION" != "$EXPECTED_TY_VERSION" ]; then
-  echo "ty $EXPECTED_TY_VERSION is required to match CI (found ${ACTUAL_TY_VERSION:-unknown})." >&2
-  exit 1
-fi
-
-EXPECTED_ACTIONLINT_VERSION="1.7.12"
-ACTUAL_ACTIONLINT_VERSION="$(actionlint --version | awk 'NR == 1 {print $1}')"
-if [ "$ACTUAL_ACTIONLINT_VERSION" != "$EXPECTED_ACTIONLINT_VERSION" ]; then
-  echo "actionlint $EXPECTED_ACTIONLINT_VERSION is required to match CI (found ${ACTUAL_ACTIONLINT_VERSION:-unknown})." >&2
-  exit 1
-fi
+require_version ruff 0.17.8 "$(ruff --version | awk 'NR == 1 {print $2}')"
+require_version ty 1.5.0 "$(ty --version | awk 'NR == 1 {print $2}')"
+require_version actionlint 1.7.12 "$(actionlint --version | awk 'NR == 1 {print $1}')"
+require_version shellcheck 0.12.0 "$(shellcheck --version | awk '$1 == "version:" {print $2}')"
 
 NODE_MAJOR="$(node -p 'process.versions.node.split(".")[0]')"
 if [ -z "$NODE_MAJOR" ] || [ "$NODE_MAJOR" -lt 26 ]; then
@@ -166,14 +159,14 @@ if [ -z "$NODE_MAJOR" ] || [ "$NODE_MAJOR" -lt 26 ]; then
 fi
 
 CLANG_FORMAT_BIN=""
-for candidate in clang-format-20 clang-format clang-format-19; do
+for candidate in clang-format-23 clang-format-22 clang-format-21 clang-format-20 clang-format; do
   if command -v "$candidate" >/dev/null 2>&1; then
     CLANG_FORMAT_BIN="$candidate"
     break
   fi
 done
 if [ -z "$CLANG_FORMAT_BIN" ]; then
-  echo "Required tool not found on PATH: clang-format-20 (or clang-format/clang-format-19)" >&2
+  echo "Required tool not found on PATH: clang-format-23/22/21/20 or clang-format" >&2
   exit 1
 fi
 
@@ -187,7 +180,7 @@ shellcheck \
   tools/ci/verify-release-apk.sh \
   tools/bootstrap/lsof/build.sh \
   gradlew
-actionlint -shellcheck "$(command -v shellcheck)" .github/workflows/*.yml
+actionlint -config-file .github/actionlint.yaml -shellcheck "$(command -v shellcheck)" .github/workflows/*.yml
 "$CLANG_FORMAT_BIN" --dry-run --Werror \
   tools/ci/jni_cleanup_harness.c \
   termux-shared/src/test/cpp/local-socket-test.cpp \

@@ -280,7 +280,7 @@ const proof = {
   generator: "tools/ci/generate-pi-kitty-fixture.mjs",
   generatorSha256: sha256(await readFile(fileURLToPath(import.meta.url))),
   scope:
-    "Unchanged production Pi exports executed with Node >= 26; standard ANSI positions/text surround their actual graphics bytes. Native capture tests are separate and unrun at fixture generation; not a physical-device capture.",
+    "Unchanged production Pi exports executed with Node >= 26; standard ANSI positions/text surround their actual graphics bytes; consumed by TerminalKittyGraphicsTest.",
   capabilitySelection:
     "Public setCapabilities({images: 'kitty', trueColor: true, hyperlinks: false}); no terminal identity spoof",
   input: {
@@ -318,15 +318,6 @@ const proof = {
     rows: rendered.rows,
     bytes: output.length,
     sha256: sha256(output),
-  },
-  nativeCapture: {
-    test: "TerminalKittyImageRenderingTest",
-    widths: [480, 900],
-    height: 680,
-    files: ["pi-kitty-cover.png", "pi-kitty-wide.png"],
-    assertions:
-      "Source hash, text, cursor and quiet replies only; no supported-image or pixel assertions",
-    stateAtFixtureGeneration: "unrun; run unchanged test source on baseline and candidate",
   },
 };
 await writeFile(

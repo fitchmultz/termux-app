@@ -53,8 +53,6 @@ import static org.junit.Assert.*;
 @Config(application = TestApplication.class,
     qualifiers = "w900dp-h1000dp-mdpi", shadows = TestSessions.NoPty.class)
 public class FoldControlsTest {
-    @Rule public final TestArtifacts artifacts = new TestArtifacts();
-
     @Rule public final TestActivities activities = new TestActivities();
 
     private TermuxActivity activity() {
@@ -73,7 +71,7 @@ public class FoldControlsTest {
         return activity;
     }
 
-    private void checkTheme(String theme) throws Exception {
+    private void checkTheme() {
         TermuxActivity activity = activity();
         View root = activity.findViewById(R.id.activity_termux_root_view);
         TerminalPaneLayout panes = activity.getTerminalPanes();
@@ -90,15 +88,6 @@ public class FoldControlsTest {
         assertEquals(expectedChromeText, options.getCurrentTextColor());
         assertTrue("Drawer action bar meets WCAG AA contrast",
             ColorUtils.calculateContrast(expectedChromeText, expectedChromeSurface) >= 4.5);
-
-        artifacts.capture(root, "controls-wide-" + theme);
-        TestActivities.size(root, 400, 450);
-        artifacts.capture(root, "controls-narrow-" + theme);
-        TestActivities.size(root, 900, 650);
-        int gravity = activity.getTerminalSessionDrawerGravity();
-        activity.getDrawer().openDrawer(gravity, false);
-        artifacts.capture(root, "controls-sessions-" + theme);
-        activity.getDrawer().closeDrawer(gravity, false);
 
         panes.openBeside(second);
         panes.setSplitOrientation(LinearLayout.HORIZONTAL);
@@ -129,10 +118,10 @@ public class FoldControlsTest {
     }
 
     @Test @Config(qualifiers = "w900dp-h1000dp-notnight-mdpi")
-    public void lightControlsMeetContrastRequirements() throws Exception { checkTheme("light"); }
+    public void lightControlsMeetContrastRequirements() { checkTheme(); }
 
     @Test @Config(qualifiers = "w900dp-h1000dp-night-mdpi")
-    public void darkControlsMeetContrastRequirements() throws Exception { checkTheme("dark"); }
+    public void darkControlsMeetContrastRequirements() { checkTheme(); }
 
     @Test
     public void controlsStayReachableWithoutLosingState() {
@@ -292,7 +281,7 @@ public class FoldControlsTest {
     }
 
     @Test
-    public void largeLabelsExpandTheClusterWithoutClipping() throws Exception {
+    public void largeLabelsExpandTheClusterWithoutClipping() {
         TermuxActivity activity = activity();
         View root = activity.findViewById(R.id.activity_termux_root_view);
         TestActivities.size(root, 900, 650);
@@ -305,7 +294,6 @@ public class FoldControlsTest {
             TextView key = (TextView) keys.getChildAt(i);
             assertTrue(key.getWidth() >= key.getPaint().measureText(key.getText().toString()) + 16);
         }
-        artifacts.capture(root, "controls-large-labels");
         TestActivities.size(root, 400, 650);
         android.widget.HorizontalScrollView scroll = (android.widget.HorizontalScrollView) keys.getParent();
         assertTrue("Oversized rows scroll instead of shrinking targets", keys.getWidth() > scroll.getWidth());

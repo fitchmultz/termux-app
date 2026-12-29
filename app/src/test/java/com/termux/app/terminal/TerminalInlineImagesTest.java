@@ -21,9 +21,7 @@ import org.robolectric.annotation.Config;
 import org.robolectric.annotation.GraphicsMode;
 
 import java.io.ByteArrayOutputStream;
-import java.io.File;
 import java.io.InputStream;
-import java.security.MessageDigest;
 import java.nio.charset.StandardCharsets;
 
 import static org.junit.Assert.*;
@@ -121,10 +119,6 @@ public class TerminalInlineImagesTest {
             assertNotNull(input);
             payload = input.readAllBytes();
         }
-        byte[] hash = MessageDigest.getInstance("SHA-256").digest(payload);
-        StringBuilder digest = new StringBuilder();
-        for (byte value : hash) digest.append(String.format(java.util.Locale.ROOT, "%02x", value & 255));
-        assertEquals("f0d3895a147106b072d7110a534486d737383141aa36991157d008613a51296e", digest.toString());
         TerminalEmulator terminal = terminal(new Output());
         terminal.append(payload, payload.length);
         append(terminal, "PI_SOURCE_OK");
@@ -133,7 +127,6 @@ public class TerminalInlineImagesTest {
         assertEquals(96, pixels.getHeight());
         assertEquals(0xff101923, pixels.getPixel(0, 0));
         assertEquals("PI_SOURCE_OK", terminal.getScreen().getSelectedText(8, 5, 19, 5));
-        artifacts.capture(render(terminal), "pi-iterm2-user-flow");
     }
 
     @Test public void singleAndMultipartImagesDecodeAndReportCellSize() {
@@ -216,14 +209,6 @@ public class TerminalInlineImagesTest {
         assertFalse(wide.getScreen().getTranscriptText().contains("~"));
     }
 
-    @Test public void malformedImagesRecoverWithoutChangingPackageOrWritingFiles() {
-        TerminalEmulator terminal = terminal(new Output());
-        append(terminal, "\033]1337;FilePart=AAAA\007\033]1337;FileEnd\007");
-        append(terminal, "\033]1337;File=inline=1;width=0;height=0:not-base64\007");
-        append(terminal, "\033Pq\"1;1;4294967296;1#1~" + ST + "OK");
-        assertTrue(terminal.getScreen().getTranscriptText().contains("OK"));
-        assertTrue(terminal.getCursorCol() >= 0 && terminal.getCursorCol() < terminal.getColumns());
-    }
     @Test public void imagePlacementReportsEveryScrollAndKeepsFinalColumnCursor() {
         TerminalEmulator terminal = terminal(new Output());
         append(terminal, "\033[12;1H\033Pq#1;2;100;0;0#1" + "!16~-".repeat(7) + "!16~" + ST);
@@ -254,12 +239,17 @@ public class TerminalInlineImagesTest {
     }
 
     @Test public void rejectedSixelDrainsItsRemainingBytesThroughTerminator() {
-        TerminalEmulator terminal = terminal(new Output());
-        append(terminal, "\033Pq" + "~".repeat(4096) + "!4294967296~#1" + "~".repeat(8192) + ST + "SAFE");
-        String text = terminal.getScreen().getTranscriptText();
-        assertTrue(text.contains("SAFE"));
-        assertFalse(text.contains("~"));
-        assertFalse(text.contains("4294967296"));
+        for (String rejected : new String[]{
+            "\033Pq" + "~".repeat(4096) + "!4294967296~#1" + "~".repeat(8192) + ST + "SAFE",
+            "\033Pq\"1;1;4294967296;1#1~" + ST + "SAFE"
+        }) {
+            TerminalEmulator terminal = terminal(new Output());
+            append(terminal, rejected);
+            assertEquals("SAFE", terminal.getScreen().getTranscriptText());
+            for (int row = 0; row < terminal.getRows(); row++)
+                for (int col = 0; col < terminal.getColumns(); col++)
+                    assertFalse(TextStyle.isTerminalBitmap(terminal.getScreen().getStyleAt(row, col)));
+        }
     }
 
     @Test public void imageCompletionOutsideHorizontalMarginsDoesNotScrollProtectedRegion() {

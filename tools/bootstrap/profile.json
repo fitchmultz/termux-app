@@ -1,9 +1,9 @@
 {
   "repository": "https://packages-cf.termux.dev/apt/termux-main",
-  "upstream_commit": "de1dd3d18e239ef514e5c55ad744e6485e408c65",
+  "upstream_commit": "2d238058d21bfccfec1919fed800f949cd6b8e88",
   "sources": {
     "scripts/generate-bootstraps.sh": "2ddfaacb2f92a569f971996f0185a92e6765af1502566f2b8c5ac0be6f690a81",
-    "scripts/properties.sh": "238a19b2f29ef5eed5806a21bee8f5a51bc5031e7db3fcc393d831292300b725",
+    "scripts/properties.sh": "6e456b1cc3f19274dd801aca2e94a942b474a6e39b8b7c9ba193dd1436f31266",
     "scripts/bootstrap/termux-bootstrap-second-stage.sh": "bdcfcb41e9368ed8c13a4b40540cbbce309a3cc5fbff478a95bbdd9892a65fbb",
     "scripts/bootstrap/01-termux-bootstrap-second-stage-fallback.sh": "8ed5473984a80645465d63db3a6a1db163b07fe19b02a36d1f1645684891cc1d",
     "repo.json": "ca98924f4cd78e63dfb5c8dca10bfa34d407861cd864d97f1bf3f2ef63554271",

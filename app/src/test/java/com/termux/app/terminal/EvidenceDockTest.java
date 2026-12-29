@@ -58,8 +58,6 @@ import static org.junit.Assert.*;
 public class EvidenceDockTest {
     @Rule public final TestActivities activities = new TestActivities();
 
-    @Rule public final TestArtifacts artifacts = new TestArtifacts();
-
     @Test
     public void pickerStagesBothDocumentsForTheOriginalSessionAfterRecreation() throws Exception {
         ActivityController<TermuxActivity> controller = startPicker(Runnable::run);
@@ -121,7 +119,7 @@ public class EvidenceDockTest {
     }
 
     @Test
-    public void draftsRoutePerSessionAndOnlyExplicitControlsWriteBracketedInput() throws Exception {
+    public void draftsRoutePerSessionAndOnlyExplicitControlsWriteBracketedInput() {
         // Attach real app views without starting Termux's process/service lifecycle.
         TermuxActivity activity = activities.build(TermuxActivity.class).get();
         activity.setTheme(R.style.Theme_TermuxActivity_DayNight_NoActionBar);
@@ -170,13 +168,6 @@ public class EvidenceDockTest {
         assertEquals("", TestSessions.input(b));
         panes.showSession(b);
         assertEquals("draft B", editor.getText().toString());
-        activity.showEvidenceDock();
-        panes.setSplitOrientation(android.widget.LinearLayout.HORIZONTAL);
-        android.view.View root = activity.findViewById(R.id.activity_termux_root_view);
-        TestActivities.size(root, 900, 1000);
-        artifacts.capture(root, "evidence-wide");
-        TestActivities.size(root, 400, 900);
-        artifacts.capture(root, "evidence-cover");
         dock.dispose();
     }
 

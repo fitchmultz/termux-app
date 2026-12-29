@@ -2,12 +2,15 @@ package com.termux.app.terminal;
 
 import android.app.Application;
 import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Typeface;
 import android.util.Base64;
 
 import com.termux.terminal.TerminalEmulator;
 import com.termux.terminal.TerminalOutput;
 import com.termux.terminal.TerminalRendererState;
 import com.termux.terminal.TextStyle;
+import com.termux.view.TerminalRenderer;
 
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -90,12 +93,37 @@ public class TerminalKittyGraphicsTest {
             assertNotNull(input);
             fixture = input.readAllBytes();
         }
-        terminal.append(fixture, fixture.length);
+        // Deliberately fragment PTY reads across APC headers, base64 PNG chunks, and ST.
+        for (int offset = 0; offset < fixture.length; offset += 97) {
+            int count = Math.min(97, fixture.length - offset);
+            byte[] part = new byte[count];
+            System.arraycopy(fixture, offset, part, 0, count);
+            terminal.append(part, count);
+        }
         assertEquals(0, output.replies.size());
         assertEquals(88, pixels(terminal, 6, 2).getWidth());
         assertEquals(128, pixels(terminal, 6, 2).getHeight());
         assertEquals(48, pixels(terminal, 16, 2).getHeight());
         assertEquals(48, pixels(terminal, 22, 2).getHeight());
+        assertEquals(30, terminal.getCursorRow());
+        assertEquals(8, terminal.getCursorCol());
+        assertEquals("$ ready", terminal.getScreen().getSelectedText(1, 30, 7, 30));
+
+        TerminalRenderer renderer = new TerminalRenderer(16, Typeface.MONOSPACE);
+        Bitmap frame = Bitmap.createBitmap(480, 680, Bitmap.Config.ARGB_8888);
+        try {
+            Canvas canvas = new Canvas(frame);
+            canvas.drawColor(terminal.getRendererState().getPalette()[TextStyle.COLOR_INDEX_BACKGROUND]);
+            renderer.render(terminal, canvas, 0, -1, -1, -1, -1);
+            int changed = 0;
+            for (int y = 7 * renderer.getFontLineSpacing(); y < 13 * renderer.getFontLineSpacing(); y++)
+                for (int x = (int) Math.ceil(3 * renderer.getFontWidth());
+                     x < (int) Math.floor(12 * renderer.getFontWidth()); x++)
+                    if (frame.getPixel(x, y) != 0xff101923) changed++;
+            assertTrue("Actual Pi pixels must reach the native renderer, not only be swallowed as APC", changed > 100);
+        } finally {
+            frame.recycle();
+        }
     }
 
     @Test public void defaultTransmitAndRawRgbRgbaUseActualChannelOrder() {
