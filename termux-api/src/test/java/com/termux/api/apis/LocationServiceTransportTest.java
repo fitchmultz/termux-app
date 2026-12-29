@@ -3,6 +3,7 @@ package com.termux.api.apis;
 import android.Manifest;
 import android.app.Application;
 import android.app.IntentService;
+import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
 import android.hardware.Sensor;
@@ -23,6 +24,7 @@ import org.robolectric.annotation.Implementation;
 import org.robolectric.annotation.Implements;
 import org.robolectric.shadows.ShadowSensor;
 import org.robolectric.shadows.ShadowSensorManager;
+import org.robolectric.shadows.ShadowService;
 import org.robolectric.util.ReflectionHelpers;
 
 import java.io.ByteArrayOutputStream;
@@ -93,9 +95,22 @@ public class LocationServiceTransportTest {
     @After
     public void tearDown() {
         BlockingLocalSocketShadow.reset();
+        CountingServiceShadow.stopSelfResultCalls.set(0);
         SensorAPI.SensorReaderService.writerFactory = SensorAPI.SensorReaderService.SensorOutputWriter::new;
         SensorAPI.SensorReaderService.cleanup();
         MediaPlayerAPI.MediaPlayerService.cleanUpMediaPlayer();
+    }
+
+    @Implements(Service.class)
+    public static class CountingServiceShadow extends ShadowService {
+        static final AtomicInteger stopSelfResultCalls = new AtomicInteger(0);
+
+        @Implementation
+        @Override
+        protected boolean stopSelfResult(int startId) {
+            stopSelfResultCalls.incrementAndGet();
+            return super.stopSelfResult(startId);
+        }
     }
 
     @Implements(LocalSocket.class)
@@ -617,5 +632,50 @@ public class LocationServiceTransportTest {
                 w1.join(3000);
             }
         }
+    }
+
+    @Test
+    @Config(shadows = {BlockingLocalSocketShadow.class, CountingServiceShadow.class})
+    public void sensorWriterConnectErrorCompletesAndStopsServiceExactlyOnce() throws Exception {
+        Application app = RuntimeEnvironment.getApplication();
+        ResultReturner.setContext(app);
+
+        SensorManager sensorManager = (SensorManager) app.getSystemService(Context.SENSOR_SERVICE);
+        ShadowSensorManager shadowSensorManager = shadowOf(sensorManager);
+        Sensor accelerometer = ShadowSensor.newInstance(Sensor.TYPE_ACCELEROMETER);
+        ReflectionHelpers.setField(accelerometer, "mName", "Goldfish Accelerometer");
+        shadowSensorManager.addSensor(accelerometer);
+
+        BlockingLocalSocketShadow.failOnConnect = true;
+        AtomicReference<SensorAPI.SensorReaderService.SensorOutputWriter> writerRef = new AtomicReference<>();
+        SensorAPI.SensorReaderService.writerFactory = addr -> {
+            SensorAPI.SensorReaderService.SensorOutputWriter w =
+                new SensorAPI.SensorReaderService.SensorOutputWriter(addr);
+            writerRef.set(w);
+            return w;
+        };
+
+        InstrumentedSensorService service = Robolectric.buildService(InstrumentedSensorService.class).create().get();
+        Intent req = new Intent("sensors")
+            .putExtra("sensors", "Goldfish")
+            .putExtra("limit", 1)
+            .putExtra("delay", 100)
+            .putExtra("socket_output", "sensor-connect-err");
+        service.onStartCommand(req, 0, 1);
+
+        SensorAPI.SensorReaderService.SensorOutputWriter writer = writerRef.get();
+        assertNotNull(writer);
+        writer.join(3000);
+        assertFalse("Failed writer thread must exit cleanly", writer.isAlive());
+
+        assertEquals("Writer error must invoke stopSelfResult exactly once (via finally only)",
+            1, CountingServiceShadow.stopSelfResultCalls.get());
+        assertNull("Internal duplicate errorListener must not be registered", writer.errorListener);
+        assertNull("outputWriter must be cleared after connect error", SensorAPI.SensorReaderService.outputWriter);
+        assertFalse("Sensor listener must be unregistered after connect error",
+            shadowSensorManager.hasListener(SensorAPI.SensorReaderService.sensorEventListener));
+        assertEquals("activeWriters must drop to 0",
+            0, (int) ReflectionHelpers.getField(service, "activeWriters"));
+        assertTrue("Service must stop after writer error", shadowOf(service).isStoppedBySelf());
     }
 }

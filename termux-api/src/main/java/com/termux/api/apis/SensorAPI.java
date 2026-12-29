@@ -192,11 +192,8 @@ public class SensorAPI {
         static void onWriterFinished(SensorOutputWriter finishedWriter) {
             synchronized (STATE_LOCK) {
                 SensorReaderService owner = finishedWriter != null ? finishedWriter.ownerService : null;
-                if (finishedWriter != null && !finishedWriter.finishAccounted) {
-                    finishedWriter.finishAccounted = true;
-                    if (owner != null && owner.activeWriters > 0) {
-                        owner.activeWriters--;
-                    }
+                if (owner != null && owner.activeWriters > 0) {
+                    owner.activeWriters--;
                 }
                 if (outputWriter == finishedWriter) {
                     outputWriter = null;
@@ -497,10 +494,6 @@ public class SensorAPI {
             String socketAddress = intent.getStringExtra("socket_output");
 
             SensorOutputWriter writer = writerFactory.apply(socketAddress);
-            writer.setOnErrorListener(e -> {
-                Logger.logStackTraceWithMessage(LOG_TAG, "SensorOutputWriter error", e);
-                onWriterFinished(writer);
-            });
             writer.setOnFinishListener(SensorReaderService::onWriterFinished);
 
             int delay = intent.getIntExtra("delay", SensorOutputWriter.DEFAULT_DELAY);
@@ -541,7 +534,6 @@ public class SensorAPI {
             protected SocketWriterErrorListener errorListener;
             private WriterFinishListener finishListener;
             SensorReaderService ownerService;
-            private boolean finishAccounted;
 
 
             public SensorOutputWriter(String outputSocketAddress, int delay) {

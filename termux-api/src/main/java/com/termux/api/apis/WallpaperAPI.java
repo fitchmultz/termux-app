@@ -44,8 +44,6 @@ public class WallpaperAPI {
      */
     public static class WallpaperService extends Service {
         protected static final int DOWNLOAD_TIMEOUT = 30;
-        protected static final int CONNECT_TIMEOUT_MS = 15_000;
-        protected static final int READ_TIMEOUT_MS = 30_000;
 
         private static final String LOG_TAG = "WallpaperService";
 
@@ -306,8 +304,9 @@ public class WallpaperAPI {
                 if (!state.attachConnection(connection)) {
                     return wallpaperResult;
                 }
-                connection.setConnectTimeout(CONNECT_TIMEOUT_MS);
-                connection.setReadTimeout(READ_TIMEOUT_MS);
+                int timeoutMs = (int) TimeUnit.SECONDS.toMillis(DOWNLOAD_TIMEOUT);
+                connection.setConnectTimeout(timeoutMs);
+                connection.setReadTimeout(timeoutMs);
                 connection.connect();
 
                 if (state.isCancelled() || Thread.currentThread().isInterrupted()) {

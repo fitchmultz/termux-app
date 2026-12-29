@@ -736,8 +736,10 @@ public class TermuxApiLifecycleTest {
         while (!shadowOf(service).isStoppedBySelf() && System.nanoTime() < deadline) {
             Thread.sleep(5);
         }
-        assertEquals(15_000, connection.getConnectTimeout());
-        assertEquals(30_000, connection.getReadTimeout());
+        assertEquals((int) TimeUnit.SECONDS.toMillis(WallpaperAPI.WallpaperService.DOWNLOAD_TIMEOUT),
+            connection.getConnectTimeout());
+        assertEquals((int) TimeUnit.SECONDS.toMillis(WallpaperAPI.WallpaperService.DOWNLOAD_TIMEOUT),
+            connection.getReadTimeout());
         assertTrue("disconnect() must have fired while read() was actively blocked",
             connection.readWasActiveOnDisconnect.get());
         assertTrue(connection.disconnectCount.get() >= 1);
