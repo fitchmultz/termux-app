@@ -729,6 +729,13 @@ public class LocationServiceTransportTest {
             worker1.join(3000);
             assertFalse("Request 1 transport worker must exit cleanly", worker1.isAlive());
 
+            // Wait for FIFO coordinator to finish Request 2's finally block before checking final count.
+            CountDownLatch coordinatorDrained = new CountDownLatch(1);
+            java.util.concurrent.ExecutorService coord = ReflectionHelpers.getField(service, "coordinatorExecutor");
+            coord.execute(coordinatorDrained::countDown);
+            assertTrue("FIFO coordinator must drain before final count check",
+                coordinatorDrained.await(3, TimeUnit.SECONDS));
+
             assertEquals("pendingRequests must reach 0 after all transports finish",
                 0, (int) ReflectionHelpers.getField(service, "pendingRequests"));
             assertTrue("WallpaperService must stop after all transports finish",
