@@ -180,7 +180,7 @@ shellcheck \
   tools/ci/verify-release-apk.sh \
   tools/bootstrap/lsof/build.sh \
   gradlew
-actionlint -shellcheck "$(command -v shellcheck)" .github/workflows/*.yml
+actionlint -config-file .github/actionlint.yaml -shellcheck "$(command -v shellcheck)" .github/workflows/*.yml
 "$CLANG_FORMAT_BIN" --dry-run --Werror \
   tools/ci/jni_cleanup_harness.c \
   termux-shared/src/test/cpp/local-socket-test.cpp \

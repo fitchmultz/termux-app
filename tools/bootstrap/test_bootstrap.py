@@ -2,6 +2,7 @@
 
 import argparse
 import copy
+import hashlib
 import io
 import json
 import subprocess
@@ -282,49 +283,44 @@ class BootstrapRunnerTests(unittest.TestCase):
                 )
 
     def test_preinst_requires_both_reviewed_package_and_script(self):
-        record = next(
-            r for r in self.lock["packages"] if r["Package"] == "termux-tools"
-        )
-        cache = self.source_cache()
-        pinned = b.fetch(
-            b.PROFILE["repository"] + "/" + record["Filename"],
-            record["SHA256"],
-            cache,
-            recover=lambda: self.restore_snapshot(cache),
-        )
-        b.check_debs([record], [pinned])
-
-        with tempfile.TemporaryDirectory(dir=self.work) as directory:
+        preinst = b"#!/bin/sh\nexit 0\n"
+        preinst_sha = hashlib.sha256(preinst).hexdigest()
+        with (
+            tempfile.TemporaryDirectory(dir=self.work) as directory,
+            mock.patch.dict(
+                b.ALLOWED_PREINST_SHA256, {"termux-tools": preinst_sha}, clear=True
+            ),
+        ):
             work = Path(directory)
-            pinned_control = work / "pinned-control"
-            subprocess.run(
-                ["dpkg-deb", "--control", pinned, pinned_control], check=True
-            )
-            metadata = (pinned_control / "control").read_bytes()
-            preinst = (pinned_control / "preinst").read_bytes()
             package = work / "package"
             control = package / "DEBIAN"
             control.mkdir(parents=True)
             deb = work / "fixture.deb"
-            for name, suffix in (("fixture", b""), ("termux-tools", b"\n# modified\n")):
+
+            def build_deb(name: str, script_bytes: bytes) -> dict[str, str]:
+                (control / "control").write_text(
+                    f"Package: {name}\nVersion: 1\nArchitecture: all\n"
+                    "Maintainer: test\nDescription: fixture\n",
+                    encoding="utf-8",
+                )
+                script = control / "preinst"
+                script.write_bytes(script_bytes)
+                script.chmod(0o755)
+                subprocess.run(
+                    ["dpkg-deb", "--build", "--root-owner-group", package, deb],
+                    check=True,
+                    stdout=subprocess.DEVNULL,
+                )
+                return {"Package": name, "Version": "1", "Architecture": "all"}
+
+            b.check_debs([build_deb("termux-tools", preinst)], [deb])
+            for name, suffix in (("fixture", b""), ("termux-tools", b"# modified\n")):
                 with self.subTest(package=name):
-                    (control / "control").write_bytes(
-                        metadata.replace(
-                            b"Package: termux-tools\n", f"Package: {name}\n".encode(), 1
-                        )
-                    )
-                    script = control / "preinst"
-                    script.write_bytes(preinst + suffix)
-                    script.chmod(0o755)
-                    subprocess.run(
-                        ["dpkg-deb", "--build", "--root-owner-group", package, deb],
-                        check=True,
-                        stdout=subprocess.DEVNULL,
-                    )
+                    record = build_deb(name, preinst + suffix)
                     with self.assertRaisesRegex(
                         ValueError, f"Unreviewed preinst script in {name}"
                     ):
-                        b.check_debs([{**record, "Package": name}], [deb])
+                        b.check_debs([record], [deb])
 
     def test_output_pin_preserves_input_snapshot_and_rejects_changed_bytes(self):
         lock = b.HERE / "bootstrap.lock.json"

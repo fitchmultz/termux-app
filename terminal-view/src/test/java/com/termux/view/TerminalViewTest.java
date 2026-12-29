@@ -295,6 +295,65 @@ public class TerminalViewTest {
         selectionTouch(handle, down, MotionEvent.ACTION_UP, x + slop + 1, y);
         looper.idleFor(toolbarDelay);
         assertEquals(1, RecordingFloatingActionMode.shows);
+
+        // A handle drag preempts a finger already resting on the terminal and stays hidden across a handle pointer handoff.
+        RecordingFloatingActionMode.hides = 0;
+        RecordingFloatingActionMode.shows = 0;
+        long heldDown = SystemClock.uptimeMillis();
+        selectionTouch(view, heldDown, MotionEvent.ACTION_DOWN, x, y, 0);
+        long handleDown = SystemClock.uptimeMillis();
+        selectionTouch(handle, handleDown, MotionEvent.ACTION_DOWN, x, y, 1);
+        selectionTouch(handle, handleDown, MotionEvent.ACTION_MOVE, x + slop + 1, y, 1);
+        assertEquals(1, RecordingFloatingActionMode.hides);
+        selectionTouch(view, heldDown, MotionEvent.ACTION_UP, x, y, 0);
+        looper.idleFor(toolbarDelay);
+        assertEquals(0, RecordingFloatingActionMode.shows);
+        selectionTouchTwoPointers(
+            handle,
+            handleDown,
+            MotionEvent.ACTION_POINTER_UP,
+            1,
+            x + slop + 1,
+            y,
+            2,
+            x + slop + 2,
+            y
+        );
+        looper.idleFor(toolbarDelay);
+        assertEquals(0, RecordingFloatingActionMode.shows);
+        selectionTouch(handle, handleDown, MotionEvent.ACTION_UP, x + slop + 2, y, 2);
+        looper.idleFor(toolbarDelay);
+        assertEquals(1, RecordingFloatingActionMode.shows);
+    }
+
+    private void selectionTouchTwoPointers(
+        View target,
+        long down,
+        int action,
+        int firstId,
+        float firstX,
+        float firstY,
+        int secondId,
+        float secondX,
+        float secondY
+    ) {
+        var p0 = new MotionEvent.PointerProperties();
+        p0.id = firstId;
+        p0.toolType = MotionEvent.TOOL_TYPE_FINGER;
+        var p1 = new MotionEvent.PointerProperties();
+        p1.id = secondId;
+        p1.toolType = MotionEvent.TOOL_TYPE_FINGER;
+        var c0 = new MotionEvent.PointerCoords();
+        c0.x = firstX;
+        c0.y = firstY;
+        var c1 = new MotionEvent.PointerCoords();
+        c1.x = secondX;
+        c1.y = secondY;
+        MotionEvent event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, 2,
+            new MotionEvent.PointerProperties[]{p0, p1}, new MotionEvent.PointerCoords[]{c0, c1},
+            0, 0, 1, 1, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0);
+        target.onTouchEvent(event);
+        event.recycle();
     }
 
     private void selectionTouch(View target, long down, int action, float x, float y) {

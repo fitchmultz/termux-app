@@ -71,6 +71,7 @@ public final class TerminalView extends View {
 
     private enum ToolbarGesture { NONE, SELECTION_START, DOWN, DRAGGING }
     private ToolbarGesture mToolbarGesture = ToolbarGesture.NONE;
+    private boolean mToolbarFromHandle;
     private int mToolbarPointerId;
     private float mToolbarDownRawX, mToolbarDownRawY;
 
@@ -645,7 +646,10 @@ public final class TerminalView extends View {
                 if (!isSelectingText()) {
                     performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
                     startTextSelectionMode(event);
-                    if (isSelectingText()) mToolbarGesture = ToolbarGesture.SELECTION_START;
+                    if (isSelectingText()) {
+                        mToolbarGesture = ToolbarGesture.SELECTION_START;
+                        mToolbarFromHandle = false;
+                    }
                 }
             }
         });
@@ -723,6 +727,7 @@ public final class TerminalView extends View {
         mGestureRecognizer.onTouchEvent(cancel);
         cancel.recycle();
         mToolbarGesture = ToolbarGesture.NONE;
+        mToolbarFromHandle = false;
         stopFling();
     }
 
@@ -2325,6 +2330,7 @@ public final class TerminalView extends View {
 
     public void stopTextSelectionMode() {
         mToolbarGesture = ToolbarGesture.NONE;
+        mToolbarFromHandle = false;
         removeCallbacks(mShowFloatingToolbar);
         if (mTextSelectionCursorController != null && mTextSelectionCursorController.finish()) {
             mClient.copyModeChanged(isSelectingText());
@@ -2335,6 +2341,7 @@ public final class TerminalView extends View {
     private void dismissTextSelectionMode() {
         if (hideTextSelectionCursors()) {
             mToolbarGesture = ToolbarGesture.NONE;
+            mToolbarFromHandle = false;
             removeCallbacks(mShowFloatingToolbar);
             mClient.copyModeChanged(isSelectingText());
             invalidate();
@@ -2412,14 +2419,21 @@ public final class TerminalView extends View {
     }
 
     public void updateFloatingToolbarVisibility(MotionEvent event) {
+        updateFloatingToolbarVisibility(event, false);
+    }
+
+    public void updateFloatingToolbarVisibility(MotionEvent event, boolean fromSelectionHandle) {
         int action = event.getActionMasked();
         boolean trackingPointer = hasToolbarPointer();
         int pointerIndex = trackingPointer ? event.findPointerIndex(mToolbarPointerId) : -1;
         // Split touch can deliver separate down and up events to the terminal and handle windows.
-        if (trackingPointer && pointerIndex < 0) return;
+        // Let a handle press preempt a terminal press, but ignore secondary terminal touches during a handle drag.
+        boolean handlePreemptsTerminal = fromSelectionHandle && action == MotionEvent.ACTION_DOWN && !mToolbarFromHandle;
+        if (trackingPointer && pointerIndex < 0 && !handlePreemptsTerminal) return;
 
         switch (action) {
             case MotionEvent.ACTION_DOWN:
+                mToolbarFromHandle = fromSelectionHandle;
                 mToolbarPointerId = event.getPointerId(0);
                 mToolbarDownRawX = event.getRawX();
                 mToolbarDownRawY = event.getRawY();
@@ -2436,11 +2450,25 @@ public final class TerminalView extends View {
                 }
                 if (mToolbarGesture == ToolbarGesture.DRAGGING) hideFloatingToolbar();
                 break;
-            case MotionEvent.ACTION_UP:
-            case MotionEvent.ACTION_POINTER_UP:
-            case MotionEvent.ACTION_CANCEL:
-                if (action == MotionEvent.ACTION_POINTER_UP && event.getActionIndex() != pointerIndex) break;
+            case MotionEvent.ACTION_POINTER_UP: {
+                int actionIndex = event.getActionIndex();
+                if (actionIndex != pointerIndex) break;
+                if (mToolbarFromHandle && event.getPointerCount() > 1) {
+                    int remainingIndex = actionIndex == 0 ? 1 : 0;
+                    mToolbarPointerId = event.getPointerId(remainingIndex);
+                    mToolbarDownRawX = event.getRawX(remainingIndex);
+                    mToolbarDownRawY = event.getRawY(remainingIndex);
+                    break;
+                }
                 mToolbarGesture = ToolbarGesture.NONE;
+                mToolbarFromHandle = false;
+                showFloatingToolbar();
+                break;
+            }
+            case MotionEvent.ACTION_UP:
+            case MotionEvent.ACTION_CANCEL:
+                mToolbarGesture = ToolbarGesture.NONE;
+                mToolbarFromHandle = false;
                 showFloatingToolbar();
                 break;
         }
