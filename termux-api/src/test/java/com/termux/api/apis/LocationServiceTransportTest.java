@@ -675,7 +675,6 @@ public class LocationServiceTransportTest {
 
         assertEquals("Writer error must invoke stopSelfResult exactly once (via finally only)",
             1, CountingServiceShadow.stopSelfResultCalls.get());
-        assertNull("Internal duplicate errorListener must not be registered", writer.errorListener);
         assertNull("outputWriter must be cleared after connect error", SensorAPI.SensorReaderService.outputWriter);
         assertFalse("Sensor listener must be unregistered after connect error",
             shadowSensorManager.hasListener(SensorAPI.SensorReaderService.sensorEventListener));

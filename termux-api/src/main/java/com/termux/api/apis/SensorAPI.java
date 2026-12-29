@@ -531,7 +531,6 @@ public class SensorAPI {
             protected int delay;
             protected int counter;
             protected int limit = DEFAULT_LIMIT;
-            protected SocketWriterErrorListener errorListener;
             private WriterFinishListener finishListener;
             SensorReaderService ownerService;
 
@@ -551,10 +550,6 @@ public class SensorAPI {
 
             public boolean isRunning() {
                 return isRunning;
-            }
-
-            public void setOnErrorListener(SocketWriterErrorListener errorListener) {
-                this.errorListener = errorListener;
             }
 
             void setOnFinishListener(WriterFinishListener finishListener) {
@@ -692,10 +687,6 @@ public class SensorAPI {
                 } catch (Exception e) {
                     if (!stopped.get()) {
                         Logger.logStackTraceWithMessage(LOG_TAG, "SensorOutputWriter error", e);
-
-                        if (errorListener != null) {
-                            errorListener.onError(e);
-                        }
                     }
                 } finally {
                     isRunning = false;
@@ -719,14 +710,6 @@ public class SensorAPI {
     interface WriterFinishListener {
         void onFinished(SensorReaderService.SensorOutputWriter writer);
     }
-
-    /**
-     * Callback interface for handling exceptions that could occur in SensorOutputWriter
-     */
-    interface SocketWriterErrorListener {
-        void onError(Exception e);
-    }
-
 
     /**
      * Interface for handling sensor commands
