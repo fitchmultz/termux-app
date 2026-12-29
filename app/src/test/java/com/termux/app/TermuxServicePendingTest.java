@@ -259,4 +259,104 @@ public class TermuxServicePendingTest {
         assertTrue(manager.mPendingPluginExecutionCommands.isEmpty());
         assertEquals(1, results());
     }
+
+    @Test public void noOpWakeUnlockStopsOrphanForegroundService() {
+        service.onStartCommand(new Intent(TERMUX_SERVICE.ACTION_WAKE_UNLOCK), 0, 1);
+        assertTrue(Shadows.shadowOf(service).isForegroundStopped());
+        assertTrue(Shadows.shadowOf(service).isStoppedBySelf());
+        assertTrue(service.wantsToStop());
+    }
+
+    @Test public void noOpWakeUnlockKeepsForegroundWhenSessionActive() {
+        service.onStartCommand(new Intent(), 0, 1);
+        assertNotNull(service.createTermuxSession(null, null, null, "/", true, "active"));
+        service.onStartCommand(new Intent(TERMUX_SERVICE.ACTION_WAKE_UNLOCK), 0, 2);
+        assertFalse(Shadows.shadowOf(service).isForegroundStopped());
+        assertFalse(Shadows.shadowOf(service).isStoppedBySelf());
+        assertFalse(service.wantsToStop());
+    }
+
+    @Test public void failedServiceExecuteStopsOrphanForegroundService() {
+        Intent missingExecutable = request(ExecutionCommand.Runner.APP_SHELL);
+        missingExecutable.setData(Uri.parse("file:///missing-boot-script"));
+        service.onStartCommand(missingExecutable, 0, 1);
+        assertTrue(manager.mTermuxTasks.isEmpty());
+        assertTrue(Shadows.shadowOf(service).isForegroundStopped());
+        assertTrue(Shadows.shadowOf(service).isStoppedBySelf());
+    }
+
+    @Test public void invalidRunnerServiceExecuteStopsOrphanForegroundService() {
+        Intent invalidRunner = new Intent(TERMUX_SERVICE.ACTION_SERVICE_EXECUTE)
+            .putExtra(TERMUX_SERVICE.EXTRA_RUNNER, "invalid-runner");
+        service.onStartCommand(invalidRunner, 0, 1);
+        assertTrue(Shadows.shadowOf(service).isForegroundStopped());
+        assertTrue(Shadows.shadowOf(service).isStoppedBySelf());
+    }
+
+    @Test public void failedServiceExecuteWithPendingFileResultWaitsBeforeStopping() throws Exception {
+        Executor writer = ReflectionHelpers.getStaticField(TermuxService.class, "RESULT_WRITER");
+        CompletableFuture<Void> release = new CompletableFuture<>();
+        writer.execute(release::join);
+        try {
+            Intent invalidRunner = request(ExecutionCommand.Runner.APP_SHELL)
+                .putExtra(TERMUX_SERVICE.EXTRA_RUNNER, "invalid")
+                .putExtra(TERMUX_SERVICE.EXTRA_RESULT_DIRECTORY, service.getCacheDir().getAbsolutePath())
+                .putExtra(TERMUX_SERVICE.EXTRA_RESULT_SINGLE_FILE, true)
+                .putExtra(TERMUX_SERVICE.EXTRA_RESULT_FILE_BASENAME, "orphan-check.txt")
+                .putExtra(TERMUX_SERVICE.EXTRA_RESULT_FILE_ERROR_FORMAT, "failed");
+            service.onStartCommand(invalidRunner, 0, 1);
+            assertEquals(1, (int) ReflectionHelpers.getField(service, "mPendingFileResults"));
+            assertFalse(Shadows.shadowOf(service).isForegroundStopped());
+            assertFalse(Shadows.shadowOf(service).isStoppedBySelf());
+        } finally {
+            release.complete(null);
+            CompletableFuture.runAsync(() -> {}, writer).get(5, TimeUnit.SECONDS);
+        }
+        Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+        assertTrue(Shadows.shadowOf(service).isForegroundStopped());
+        assertTrue(Shadows.shadowOf(service).isStoppedBySelf());
+    }
+
+    @Test public void invalidActionStopsOrphanForegroundService() {
+        service.onStartCommand(new Intent("com.termux.ACTION_UNKNOWN_TEST"), 0, 1);
+        assertTrue(Shadows.shadowOf(service).isForegroundStopped());
+        assertTrue(Shadows.shadowOf(service).isStoppedBySelf());
+    }
+
+    @Implements(android.app.Service.class)
+    public static class QueuedStartServiceShadow extends org.robolectric.shadows.ShadowService {
+        static int rejectStartId = -1;
+
+        @Implementation
+        @Override
+        protected boolean stopSelfResult(int startId) {
+            if (startId == rejectStartId) {
+                return false;
+            }
+            return super.stopSelfResult(startId);
+        }
+    }
+
+    @Test @Config(shadows = QueuedStartServiceShadow.class)
+    public void automaticRetirementKeepsForegroundWhenNewerStartIsQueued() {
+        QueuedStartServiceShadow.rejectStartId = 1;
+        try {
+            Intent missingExecutable = request(ExecutionCommand.Runner.APP_SHELL);
+            missingExecutable.setData(Uri.parse("file:///missing-boot-script-1"));
+            service.onStartCommand(missingExecutable, 0, 1);
+
+            assertFalse("Must NOT demote foreground when stopSelfResult(1) reports a newer queued start",
+                Shadows.shadowOf(service).isForegroundStopped());
+            assertFalse("Must NOT mark stopped when stopSelfResult(1) returns false",
+                Shadows.shadowOf(service).isStoppedBySelf());
+            assertFalse(service.wantsToStop());
+
+            // Explicit Exit must still stop unconditionally.
+            service.onStartCommand(new Intent(TERMUX_SERVICE.ACTION_STOP_SERVICE), 0, 2);
+            assertTrue(Shadows.shadowOf(service).isForegroundStopped());
+            assertTrue(Shadows.shadowOf(service).isStoppedBySelf());
+        } finally {
+            QueuedStartServiceShadow.rejectStartId = -1;
+        }
+    }
 }

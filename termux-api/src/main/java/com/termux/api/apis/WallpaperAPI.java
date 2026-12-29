@@ -16,10 +16,12 @@ import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicReference;
 
 public class WallpaperAPI {
 
@@ -29,7 +31,9 @@ public class WallpaperAPI {
         Logger.logDebug(LOG_TAG, "onReceive");
 
         Intent wallpaperService = new Intent(context, WallpaperService.class);
-        wallpaperService.putExtras(intent.getExtras());
+        if (intent.getExtras() != null) {
+            wallpaperService.putExtras(intent.getExtras());
+        }
         context.startService(wallpaperService);
     }
 
@@ -43,20 +47,105 @@ public class WallpaperAPI {
 
         private static final String LOG_TAG = "WallpaperService";
 
+        private final Object stateLock = new Object();
+        private ExecutorService coordinatorExecutor;
+        private int pendingRequests = 0;
+        private int latestStartId = -1;
+        private final AtomicReference<Runnable> activeRequestCanceller = new AtomicReference<>();
+
         public int onStartCommand(Intent intent, int flags, int startId) {
             Logger.logDebug(LOG_TAG, "onStartCommand");
 
+            synchronized (stateLock) {
+                latestStartId = startId;
+                pendingRequests++;
+            }
+
+            if (intent == null) {
+                finishRequest();
+                return Service.START_NOT_STICKY;
+            }
+
             if (intent.hasExtra("file")) {
-                getWallpaperFromFile(intent);
-            } else if (intent.hasExtra("url")) {
-                getWallpaperFromUrl(intent);
-            } else {
+                enqueueWallpaperRequest(() -> getWallpaperFromFile(intent), intent, "Error: Invalid image file!");
+                return Service.START_NOT_STICKY;
+            }
+
+            if (intent.hasExtra("url")) {
+                final String url = intent.getStringExtra("url");
+                enqueueWallpaperRequest(() -> runSequentialUrlDownload(intent, url), intent, "Unknown host!");
+                return Service.START_NOT_STICKY;
+            }
+
+            enqueueWallpaperRequest(() -> {
                 WallpaperResult result = new WallpaperResult();
                 result.error = "No args supplied for WallpaperAPI!";
                 postWallpaperResult(getApplicationContext(), intent, result);
-            }
+            }, intent, "No args supplied for WallpaperAPI!");
 
             return Service.START_NOT_STICKY;
+        }
+
+        @Override
+        public void onDestroy() {
+            Logger.logDebug(LOG_TAG, "onDestroy");
+            Runnable canceller = activeRequestCanceller.getAndSet(null);
+            if (canceller != null) {
+                canceller.run();
+            }
+            ExecutorService executorToShutdown;
+            synchronized (stateLock) {
+                executorToShutdown = coordinatorExecutor;
+                coordinatorExecutor = null;
+            }
+            if (executorToShutdown != null) {
+                executorToShutdown.shutdownNow();
+            }
+            super.onDestroy();
+        }
+
+        private ExecutorService getCoordinatorExecutor() {
+            synchronized (stateLock) {
+                if (coordinatorExecutor == null || coordinatorExecutor.isShutdown()) {
+                    coordinatorExecutor = createCoordinatorExecutor();
+                }
+                return coordinatorExecutor;
+            }
+        }
+
+        protected void finishRequest() {
+            synchronized (stateLock) {
+                if (pendingRequests > 0) {
+                    pendingRequests--;
+                }
+                if (pendingRequests == 0) {
+                    if (latestStartId >= 0) {
+                        stopSelfResult(latestStartId);
+                    } else {
+                        stopSelf();
+                    }
+                }
+            }
+        }
+
+        private void enqueueWallpaperRequest(final Runnable task, final Intent intent, final String fallbackError) {
+            try {
+                getCoordinatorExecutor().execute(() -> {
+                    try {
+                        task.run();
+                    } finally {
+                        finishRequest();
+                    }
+                });
+            } catch (RuntimeException e) {
+                WallpaperResult result = new WallpaperResult();
+                result.error = fallbackError;
+                try {
+                    postWallpaperResult(getApplicationContext(), intent, result);
+                } finally {
+                    finishRequest();
+                }
+            }
         }
 
         protected void getWallpaperFromFile(final Intent intent) {
@@ -69,35 +158,157 @@ public class WallpaperAPI {
             onWallpaperResult(intent, wallpaperResult);
         }
 
-        protected void getWallpaperFromUrl(final Intent intent) {
-            final String url = intent.getStringExtra("url");
-            Future<WallpaperResult> wallpaperDownload = getWallpaperDownloader(url);
+        protected long getDownloadTimeoutMillis() {
+            return TimeUnit.SECONDS.toMillis(DOWNLOAD_TIMEOUT);
+        }
 
+        protected ExecutorService createCoordinatorExecutor() {
+            return Executors.newSingleThreadExecutor(r -> {
+                Thread thread = new Thread(r, "WallpaperCoordinator");
+                thread.setDaemon(true);
+                return thread;
+            });
+        }
+
+        protected ExecutorService createDownloadExecutor() {
+            return Executors.newSingleThreadExecutor(r -> {
+                Thread thread = new Thread(r, "WallpaperDownloader");
+                thread.setDaemon(true);
+                return thread;
+            });
+        }
+
+        protected WallpaperResult awaitDownload(final Future<WallpaperResult> downloadFuture)
+                throws InterruptedException, ExecutionException, TimeoutException {
+            return downloadFuture.get(getDownloadTimeoutMillis(), TimeUnit.MILLISECONDS);
+        }
+
+        protected HttpURLConnection openConnection(final String contentUrl) throws IOException {
+            return (HttpURLConnection) new URL(contentUrl).openConnection();
+        }
+
+        private static final class UrlRequestState {
+            final Object lock = new Object();
+            boolean cancelled;
+            HttpURLConnection activeConnection;
+
+            void cancelAndDisconnectAsync() {
+                HttpURLConnection toDisconnect;
+                synchronized (lock) {
+                    cancelled = true;
+                    toDisconnect = activeConnection;
+                    activeConnection = null;
+                }
+                if (toDisconnect != null) {
+                    Thread cleanup = new Thread(toDisconnect::disconnect, "WallpaperDisconnect");
+                    cleanup.setDaemon(true);
+                    cleanup.start();
+                }
+            }
+
+            boolean attachConnection(HttpURLConnection connection) {
+                synchronized (lock) {
+                    if (cancelled) {
+                        return false;
+                    }
+                    activeConnection = connection;
+                    return true;
+                }
+            }
+
+            void clearConnection(HttpURLConnection connection) {
+                synchronized (lock) {
+                    if (activeConnection == connection) {
+                        activeConnection = null;
+                    }
+                }
+            }
+
+            boolean isCancelled() {
+                synchronized (lock) {
+                    return cancelled;
+                }
+            }
+        }
+
+        private void runSequentialUrlDownload(final Intent intent, final String url) {
+            final UrlRequestState state = new UrlRequestState();
+            final ExecutorService ioExecutor = createDownloadExecutor();
+            final AtomicReference<Future<WallpaperResult>> futureRef = new AtomicReference<>();
+            final Runnable destroyCanceller = () -> {
+                state.cancelAndDisconnectAsync();
+                Future<WallpaperResult> f = futureRef.get();
+                if (f != null) {
+                    f.cancel(true);
+                }
+                ioExecutor.shutdownNow();
+            };
+
+            activeRequestCanceller.set(destroyCanceller);
             WallpaperResult result = new WallpaperResult();
-
+            boolean forceShutdown = false;
             try {
-                result = wallpaperDownload.get(DOWNLOAD_TIMEOUT, TimeUnit.SECONDS);
-            } catch (InterruptedException e) {
-                Logger.logInfo(LOG_TAG, "Wallpaper download interrupted");
-            } catch (ExecutionException e) {
-                result.error = "Unknown host!";
+                Future<WallpaperResult> downloadFuture = ioExecutor.submit(() -> downloadWallpaper(url, state));
+                futureRef.set(downloadFuture);
+                result = awaitDownload(downloadFuture);
             } catch (TimeoutException e) {
+                forceShutdown = true;
+                state.cancelAndDisconnectAsync();
+                Future<WallpaperResult> f = futureRef.get();
+                if (f != null) {
+                    f.cancel(true);
+                }
                 result.error = "Connection timed out!";
+            } catch (InterruptedException e) {
+                forceShutdown = true;
+                state.cancelAndDisconnectAsync();
+                Future<WallpaperResult> f = futureRef.get();
+                if (f != null) {
+                    f.cancel(true);
+                }
+                Thread.currentThread().interrupt();
+                Logger.logInfo(LOG_TAG, "Wallpaper download interrupted");
+            } catch (ExecutionException | RuntimeException e) {
+                result.error = "Unknown host!";
             } finally {
+                activeRequestCanceller.compareAndSet(destroyCanceller, null);
+                if (forceShutdown) {
+                    ioExecutor.shutdownNow();
+                } else {
+                    ioExecutor.shutdown();
+                }
                 onWallpaperResult(intent, result);
             }
         }
 
-        protected Future<WallpaperResult> getWallpaperDownloader(final String url) {
-            return Executors.newSingleThreadExecutor().submit(() -> {
-                WallpaperResult wallpaperResult = new WallpaperResult();
-                String contentUrl = url;
+        protected WallpaperResult downloadWallpaper(final String url,
+                                                    final UrlRequestState state) throws IOException {
+            WallpaperResult wallpaperResult = new WallpaperResult();
+            if (url == null || url.isEmpty()) {
+                wallpaperResult.error = "Unknown host!";
+                return wallpaperResult;
+            }
+            String contentUrl = url;
 
-                if (!contentUrl.startsWith("http://") && !contentUrl.startsWith("https://")) {
-                    contentUrl = "http://" + url;
+            if (!contentUrl.startsWith("http://") && !contentUrl.startsWith("https://")) {
+                contentUrl = "http://" + url;
+            }
+            if (state.isCancelled() || Thread.currentThread().isInterrupted()) {
+                return wallpaperResult;
+            }
+            HttpURLConnection connection = openConnection(contentUrl);
+            try {
+                if (!state.attachConnection(connection)) {
+                    return wallpaperResult;
                 }
-                HttpURLConnection connection = (HttpURLConnection) new URL(contentUrl).openConnection();
+                int timeoutMs = (int) TimeUnit.SECONDS.toMillis(DOWNLOAD_TIMEOUT);
+                connection.setConnectTimeout(timeoutMs);
+                connection.setReadTimeout(timeoutMs);
                 connection.connect();
+
+                if (state.isCancelled() || Thread.currentThread().isInterrupted()) {
+                    return wallpaperResult;
+                }
 
                 String contentType = "" + connection.getHeaderField("Content-Type");
 
@@ -105,23 +316,24 @@ public class WallpaperAPI {
                 if (!contentType.startsWith("image/")) {
                     wallpaperResult.error = "Invalid mime type! Must be an image resource!";
                 } else {
-                    InputStream inputStream = connection.getInputStream();
-                    wallpaperResult.wallpaper = BitmapFactory.decodeStream(inputStream);
-
-                    if (inputStream != null) {
-                        inputStream.close();
+                    try (InputStream inputStream = connection.getInputStream()) {
+                        if (inputStream != null && !state.isCancelled()) {
+                            wallpaperResult.wallpaper = BitmapFactory.decodeStream(inputStream);
+                        }
                     }
                 }
-                return wallpaperResult;
-            });
+            } finally {
+                state.clearConnection(connection);
+                connection.disconnect();
+            }
+            return wallpaperResult;
         }
 
         protected void onWallpaperResult(final Intent intent, WallpaperResult result) {
             Context context = getApplicationContext();
-            WallpaperManager wallpaperManager = WallpaperManager.getInstance(context);
-
             if (result.wallpaper != null) {
                 try {
+                    WallpaperManager wallpaperManager = WallpaperManager.getInstance(context);
                     int flag = intent.hasExtra("lockscreen") ? WallpaperManager.FLAG_LOCK : WallpaperManager.FLAG_SYSTEM;
                     wallpaperManager.setBitmap(result.wallpaper, null, true, flag);
                     result.message = "Wallpaper set successfully!";
@@ -133,6 +345,9 @@ public class WallpaperAPI {
         }
 
         protected void postWallpaperResult(final Context context, final Intent intent, final WallpaperResult result) {
+            synchronized (stateLock) {
+                pendingRequests++;
+            }
             ResultReturner.returnData(context, intent, out -> {
                 out.append(result.message).append("\n");
                 if (result.error != null) {
@@ -140,7 +355,7 @@ public class WallpaperAPI {
                 }
                 out.flush();
                 out.close();
-            });
+            }, this::finishRequest);
         }
 
         @Override

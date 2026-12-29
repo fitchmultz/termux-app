@@ -17,11 +17,15 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.io.IOException;
 import java.io.PrintWriter;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Collections;
 import java.util.concurrent.Semaphore;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Function;
 
 
 /**
@@ -39,7 +43,9 @@ public class SensorAPI {
 
         Intent serviceIntent = new Intent(context, SensorReaderService.class);
         serviceIntent.setAction(intent.getAction());
-        serviceIntent.putExtras(intent.getExtras());
+        if (intent.getExtras() != null) {
+            serviceIntent.putExtras(intent.getExtras());
+        }
         context.startService(serviceIntent);
     }
 
@@ -52,9 +58,17 @@ public class SensorAPI {
         // indentation for JSON output
         protected static final int INDENTATION = 2;
 
+        protected static final Object STATE_LOCK = new Object();
+
         protected static SensorManager sensorManager;
         protected static JSONObject sensorReadout;
         protected static SensorOutputWriter outputWriter;
+        private static SensorReaderService activeService;
+
+        private int latestStartId = -1;
+        private int inFlightCommands = 0;
+        private int activeWriters = 0;
+        private boolean destroyed = false;
 
         // prevent concurrent modifications w/ sensor readout
         protected static Semaphore semaphore;
@@ -65,33 +79,71 @@ public class SensorAPI {
             Logger.logDebug(LOG_TAG, "onCreate");
 
             super.onCreate();
-            sensorReadout = new JSONObject();
-            semaphore = new Semaphore(1);
+            synchronized (STATE_LOCK) {
+                activeService = this;
+                if (sensorReadout == null) {
+                    sensorReadout = new JSONObject();
+                }
+                if (semaphore == null) {
+                    semaphore = new Semaphore(1);
+                }
+            }
         }
 
         @Override
         public int onStartCommand(Intent intent, int flags, int startId) {
             Logger.logDebug(LOG_TAG, "onStartCommand");
 
-            String command = intent.getAction();
-            Context context = getApplicationContext();
-            SensorManager sensorManager = getSensorManager(context);
-
-            SensorCommandHandler handler = getSensorCommandHandler(command);
-            SensorCommandResult result = handler.handle(sensorManager, context, intent);
-
-            if (result.type == ResultType.SINGLE) {
-                // post one-time result now, rather than an active stream
-                postSensorCommandResult(context, intent, result);
+            synchronized (STATE_LOCK) {
+                latestStartId = startId;
+                inFlightCommands++;
             }
-            return Service.START_NOT_STICKY;
+
+            boolean deferredToTransport = false;
+            try {
+                if (intent == null) {
+                    return Service.START_NOT_STICKY;
+                }
+
+                String command = intent.getAction();
+                Context context = getApplicationContext();
+                SensorManager sensorManager = getSensorManager(context);
+
+                SensorCommandHandler handler = getSensorCommandHandler(command);
+                SensorCommandResult result = handler.handle(sensorManager, context, intent);
+
+                if (result.type == ResultType.SINGLE) {
+                    // post one-time result now, rather than an active stream, and hold service lifetime
+                    // until ResultReturner finishes or fails transport
+                    deferredToTransport = true;
+                    postSensorCommandResult(context, intent, result, this::onCommandTransportFinished);
+                }
+                return Service.START_NOT_STICKY;
+            } finally {
+                if (!deferredToTransport) {
+                    onCommandTransportFinished();
+                }
+            }
+        }
+
+        protected void onCommandTransportFinished() {
+            synchronized (STATE_LOCK) {
+                if (inFlightCommands > 0) {
+                    inFlightCommands--;
+                }
+                if (!destroyed && activeService == this) {
+                    stopServiceIfIdleLocked();
+                }
+            }
         }
 
         protected static SensorManager getSensorManager(Context context) {
-            if (sensorManager == null) {
-                sensorManager = (SensorManager) context.getSystemService(Context.SENSOR_SERVICE);
+            synchronized (STATE_LOCK) {
+                if (sensorManager == null) {
+                    sensorManager = (SensorManager) context.getSystemService(Context.SENSOR_SERVICE);
+                }
+                return sensorManager;
             }
-            return sensorManager;
         }
 
         @Override
@@ -99,18 +151,60 @@ public class SensorAPI {
             Logger.logDebug(LOG_TAG, "onDestroy");
 
             super.onDestroy();
+            synchronized (STATE_LOCK) {
+                destroyed = true;
+                if (activeService == this) {
+                    activeService = null;
+                }
+            }
             cleanup();
         }
 
         protected static void cleanup() {
-            if (outputWriter != null && outputWriter.isRunning()) {
-                outputWriter.interrupt();
+            SensorOutputWriter writerToStop;
+            synchronized (STATE_LOCK) {
+                writerToStop = outputWriter;
                 outputWriter = null;
+                if (sensorManager != null) {
+                    sensorManager.unregisterListener(sensorEventListener);
+                    sensorManager = null;
+                }
+                stopServiceIfIdleLocked();
             }
 
-            if (sensorManager != null) {
-                sensorManager.unregisterListener(sensorEventListener);
-                sensorManager = null;
+            if (writerToStop != null) {
+                writerToStop.interrupt();
+            }
+        }
+
+        private static void stopServiceIfIdleLocked() {
+            SensorReaderService current = activeService;
+            if (outputWriter == null && current != null && !current.destroyed
+                    && current.inFlightCommands == 0 && current.activeWriters == 0) {
+                if (current.latestStartId >= 0) {
+                    current.stopSelfResult(current.latestStartId);
+                } else {
+                    current.stopSelf();
+                }
+            }
+        }
+
+        static void onWriterFinished(SensorOutputWriter finishedWriter) {
+            synchronized (STATE_LOCK) {
+                SensorReaderService owner = finishedWriter != null ? finishedWriter.ownerService : null;
+                if (owner != null && owner.activeWriters > 0) {
+                    owner.activeWriters--;
+                }
+                if (outputWriter == finishedWriter) {
+                    outputWriter = null;
+                    if (sensorManager != null) {
+                        sensorManager.unregisterListener(sensorEventListener);
+                        sensorManager = null;
+                    }
+                }
+                if (owner == null || (!owner.destroyed && activeService == owner)) {
+                    stopServiceIfIdleLocked();
+                }
             }
         }
 
@@ -127,19 +221,30 @@ public class SensorAPI {
             @Override
             public void onSensorChanged(SensorEvent sensorEvent) {
                 JSONArray sensorValuesArray = new JSONArray();
+                JSONObject sensorInfo = new JSONObject();
                 try {
-                    semaphore.acquire();
                     for (int j = 0; j < sensorEvent.values.length; ++j) {
                         sensorValuesArray.put(j, sensorEvent.values[j]);
                     }
-                    JSONObject sensorInfo = new JSONObject();
                     sensorInfo.put("values", sensorValuesArray);
+                } catch (JSONException e) {
+                    Logger.logStackTraceWithMessage(LOG_TAG, "onSensorChanged error", e);
+                    return;
+                }
+
+                boolean acquired = false;
+                try {
+                    semaphore.acquire();
+                    acquired = true;
                     sensorReadout.put(sensorEvent.sensor.getName(), sensorInfo);
-                    semaphore.release();
                 } catch (JSONException e) {
                     Logger.logStackTraceWithMessage(LOG_TAG, "onSensorChanged error", e);
                 } catch (InterruptedException e) {
-                    e.printStackTrace();
+                    Thread.currentThread().interrupt();
+                } finally {
+                    if (acquired) {
+                        semaphore.release();
+                    }
                 }
             }
 
@@ -167,7 +272,7 @@ public class SensorAPI {
         }
 
         private void postSensorCommandResult(final Context context, final Intent intent,
-                                             final SensorCommandResult result) {
+                                             final SensorCommandResult result, final Runnable onFinished) {
 
             ResultReturner.returnData(context, intent, out -> {
                 out.append(result.message).append("\n");
@@ -176,7 +281,7 @@ public class SensorAPI {
                 }
                 out.flush();
                 out.close();
-            });
+            }, onFinished);
         }
 
 
@@ -217,10 +322,25 @@ public class SensorAPI {
             public SensorCommandResult handle(SensorManager sensorManager, Context context, Intent intent) {
                 SensorCommandResult result = new SensorCommandResult();
 
-                if (outputWriter != null) {
-                    outputWriter.interrupt();
+                boolean hadWriter;
+                SensorOutputWriter writerToStop;
+                synchronized (STATE_LOCK) {
+                    hadWriter = outputWriter != null;
+                    writerToStop = outputWriter;
                     outputWriter = null;
-                    sensorManager.unregisterListener(sensorEventListener);
+                    if (SensorReaderService.sensorManager != null) {
+                        SensorReaderService.sensorManager.unregisterListener(sensorEventListener);
+                        SensorReaderService.sensorManager = null;
+                    }
+                    if (sensorManager != null) {
+                        sensorManager.unregisterListener(sensorEventListener);
+                    }
+                    stopServiceIfIdleLocked();
+                }
+                if (writerToStop != null) {
+                    writerToStop.interrupt();
+                }
+                if (hadWriter) {
                     result.message = "Sensor cleanup successful!";
                     Logger.logInfo(LOG_TAG, "Cleanup()");
                 } else {
@@ -239,19 +359,47 @@ public class SensorAPI {
                 SensorCommandResult result = new SensorCommandResult();
                 result.type = ResultType.CONTINUOUS;
 
-                clearSensorValues();
-
-                // sensor list user passed to us
-                String[] requestedSensors = getUserRequestedSensors(intent);
-                List<Sensor> sensorsToListenTo = getSensorsToListenTo(sensorManager, requestedSensors, intent);
-
-                if (sensorsToListenTo.isEmpty()) {
-                    result.message = "No valid sensors were registered!";
+                int delay = intent.getIntExtra("delay", SensorOutputWriter.DEFAULT_DELAY);
+                if (delay < 0) {
                     result.type = ResultType.SINGLE;
-                } else {
-                    if (outputWriter == null) {
+                    result.error = "Invalid delay: " + delay + " (must be >= 0 ms)";
+                    return result;
+                }
+
+                SensorOutputWriter writerToStop = null;
+                SensorOutputWriter writerToStart = null;
+                synchronized (STATE_LOCK) {
+                    SensorReaderService.sensorManager = sensorManager;
+                    clearSensorValues();
+
+                    // sensor list user passed to us
+                    String[] requestedSensors = getUserRequestedSensors(intent);
+                    List<Sensor> sensorsToListenTo = getSensorsToListenTo(sensorManager, requestedSensors, intent);
+
+                    if (sensorsToListenTo.isEmpty()) {
+                        writerToStop = outputWriter;
+                        outputWriter = null;
+                        result.message = "No valid sensors were registered!";
+                        result.type = ResultType.SINGLE;
+                    } else {
+                        writerToStop = outputWriter;
                         outputWriter = createSensorOutputWriter(intent);
-                        outputWriter.start();
+                        writerToStart = outputWriter;
+                        if (activeService != null && !activeService.destroyed) {
+                            writerToStart.ownerService = activeService;
+                            activeService.activeWriters++;
+                        }
+                    }
+                }
+                if (writerToStop != null) {
+                    writerToStop.interrupt();
+                }
+                if (writerToStart != null) {
+                    try {
+                        writerToStart.start();
+                    } catch (RuntimeException | Error e) {
+                        onWriterFinished(writerToStart);
+                        throw e;
                     }
                 }
                 return result;
@@ -315,12 +463,29 @@ public class SensorAPI {
          */
         protected static void clearSensorValues() {
             // prevent duplicate listeners
-            sensorManager.unregisterListener(sensorEventListener);
+            if (sensorManager != null) {
+                sensorManager.unregisterListener(sensorEventListener);
+            }
 
             // clear out old values
-            sensorReadout = new JSONObject();
+            boolean acquired = false;
+            try {
+                if (semaphore != null) {
+                    semaphore.acquire();
+                    acquired = true;
+                }
+                sensorReadout = new JSONObject();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            } finally {
+                if (acquired) {
+                    semaphore.release();
+                }
+            }
         }
 
+
+        static Function<String, SensorOutputWriter> writerFactory = SensorOutputWriter::new;
 
         /**
          * Creates SensorOutputWriter to write sensor values to stdout
@@ -328,21 +493,18 @@ public class SensorAPI {
         protected static SensorOutputWriter createSensorOutputWriter(Intent intent) {
             String socketAddress = intent.getStringExtra("socket_output");
 
-            outputWriter = new SensorOutputWriter(socketAddress);
-            outputWriter.setOnErrorListener(e -> {
-                outputWriter = null;
-                Logger.logStackTraceWithMessage(LOG_TAG, "SensorOutputWriter error", e);
-            });
+            SensorOutputWriter writer = writerFactory.apply(socketAddress);
+            writer.setOnFinishListener(SensorReaderService::onWriterFinished);
 
             int delay = intent.getIntExtra("delay", SensorOutputWriter.DEFAULT_DELAY);
             Logger.logInfo(LOG_TAG, "Delay set to: " + delay);
-            outputWriter.setDelay(delay);
+            writer.setDelay(delay);
 
             int limit = intent.getIntExtra("limit", SensorOutputWriter.DEFAULT_LIMIT);
             Logger.logInfo(LOG_TAG, "SensorOutput limit set to: " + limit);
-            outputWriter.setLimit(limit);
+            writer.setLimit(limit);
 
-            return outputWriter;
+            return writer;
         }
 
 
@@ -351,98 +513,203 @@ public class SensorAPI {
          */
         static class SensorOutputWriter extends Thread {
             // delay in milliseconds before posting new sensor reading
+            static final int MIN_DELAY_MS = 1;
             static final int DEFAULT_DELAY = 1000;
 
             static final int DEFAULT_LIMIT = Integer.MAX_VALUE;
 
+            interface ActiveOutput {
+                void shutdownOutput() throws IOException;
+                void shutdownInput() throws IOException;
+                void close() throws IOException;
+            }
+
             protected String outputSocketAddress;
-            protected boolean isRunning;
+            protected volatile boolean isRunning;
+            private final AtomicBoolean stopped = new AtomicBoolean(false);
+            private final AtomicReference<ActiveOutput> activeOutput = new AtomicReference<>();
             protected int delay;
             protected int counter;
-            protected int limit;
-            protected SocketWriterErrorListener errorListener;
+            protected int limit = DEFAULT_LIMIT;
+            private WriterFinishListener finishListener;
+            SensorReaderService ownerService;
 
 
             public SensorOutputWriter(String outputSocketAddress, int delay) {
                 this.outputSocketAddress = outputSocketAddress;
-                this.delay = delay;
+                this.delay = normalizeDelay(delay);
             }
 
             public SensorOutputWriter(String outputSocketAddress) {
                 this(outputSocketAddress, DEFAULT_DELAY);
             }
 
+            static int normalizeDelay(int delay) {
+                return Math.max(MIN_DELAY_MS, delay);
+            }
+
             public boolean isRunning() {
                 return isRunning;
             }
 
-            public void setOnErrorListener(SocketWriterErrorListener errorListener) {
-                this.errorListener = errorListener;
+            void setOnFinishListener(WriterFinishListener finishListener) {
+                this.finishListener = finishListener;
             }
 
             public void setDelay(int delay) {
-                this.delay = delay;
+                this.delay = normalizeDelay(delay);
             }
 
             public void setLimit(int limit) {
                 this.limit = limit;
             }
 
+            protected static String snapshotSensorReadout() throws InterruptedException, JSONException {
+                boolean acquired = false;
+                try {
+                    semaphore.acquire();
+                    acquired = true;
+                    return sensorReadout.toString(INDENTATION) + "\n";
+                } finally {
+                    if (acquired) {
+                        semaphore.release();
+                    }
+                }
+            }
+
+            protected void writeLoop(PrintWriter writer) throws JSONException {
+                while (isRunning && !stopped.get() && !isInterrupted()) {
+                    try {
+                        Thread.sleep(this.delay);
+                    } catch (InterruptedException e) {
+                        Logger.logInfo(LOG_TAG, "SensorOutputWriter interrupted: " + e.getMessage());
+                        break;
+                    }
+                    if (!isRunning || stopped.get() || isInterrupted()) {
+                        break;
+                    }
+
+                    final String payload;
+                    try {
+                        payload = snapshotSensorReadout();
+                    } catch (InterruptedException e) {
+                        Logger.logInfo(LOG_TAG, "SensorOutputWriter interrupted while snapshotting: " + e.getMessage());
+                        break;
+                    }
+
+                    writer.write(payload);
+                    writer.flush();
+                    if (writer.checkError()) {
+                        Logger.logInfo(LOG_TAG, "SensorOutputWriter client disconnected");
+                        break;
+                    }
+
+                    if (++counter >= limit) {
+                        Logger.logInfo(LOG_TAG, "SensorOutput limit reached! Performing cleanup");
+                        break;
+                    }
+                }
+                Logger.logInfo(LOG_TAG, "SensorOutputWriter finished");
+            }
+
+            protected void attachActiveOutput(ActiveOutput output) {
+                activeOutput.set(output);
+                if (stopped.get() || isInterrupted()) {
+                    closeActiveOutput();
+                }
+            }
+
+            protected void closeActiveOutput() {
+                ActiveOutput output = activeOutput.getAndSet(null);
+                if (output != null) {
+                    try {
+                        output.shutdownOutput();
+                    } catch (IOException e) {
+                        Logger.logDebug(LOG_TAG, "Shutting down active sensor output: " + e.getMessage());
+                    }
+                    try {
+                        output.shutdownInput();
+                    } catch (IOException e) {
+                        Logger.logDebug(LOG_TAG, "Shutting down active sensor input: " + e.getMessage());
+                    }
+                    try {
+                        output.close();
+                    } catch (IOException e) {
+                        Logger.logDebug(LOG_TAG, "Closing active sensor output: " + e.getMessage());
+                    }
+                }
+            }
+
+            protected void runSession() throws IOException, JSONException {
+                try (LocalSocket outputSocket = new LocalSocket()) {
+                    // Even if cancelled before connect(), connect once and close immediately so
+                    // termux-api CLI accept() receives clean EOF instead of blocking forever.
+                    outputSocket.connect(ResultReturner.getApiLocalSocketAddress(
+                            ResultReturner.context, "output", this.outputSocketAddress));
+                    if (stopped.get() || isInterrupted()) {
+                        return;
+                    }
+                    attachActiveOutput(new ActiveOutput() {
+                        @Override
+                        public void shutdownOutput() throws IOException {
+                            outputSocket.shutdownOutput();
+                        }
+
+                        @Override
+                        public void shutdownInput() throws IOException {
+                            outputSocket.shutdownInput();
+                        }
+
+                        @Override
+                        public void close() throws IOException {
+                            outputSocket.close();
+                        }
+                    });
+                    if (stopped.get() || isInterrupted()) {
+                        return;
+                    }
+
+                    try (PrintWriter writer = new PrintWriter(outputSocket.getOutputStream())) {
+                        writeLoop(writer);
+                    }
+                } finally {
+                    closeActiveOutput();
+                }
+            }
+
             @Override
             public void run() {
-                isRunning = true;
                 counter = 0;
+                isRunning = !stopped.get() && !isInterrupted();
 
                 try {
-                    try (LocalSocket outputSocket = new LocalSocket()) {
-                        outputSocket.connect(ResultReturner.getApiLocalSocketAddress(
-                                ResultReturner.context, "output", this.outputSocketAddress));
-
-                        try (PrintWriter writer = new PrintWriter(outputSocket.getOutputStream())) {
-
-                            while (isRunning) {
-                                try {
-                                    Thread.sleep(this.delay);
-                                } catch (InterruptedException e) {
-                                    Logger.logInfo(LOG_TAG, "SensorOutputWriter interrupted: " + e.getMessage());
-                                }
-                                semaphore.acquire();
-                                writer.write(sensorReadout.toString(INDENTATION) + "\n");
-                                writer.flush();
-                                semaphore.release();
-
-                                if (++counter >= limit) {
-                                    Logger.logInfo(LOG_TAG, "SensorOutput limit reached! Performing cleanup");
-                                    cleanup();
-                                }
-                            }
-                            Logger.logInfo(LOG_TAG, "SensorOutputWriter finished");
-                        }
-                    }
+                    runSession();
                 } catch (Exception e) {
-                    Logger.logStackTraceWithMessage(LOG_TAG, "SensorOutputWriter error", e);
-
-                    if (errorListener != null) {
-                        errorListener.onError(e);
+                    if (!stopped.get()) {
+                        Logger.logStackTraceWithMessage(LOG_TAG, "SensorOutputWriter error", e);
+                    }
+                } finally {
+                    isRunning = false;
+                    closeActiveOutput();
+                    if (finishListener != null) {
+                        finishListener.onFinished(this);
                     }
                 }
             }
 
             @Override
             public void interrupt() {
-                super.interrupt();
+                this.stopped.set(true);
                 this.isRunning = false;
+                closeActiveOutput();
+                super.interrupt();
             }
         }
     }
 
-    /**
-     * Callback interface for handling exceptions that could occur in SensorOutputWriter
-     */
-    interface SocketWriterErrorListener {
-        void onError(Exception e);
+    interface WriterFinishListener {
+        void onFinished(SensorReaderService.SensorOutputWriter writer);
     }
-
 
     /**
      * Interface for handling sensor commands

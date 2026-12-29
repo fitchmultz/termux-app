@@ -15,20 +15,22 @@ Android's phantom/child-process monitor (default 32 across all apps) and excessi
 
 After device reboot (first unlock) or Termux Fold APK update, this fork executes regular files in `~/.termux/boot` in name order without needing a separate Termux:Boot APK (stock plugin APKs have incompatible signing keys).
 
-Keep boot scripts alive while supervised daemons run—if all sessions, tracked tasks, and wake locks exit, `TermuxService` stops and Android freezes cached processes within seconds:
+Keep boot scripts alive while supervised daemons run. When sessions, tracked tasks, wake locks, and pending file results are all empty, `TermuxService` stops and Android freezes cached processes within seconds.
+
+Start `termux-services` with `service-daemon start` (preserving `$PREFIX/var/run/service-daemon.pid` so `profile.d/start-services.sh` does not start a duplicate supervisor on shell login), then block on the supervisor PID with `exec waitpid` instead of polling with `tail -s 5 --pid=... -f /dev/null` (17,280 extra wakeups/day):
 
 ```sh
 #!/data/data/com.termux/files/usr/bin/sh
 export SVDIR="$PREFIX/var/service" LOGDIR="$PREFIX/var/log"
 service-daemon start >/dev/null 2>&1
-exec tail -s 5 --pid="$(cat "$PREFIX/var/run/service-daemon.pid")" -f /dev/null
+exec waitpid "$(cat "$PREFIX/var/run/service-daemon.pid")"
 ```
 
-Notification **Exit** stops `TermuxService` and untracks boot tasks until Termux is reopened; force-stopping Termux suppresses boot/update broadcasts until manually launched.
+Notification **Exit** stops `TermuxService`, kills terminal sessions and pending-result plugin tasks, and untracks non-plugin boot tasks without killing them (so boot processes keep running until Android kills the process). Force-stopping Termux kills all processes and suppresses boot/update broadcasts until manually launched.
 
 ## Temporary Files on Service Shutdown
 
-If clearing `$TMPDIR` on service destroy causes slow shutdowns or ANRs with large temp trees, disable automatic exit cleanup in `~/.termux/termux.properties`:
+`TermuxService.onDestroy()` clears `$TMPDIR` files older than the configured age asynchronously on a single daemon executor (default: `3` days; cancelled if `TermuxService` starts again). To disable automatic exit cleanup in `~/.termux/termux.properties`:
 
 ```properties
 delete-tmpdir-files-older-than-x-days-on-exit = -1

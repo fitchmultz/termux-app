@@ -31,7 +31,9 @@ public class MediaPlayerAPI {
         // we retain all relevant info from this intent
         Intent playerService = new Intent(context, MediaPlayerService.class);
         playerService.setAction(intent.getAction());
-        playerService.putExtras(intent.getExtras());
+        if (intent.getExtras() != null) {
+            playerService.putExtras(intent.getExtras());
+        }
 
         context.startService(playerService);
     }
@@ -69,6 +71,10 @@ public class MediaPlayerAPI {
 
         protected static String trackName;
 
+        private final Object stateLock = new Object();
+        private int inFlightCommands = 0;
+        private int latestStartId = -1;
+
         private static final String LOG_TAG = "MediaPlayerService";
 
         /**
@@ -91,16 +97,52 @@ public class MediaPlayerAPI {
         public int onStartCommand(Intent intent, int flags, int startId) {
             Logger.logDebug(LOG_TAG, "onStartCommand");
 
-            String command = intent.getAction();
-            MediaPlayer player = getMediaPlayer();
-            Context context = getApplicationContext();
+            synchronized (stateLock) {
+                latestStartId = startId;
+                inFlightCommands++;
+            }
 
-            // get command handler and display result
-            MediaCommandHandler handler = getMediaCommandHandler(command);
-            MediaCommandResult result = handler.handle(player, context, intent);
-            postMediaCommandResult(context, intent, result);
+            boolean deferredToTransport = false;
+            try {
+                if (intent == null) {
+                    return Service.START_NOT_STICKY;
+                }
 
-            return Service.START_NOT_STICKY;
+                String command = intent.getAction();
+                MediaPlayer player = getMediaPlayer();
+                Context context = getApplicationContext();
+
+                // get command handler and display result
+                MediaCommandHandler handler = getMediaCommandHandler(command);
+                MediaCommandResult result = handler.handle(player, context, intent);
+                deferredToTransport = true;
+                postMediaCommandResult(context, intent, result, this::onCommandTransportFinished);
+
+                return Service.START_NOT_STICKY;
+            } finally {
+                if (!deferredToTransport) {
+                    onCommandTransportFinished();
+                }
+            }
+        }
+
+        protected void onCommandTransportFinished() {
+            synchronized (stateLock) {
+                if (inFlightCommands > 0) {
+                    inFlightCommands--;
+                }
+                stopIfIdleLocked();
+            }
+        }
+
+        private void stopIfIdleLocked() {
+            if (!hasTrack && inFlightCommands == 0) {
+                if (latestStartId >= 0) {
+                    stopSelfResult(latestStartId);
+                } else {
+                    stopSelf();
+                }
+            }
         }
 
         public void onDestroy() {
@@ -114,10 +156,18 @@ public class MediaPlayerAPI {
          * Releases MediaPlayer resources
          */
         protected static void cleanUpMediaPlayer() {
-            if (mediaPlayer != null) {
-                mediaPlayer.stop();
-                mediaPlayer.release();
-                mediaPlayer = null;
+            MediaPlayer player = mediaPlayer;
+            mediaPlayer = null;
+            hasTrack = false;
+            trackName = null;
+            if (player != null) {
+                try {
+                    player.stop();
+                } catch (IllegalStateException e) {
+                    Logger.logDebug(LOG_TAG, "Ignoring MediaPlayer.stop() in non-stoppable state: " + e.getMessage());
+                } finally {
+                    player.release();
+                }
             }
         }
 
@@ -134,8 +184,11 @@ public class MediaPlayerAPI {
 
         @Override
         public void onCompletion(MediaPlayer mediaPlayer) {
-            hasTrack = false;
-            mediaPlayer.reset();
+            synchronized (stateLock) {
+                hasTrack = false;
+                mediaPlayer.reset();
+                stopIfIdleLocked();
+            }
         }
 
         protected static MediaCommandHandler getMediaCommandHandler(final String command) {
@@ -164,6 +217,11 @@ public class MediaPlayerAPI {
          */
         protected static void postMediaCommandResult(final Context context, final Intent intent,
                                                      final MediaCommandResult result) {
+            postMediaCommandResult(context, intent, result, null);
+        }
+
+        protected static void postMediaCommandResult(final Context context, final Intent intent,
+                                                     final MediaCommandResult result, final Runnable onFinished) {
 
             ResultReturner.returnData(context, intent, out -> {
                 out.append(result.message).append("\n");
@@ -172,7 +230,7 @@ public class MediaPlayerAPI {
                 }
                 out.flush();
                 out.close();
-            });
+            }, onFinished);
         }
 
         /**
@@ -210,7 +268,10 @@ public class MediaPlayerAPI {
                 }
 
                 if (hasTrack) {
-                    player.stop();
+                    try {
+                        player.stop();
+                    } catch (IllegalStateException ignored) {
+                    }
                     player.reset();
                     hasTrack = false;
                 }
@@ -285,7 +346,10 @@ public class MediaPlayerAPI {
                 MediaCommandResult result = new MediaCommandResult();
 
                 if (hasTrack) {
-                    player.stop();
+                    try {
+                        player.stop();
+                    } catch (IllegalStateException ignored) {
+                    }
                     player.reset();
                     hasTrack = false;
                     result.message = "Stopped playback\nTrack cleared";
