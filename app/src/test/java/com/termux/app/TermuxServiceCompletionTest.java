@@ -42,6 +42,10 @@ public class TermuxServiceCompletionTest {
         service = Robolectric.buildService(TermuxService.class).get();
         manager = new TermuxShellManager(service);
         ReflectionHelpers.setField(service, "mShellManager", manager);
+        trackSession();
+    }
+
+    private void trackSession() throws Exception {
         command = new ExecutionCommand(1);
         command.setState(ExecutionCommand.ExecutionState.EXECUTING);
         terminal = new TerminalSession("/unused", "/", new String[0], new String[0], 100,
@@ -94,27 +98,34 @@ public class TermuxServiceCompletionTest {
         assertTrue(manager.mTermuxSessions.isEmpty());
     }
 
-    @Test public void userShutdownRetiresRetainedUnexpectedExitWithItsRealStatus() {
-        exited(7);
-        assertSame(session, service.getTermuxSession(0));
-        requestUserStop();
-        shutdown();
+    @Test public void normalAndInterruptedExitsRetireSessionsWithTheirRealStatus() throws Exception {
+        exited(0);
         assertTrue(manager.mTermuxSessions.isEmpty());
-        assertEquals(7, command.resultData.exitCode.intValue());
-        assertFalse(command.isStateFailed());
-        assertEquals(0, results());
-        shutdown();
-        assertEquals(7, command.resultData.exitCode.intValue());
+        assertEquals(0, command.resultData.exitCode.intValue());
+
+        trackSession();
+        exited(130);
+        assertTrue(manager.mTermuxSessions.isEmpty());
+        assertEquals(130, command.resultData.exitCode.intValue());
     }
 
-    @Test public void nonUserShutdownRetiresRetainedExitWithoutInventingCancellation() {
+    @Test public void userShutdownRetiresRetainedUnexpectedExitWithItsRealStatus() throws Exception {
+        assertRetainedExitRetiresOnShutdown(false);
+        trackSession();
+        assertRetainedExitRetiresOnShutdown(true);
+    }
+
+    private void assertRetainedExitRetiresOnShutdown(boolean userRequested) {
         exited(7);
         assertSame(session, service.getTermuxSession(0));
+        if (userRequested) requestUserStop();
         shutdown();
         assertTrue(manager.mTermuxSessions.isEmpty());
         assertEquals(7, command.resultData.exitCode.intValue());
         assertFalse(command.isStateFailed());
         assertEquals(0, results());
+        shutdown();
+        assertEquals(7, command.resultData.exitCode.intValue());
     }
 
     private void shutdown() {

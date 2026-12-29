@@ -1,4 +1,4 @@
-target-version = "py312"
+target-version = "py315"
 include = ["tools/bootstrap/*.py", "tools/ci/*.py"]
 
 [lint]

@@ -158,15 +158,8 @@ public class KittyKeyboardAdmissionTest {
         expect("\033[105;5:3u");
     }
 
-    @Test public void acceptedAndRejectedKeypadRepeatsRetainInitialPressIdentity() {
+    @Test public void rejectedKeypadRepeatRetainsInitialPressIdentity() {
         flags(3);
-        key(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_NUMPAD_0, 0, KeyEvent.META_NUM_LOCK_ON);
-        expect("\033[57399;129u");
-        key(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_NUMPAD_0, 1, 0);
-        expect("\033[57425;1:2u");
-        key(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_NUMPAD_0, 0, 0);
-        expect("\033[57399;1:3u");
-
         key(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_NUMPAD_0, 0, KeyEvent.META_NUM_LOCK_ON);
         expect("\033[57399;129u");
         byte[] pending = fill();
@@ -179,19 +172,10 @@ public class KittyKeyboardAdmissionTest {
 
     @Test
     @Config(shadows = KittyKeyboardInputTest.AlternateCharacterMap.class)
-    public void acceptedAndRejectedTextRepeatsRetainOriginalLayoutIdentity() {
+    public void rejectedTextRepeatRetainsOriginalLayoutIdentity() {
         flags(7);
         int modifiers = KeyEvent.META_CTRL_ON | KeyEvent.META_SHIFT_ON;
         try {
-            KittyKeyboardInputTest.AlternateCharacterMap.greek = false;
-            key(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_C, 0, modifiers);
-            expect("\033[1089:1057:99;6u");
-            KittyKeyboardInputTest.AlternateCharacterMap.greek = true;
-            key(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_C, 1, modifiers);
-            expect("\033[960:928:99;6:2u");
-            key(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_C, 0, KeyEvent.META_CTRL_ON);
-            expect("\033[1089::99;5:3u");
-
             KittyKeyboardInputTest.AlternateCharacterMap.greek = false;
             key(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_C, 0, modifiers);
             expect("\033[1089:1057:99;6u");
@@ -201,6 +185,7 @@ public class KittyKeyboardAdmissionTest {
             assertArrayEquals(pending, drain());
             key(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_C, 0, KeyEvent.META_CTRL_ON);
             expect("\033[1089::99;5:3u");
+            assertEquals(Arrays.asList(TerminalSession.InputRejectionReason.FULL), rejections);
         } finally {
             KittyKeyboardInputTest.AlternateCharacterMap.greek = false;
         }

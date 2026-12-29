@@ -11,7 +11,6 @@ import com.termux.shared.termux.settings.properties.TermuxPropertyConstants;
 import com.termux.terminal.TerminalSession;
 import com.termux.view.TerminalView;
 
-import org.junit.Rule;
 import org.junit.Test;
 import org.robolectric.Shadows;
 import org.robolectric.android.controller.ActivityController;
@@ -24,7 +23,6 @@ import java.util.Map;
 import static org.junit.Assert.*;
 
 public class KeyboardShortcutTest extends KeyboardNavigationFixture {
-    @Rule public final TestArtifacts artifacts = new TestArtifacts();
 
     private void tapFirstCell(TerminalView terminal) {
         long now = android.os.SystemClock.uptimeMillis();
@@ -40,7 +38,7 @@ public class KeyboardShortcutTest extends KeyboardNavigationFixture {
         idle();
     }
 
-    @Test public void labeledLinksUseActivePaneCompletedFrameAndExistingClickPreference() throws Exception {
+    @Test public void labeledLinksUseActivePaneCompletedFrameAndExistingClickPreference() {
         TerminalSession first = session("one"), second = session("two");
         ActivityController<TermuxActivity> controller = start();
         TermuxActivity activity = controller.get();
@@ -53,10 +51,8 @@ public class KeyboardShortcutTest extends KeyboardNavigationFixture {
             TestActivities.size(activity.getWindow().getDecorView(), 900, 1000);
             byte[] output = "first".getBytes(StandardCharsets.UTF_8);
             first.getEmulator().append(output, output.length);
-            artifacts.capture(activity.getWindow().getDecorView(), "osc8-before-plain-label");
             output = "\033[H\033]8;;https://first.example\033\\first\033]8;;\033\\".getBytes(StandardCharsets.UTF_8);
             first.getEmulator().append(output, output.length);
-            artifacts.capture(activity.getWindow().getDecorView(), "osc8-after-linked-label");
             tapFirstCell(activity.getTerminalView());
             Intent intent = Shadows.shadowOf(activity).getNextStartedActivity();
             assertNotNull(intent);

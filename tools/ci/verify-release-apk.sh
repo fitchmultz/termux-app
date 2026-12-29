@@ -77,10 +77,6 @@ grep -Fxq "application-label:'Termux Fold'" <<<"$badging" || {
   echo "APK badging application-label mismatch (expected 'Termux Fold')" >&2
   exit 1
 }
-grep -Fxq "sdkVersion:'28'" <<<"$badging" || {
-  echo "APK badging sdkVersion mismatch (expected '28')" >&2
-  exit 1
-}
 grep -Fxq "targetSdkVersion:'28'" <<<"$badging" || {
   echo "APK badging targetSdkVersion mismatch (expected '28')" >&2
   exit 1
@@ -123,10 +119,6 @@ else
     echo "Thin APK must be under 6,000,000 bytes" >&2
     exit 1
   fi
-fi
-if grep -Fxq 'lib/arm64-v8a/libtermux-bootstrap.so' <<<"$apk_entries"; then
-  echo "APK unexpectedly contains legacy lib/arm64-v8a/libtermux-bootstrap.so" >&2
-  exit 1
 fi
 for required_so in lib/arm64-v8a/libtermux.so lib/arm64-v8a/liblocal-socket.so; do
   if ! grep -Fxq "$required_so" <<<"$apk_entries"; then

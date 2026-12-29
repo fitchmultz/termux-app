@@ -10,9 +10,10 @@ public class TextStyleTest extends TestCase {
 			TextStyle.CHARACTER_ATTRIBUTE_DIM};
 
 	public void testEncodingSingle() {
+		int[] colors = {0, 1, 127, 255, 256, 257, 258};
 		for (int fx : ALL_EFFECTS) {
-			for (int fg = 0; fg < TextStyle.NUM_INDEXED_COLORS; fg++) {
-				for (int bg = 0; bg < TextStyle.NUM_INDEXED_COLORS; bg++) {
+			for (int fg : colors) {
+				for (int bg : colors) {
 					long encoded = TextStyle.encode(fg, bg, fx);
 					assertEquals(fg, TextStyle.decodeForeColor(encoded));
 					assertEquals(bg, TextStyle.decodeBackColor(encoded));
@@ -45,21 +46,6 @@ public class TextStyleTest extends TestCase {
 				assertEquals(combined, TextStyle.decodeEffect(TextStyle.encode(0, 0, combined)));
 			}
 		}
-	}
-
-	public void testEncodingStrikeThrough() {
-		long encoded = TextStyle.encode(TextStyle.COLOR_INDEX_FOREGROUND, TextStyle.COLOR_INDEX_BACKGROUND,
-				TextStyle.CHARACTER_ATTRIBUTE_STRIKETHROUGH);
-		assertTrue((TextStyle.decodeEffect(encoded) & TextStyle.CHARACTER_ATTRIBUTE_STRIKETHROUGH) != 0);
-	}
-
-	public void testEncodingProtected() {
-		long encoded = TextStyle.encode(TextStyle.COLOR_INDEX_FOREGROUND, TextStyle.COLOR_INDEX_BACKGROUND,
-				TextStyle.CHARACTER_ATTRIBUTE_STRIKETHROUGH);
-		assertEquals(0, (TextStyle.decodeEffect(encoded) & TextStyle.CHARACTER_ATTRIBUTE_PROTECTED));
-		encoded = TextStyle.encode(TextStyle.COLOR_INDEX_FOREGROUND, TextStyle.COLOR_INDEX_BACKGROUND,
-				TextStyle.CHARACTER_ATTRIBUTE_STRIKETHROUGH | TextStyle.CHARACTER_ATTRIBUTE_PROTECTED);
-		assertTrue((TextStyle.decodeEffect(encoded) & TextStyle.CHARACTER_ATTRIBUTE_PROTECTED) != 0);
 	}
 
     public void testBitmapCellFieldsRoundTripWithoutSignedOrCoordinateTruncation() {

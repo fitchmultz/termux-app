@@ -29,17 +29,13 @@ public class TerminalSessionWriteTest extends TerminalSessionWriteFixture {
         append(session, "\033[?2004h");
         session.mEmulator.paste("A\033B\u0080C\r\n汉🙂\nD");
         assertTrue(session.tryWriteCodePoint(true, 'é'));
-        append(session, "\033[6n");
-        assertArrayEquals(("\033[200~ABC\r汉🙂\rD\033[201~\033é\033[1;1R")
-            .getBytes(StandardCharsets.UTF_8), drain(session));
-        assertTrue(client.rejected.isEmpty());
-    }
-
-    @Test public void utf8CodePointReceiptsPreserveLiteralControlsAndSupplementaryCharacters() {
         assertTrue(session.tryWriteCodePoint(false, '\r'));
         assertTrue(session.tryWriteCodePoint(false, '\n'));
         assertTrue(session.tryWriteCodePoint(true, 0x1f642));
-        assertArrayEquals("\r\n\033🙂".getBytes(StandardCharsets.UTF_8), drain(session));
+        append(session, "\033[6n");
+        assertArrayEquals("\033[200~ABC\r汉🙂\rD\033[201~\033é\r\n\033🙂\033[1;1R"
+            .getBytes(StandardCharsets.UTF_8), drain(session));
+        assertTrue(client.rejected.isEmpty());
     }
 
     @Test public void largePasteFitsSourceBackedCapacityWithoutWriterOrConsumer() {
@@ -51,7 +47,7 @@ public class TerminalSessionWriteTest extends TerminalSessionWriteFixture {
         assertTrue(client.rejected.isEmpty());
     }
 
-    @Test public void insufficientSpaceRejectsWholePasteEvenWhenPrefixWouldFit() {
+    @Test public void bracketedPasteRejectionIsAtomicEvenWhenPrefixWouldFit() {
         byte[] pending = new byte[TerminalSession.MAX_PENDING_INPUT_BYTES - 8];
         Arrays.fill(pending, (byte) 'P');
         assertTrue(session.tryWrite(pending, 0, pending.length));
@@ -59,22 +55,15 @@ public class TerminalSessionWriteTest extends TerminalSessionWriteFixture {
         session.mEmulator.paste("ok"); // 14 framed bytes; eight free bytes would fit an orphan prefix.
         assertArrayEquals(pending, drain(session));
         assertEquals(Collections.singletonList(TerminalSession.InputRejectionReason.FULL), client.rejected);
-    }
 
-    @Test public void oversizedPasteRejectsBodyAndBothMarkersWithoutChangingEarlierInput() {
         assertTrue(session.tryWrite("kept"));
-        append(session, "\033[?2004h");
         session.mEmulator.paste("x".repeat(TerminalSession.MAX_PENDING_INPUT_BYTES));
         assertArrayEquals("kept".getBytes(StandardCharsets.UTF_8), drain(session));
-        assertEquals(Collections.singletonList(TerminalSession.InputRejectionReason.FULL), client.rejected);
+        assertEquals(Arrays.asList(TerminalSession.InputRejectionReason.FULL,
+            TerminalSession.InputRejectionReason.FULL), client.rejected);
     }
 
-    @Test public void emptySanitizedInputRetainsLegacyBracketAndNoopBytes() {
-        session.mEmulator.paste("\033\u0080");
-        assertEquals(0, drain(session).length);
-        append(session, "\033[?2004h");
-        session.mEmulator.paste("\033\u0080");
-        assertArrayEquals("\033[200~\033[201~".getBytes(StandardCharsets.UTF_8), drain(session));
+    @Test public void closedSessionAcceptsEmptyAndNullWritesAsNoops() {
         session.cleanupResources(0);
         assertTrue(session.tryWrite(""));
         assertTrue(session.tryWrite((String) null));

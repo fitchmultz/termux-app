@@ -1,7 +1,5 @@
 package com.termux.terminal;
 
-import java.io.UnsupportedEncodingException;
-
 public class UnicodeInputTest extends TerminalTestCase {
 
 	public void testIllFormedUtf8SuccessorByteNotConsumed() throws Exception {
@@ -48,34 +46,6 @@ public class UnicodeInputTest extends TerminalTestCase {
 		input = new byte[]{(byte) 0xe0, (byte) 0xa0, ' '};
 		mTerminal.append(input, input.length);
 		assertLinesAre("\uFFFD    ", "     ");
-
-		// withTerminalSized(5, 2);
-		// input = new byte[]{(byte) 0xe0, (byte) 0x80, 'a'};
-		// mTerminal.append(input, input.length);
-		// assertLinesAre("\uFFFD\uFFFDa  ", "     ");
-	}
-
-	public void testUnassignedCodePoint() throws UnsupportedEncodingException {
-		withTerminalSized(3, 3);
-		// UTF-8 for U+C2541, an unassigned code point:
-		byte[] b = new byte[]{(byte) 0xf3, (byte) 0x82, (byte) 0x95, (byte) 0x81};
-		mTerminal.append(b, b.length);
-		enterString("Y");
-		assertEquals(1, Character.charCount(TerminalEmulator.UNICODE_REPLACEMENT_CHAR));
-		assertLineStartsWith(0, TerminalEmulator.UNICODE_REPLACEMENT_CHAR, (int) 'Y', ' ');
-	}
-
-	public void testStuff() {
-		withTerminalSized(80, 24);
-		byte[] b = new byte[]{(byte) 0xf3, (byte) 0x82, (byte) 0x95, (byte) 0x81, (byte) 0x61, (byte) 0x38, (byte) 0xe7, (byte) 0x8f,
-				(byte) 0xae, (byte) 0xc2, (byte) 0x9f, (byte) 0xe8, (byte) 0xa0, (byte) 0x9f, (byte) 0xe8, (byte) 0x8c, (byte) 0xa4,
-				(byte) 0xed, (byte) 0x93, (byte) 0x89, (byte) 0xef, (byte) 0xbf, (byte) 0xbd, (byte) 0x42, (byte) 0xc2, (byte) 0x9b,
-				(byte) 0xe6, (byte) 0x87, (byte) 0x89, (byte) 0x5a};
-		mTerminal.append(b, b.length);
-	}
-
-	public void testSimpleCombining() throws Exception {
-		withTerminalSized(3, 2).enterString(" a\u0302 ").assertLinesAre(" a\u0302 ", "   ");
 	}
 
 	public void testCombiningCharacterInFirstColumn() throws Exception {

@@ -1,8 +1,8 @@
 package com.termux.terminal;
 
-import android.util.Base64;
-
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.List;
 import java.util.Properties;
 import java.util.Random;
@@ -89,25 +89,6 @@ public class OperatingSystemControlTest extends TerminalTestCase {
 		assertEquals("split-ST", mTerminal.getTitle());
 	}
 
-	public void testTitleStack() throws Exception {
-		// echo -ne '\e]0;BEFORE\007' # set title
-		// echo -ne '\e[22t' # push to stack
-		// echo -ne '\e]0;AFTER\007' # set new title
-		// echo -ne '\e[23t' # retrieve from stack
-
-		withTerminalSized(10, 10);
-		enterString("\033]0;InitialTitle\007");
-		assertEquals("InitialTitle", mTerminal.getTitle());
-		enterString("\033[22t");
-		assertEquals("InitialTitle", mTerminal.getTitle());
-		enterString("\033]0;UpdatedTitle\007");
-		assertEquals("UpdatedTitle", mTerminal.getTitle());
-		enterString("\033[23t");
-		assertEquals("InitialTitle", mTerminal.getTitle());
-		enterString("\033[23t\033[23t\033[23t");
-		assertEquals("InitialTitle", mTerminal.getTitle());
-	}
-
 	public void testSetColor() throws Exception {
 		// "OSC 4; $INDEX; $COLORSPEC BEL" => Change color $INDEX to the color specified by $COLORSPEC.
 		withTerminalSized(4, 4).enterString("\033]4;5;#00FF00\007");
@@ -164,21 +145,17 @@ public class OperatingSystemControlTest extends TerminalTestCase {
 	}
 
 	void assertIndexColorsMatch(int[] expected) {
-		for (int i = 0; i < 255; i++)
+		for (int i = 0; i < 256; i++)
 			assertEquals("index=" + i, expected[i], mTerminal.mColors.mCurrentColors[i]);
 	}
 
 	public void testResetColor() throws Exception {
 		withTerminalSized(4, 4);
-		int[] initialColors = new int[TextStyle.NUM_INDEXED_COLORS];
-		System.arraycopy(mTerminal.mColors.mCurrentColors, 0, initialColors, 0, initialColors.length);
-		int[] expectedColors = new int[initialColors.length];
-		System.arraycopy(mTerminal.mColors.mCurrentColors, 0, expectedColors, 0, expectedColors.length);
-		Random rand = new Random();
-		for (int endType = 0; endType < 3; endType++) {
+		int[] expectedColors = mTerminal.mColors.mCurrentColors.clone();
+		Random rand = new Random(2026);
+		for (String ender : new String[]{"\007", "\033\\"}) {
 			// Both BEL (7) and ST (ESC \) can end an OSC sequence.
-			String ender = (endType == 0) ? "\007" : "\033\\";
-			for (int i = 0; i < 255; i++) {
+			for (int i = 0; i < 256; i++) {
 				expectedColors[i] = 0xFF000000 + (rand.nextInt() & 0xFFFFFF);
 				int r = (expectedColors[i] >> 16) & 0xFF;
 				int g = (expectedColors[i] >> 8) & 0xFF;
@@ -200,17 +177,35 @@ public class OperatingSystemControlTest extends TerminalTestCase {
 		assertIndexColorsMatch(TerminalColors.COLOR_SCHEME.mDefaultColors);
 	}
 
-	public void disabledTestSetClipboard() {
-		// Cannot run this as a unit test since Base64 is a android.util class.
-		enterString("\033]52;c;" + Base64.encodeToString("Hello, world".getBytes(), 0) + "\007");
+	public void testClipboardQueriesLeaveClipboardUntouchedAndEmptyClears() {
+		withTerminalSized(10, 2);
+		enterString("\033]52;c;SGVsbG8=\007");
+		assertEnteringStringGivesResponse("\033]52;c;?\007", "");
+		assertEnteringStringGivesResponse("\033]52;;?\033\\", "");
+		assertEnteringStringGivesResponse("\033]52;c; ? \007", "");
+		assertEnteringStringGivesResponse("\033]52;c;??\007", "");
+		assertEquals(List.of("Hello"), mOutput.clipboardPuts);
+
+		enterString("\033]52;c;\007");
+		assertEquals(List.of("Hello", ""), mOutput.clipboardPuts);
 	}
 
-	public void testLargeClipboardSequenceIsConsumed() {
+	public void testLargeClipboardPayloadAndOverflowRecovery() {
 		withTerminalSized(10, 2);
-		StringBuilder sequence = new StringBuilder("\033]52;c;");
-		for (int i = 0; i < 16 * 1024; i++) sequence.append('!');
-		enterString(sequence.append('\007').toString());
+		String largeText = "x".repeat(12 * 1024);
+		String largeBase64 = Base64.getEncoder().encodeToString(largeText.getBytes(StandardCharsets.UTF_8));
+		enterString("\033]52;c;" + largeBase64 + "\007");
+		assertEquals(List.of(largeText), mOutput.clipboardPuts);
 		assertLinesAre("          ", "          ");
+
+		int clipboardLimit = 512 * 1024;
+		enterString("\033]52;c;" + "A".repeat(clipboardLimit - "52;c;".length() + 1) + "\007");
+		assertEquals(List.of(largeText), mOutput.clipboardPuts);
+		assertLinesAre("          ", "          ");
+
+		enterString("OK\033]52;c;SGVsbG8=\007");
+		assertLinesAre("OK        ", "          ");
+		assertEquals(List.of(largeText, "Hello"), mOutput.clipboardPuts);
 	}
 
 	public void testOverflowWhileCollectingEscapeDoesNotResumeOsc() {

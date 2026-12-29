@@ -1,6 +1,16 @@
 name: Bootstrap validation
 
 on:
+  pull_request:
+    branches: [fold/main]
+    paths: &bootstrap-paths
+      - 'tools/bootstrap/**'
+      - '.github/workflows/bootstrap_validation.yml'
+      - '.github/actions/prepare-fold-container/**'
+      - '.python-version'
+  push:
+    branches: [fold/main]
+    paths: *bootstrap-paths
   workflow_dispatch:
 
 permissions:
@@ -20,9 +30,9 @@ concurrency:
 jobs:
   bootstrap-validation:
     name: Offline bootstrap validation
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     container:
-      image: ubuntu:24.04@sha256:68ee22004a9109b44973313b02ff7b1de250f1de0f5ecb628d73f579aaff33ac
+      image: ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
     timeout-minutes: 15
     steps:
       - name: Clone repository
@@ -33,7 +43,12 @@ jobs:
       - name: Prepare job container
         uses: ./.github/actions/prepare-fold-container
         with:
-          packages: ca-certificates git curl unzip binutils dpkg gpgv gzip xz-utils zip jq python3 make file libstdc++6
+          packages: ca-certificates git curl unzip binutils dpkg gpgv gzip xz-utils zip jq make file libstdc++6
+
+      - name: Set up pinned Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version-file: .python-version
 
       - name: Test runner failure paths and build twice without target execution
         run: |

@@ -1,6 +1,10 @@
 name: Fold checks
 
 on:
+  pull_request:
+    branches: [fold/main]
+  push:
+    branches: [fold/main]
   workflow_dispatch:
     inputs:
       upload_release_candidate:
@@ -18,7 +22,7 @@ defaults:
 
 env:
   SHELL: /bin/bash
-  JDK_VERSION: '21'
+  JDK_VERSION: '25'
   ANDROID_SDK_PACKAGES: 'platforms;android-37.2 build-tools;37.0.0 ndk;30.0.16248370'
 
 concurrency:
@@ -28,9 +32,9 @@ concurrency:
 jobs:
   android:
     name: Android tests and APK
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     container:
-      image: ubuntu:24.04@sha256:68ee22004a9109b44973313b02ff7b1de250f1de0f5ecb628d73f579aaff33ac
+      image: ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
     timeout-minutes: 75
     permissions:
       contents: read
@@ -50,9 +54,14 @@ jobs:
         id: prepare
         uses: ./.github/actions/prepare-fold-container
         with:
-          packages: gnupg ca-certificates git curl unzip binutils dpkg gpgv gzip xz-utils zip jq python3 make file libstdc++6 gcc g++ libc6-dev shellcheck clang-20 clang-format-20 libclang-rt-20-dev
+          packages: gnupg ca-certificates git curl unzip binutils dpkg gpgv gzip xz-utils zip jq make file libstdc++6 gcc g++ libc6-dev clang-22 clang-format-22 libclang-rt-22-dev
 
-      - name: Install checksum-verified static quality tools (ruff, ty, actionlint)
+      - name: Set up pinned Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version-file: .python-version
+
+      - name: Install checksum-verified static quality tools
         run: |
           set -euo pipefail
           tools_dir="$FOLD_CI_WORK/quality-tools"
@@ -61,12 +70,12 @@ jobs:
 
           install_tarball() {
             local url="$1" sha="$2" name="$3" bin_rel="$4"
-            local archive="$tools_dir/${name}.tar.gz"
+            local archive="$tools_dir/${url##*/}"
             local extract="$tools_dir/${name}"
             mkdir -p "$extract"
             curl "${curl_args[@]}" "$url" --output "$archive"
             printf '%s  %s\n' "$sha" "$archive" | sha256sum -c -
-            tar -xzf "$archive" -C "$extract"
+            tar -xf "$archive" -C "$extract"
             install -m 755 "$extract/$bin_rel" "$tools_dir/bin/$name"
           }
 
@@ -78,6 +87,8 @@ jobs:
               ty_sha='de0fbbcdecc1de7c6afc6f27719e342786113836ee1dc493c998b5a311e95e2e'
               actionlint_arch='amd64'
               actionlint_sha='8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8'
+              shellcheck_arch='x86_64'
+              shellcheck_sha='28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc754'
               ;;
             aarch64|arm64)
               ruff_target='aarch64-unknown-linux-gnu'
@@ -86,6 +97,8 @@ jobs:
               ty_sha='c36bc9968dcc9dd8788bd220eef0b3d988e9e160cb4326ef43fb2796466eddd2'
               actionlint_arch='arm64'
               actionlint_sha='325e971b6ba9bfa504672e29be93c24981eeb1c07576d730e9f7c8805afff0c6'
+              shellcheck_arch='aarch64'
+              shellcheck_sha='ce1d8583a588c1065afc6808ee2d80746d463228323281e625300b3c5df35491'
               ;;
             *)
               echo "Unsupported runner architecture: $(uname -m)" >&2
@@ -105,6 +118,10 @@ jobs:
             "https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_${actionlint_arch}.tar.gz" \
             "$actionlint_sha" \
             actionlint 'actionlint'
+          install_tarball \
+            "https://github.com/koalaman/shellcheck/releases/download/v0.12.0/shellcheck-v0.12.0.linux.${shellcheck_arch}.tar.xz" \
+            "$shellcheck_sha" \
+            shellcheck 'shellcheck-v0.12.0/shellcheck'
 
           printf '%s/bin\n' "$tools_dir" >> "$GITHUB_PATH"
 
@@ -129,7 +146,7 @@ jobs:
             tools/bootstrap/lsof/build.sh \
             gradlew
           actionlint -shellcheck "$(command -v shellcheck)" .github/workflows/*.yml
-          clang-format-20 --dry-run --Werror \
+          clang-format-22 --dry-run --Werror \
             tools/ci/jni_cleanup_harness.c \
             termux-shared/src/test/cpp/local-socket-test.cpp \
             termux-shared/src/test/cpp/android/log.h
@@ -145,7 +162,7 @@ jobs:
             printf 'FOLD_VERSION_CODE=%s\n' "$(value versionCode)"
           } >> "$GITHUB_ENV"
 
-      - name: Setup Java 21
+      - name: Set up Java 25
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
@@ -168,8 +185,8 @@ jobs:
       - name: Install pinned Android SDK
         uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
         with:
-          cmdline-tools-version: '16111833' # 23.0
-          accept-android-sdk-licenses: false # CLT 23 removed the legacy --licenses handshake.
+          cmdline-tools-version: '17093898' # 24.0
+          accept-android-sdk-licenses: false # These tools no longer support the legacy --licenses handshake.
           packages: ${{ env.ANDROID_SDK_PACKAGES }}
 
       - name: Validate wrapper and restore Gradle state
@@ -199,13 +216,13 @@ jobs:
           cp "$apk" "$stage/$(basename "$apk")"
 
       - name: Attest unsigned release APK provenance
-        if: ${{ github.ref == 'refs/heads/fold/main' && inputs.upload_release_candidate != false }}
+        if: ${{ github.ref == 'refs/heads/fold/main' && (github.event_name != 'workflow_dispatch' || inputs.upload_release_candidate) }}
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: ${{ env.FOLD_CI_WORK }}/main-candidate/*.apk
 
       - name: Save verified main APK for release
-        if: ${{ github.ref == 'refs/heads/fold/main' && inputs.upload_release_candidate != false }}
+        if: ${{ github.ref == 'refs/heads/fold/main' && (github.event_name != 'workflow_dispatch' || inputs.upload_release_candidate) }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: fold-main-unsigned-${{ github.run_id }}-${{ github.run_attempt }}
@@ -213,13 +230,10 @@ jobs:
           if-no-files-found: error
           compression-level: 0
 
-      - name: Save synthetic workbench renders and test reports
+      - name: Save test reports
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: fold-test-reports
-          path: |
-            app/build/reports/tests/workbench/*.png
-            app/build/reports/tests/workbench/pi-input-sdk-*.json
-            **/build/test-results/**/*.xml
+          path: '**/build/test-results/**/*.xml'
           retention-days: 3

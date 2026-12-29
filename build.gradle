@@ -17,5 +17,7 @@ buildscript {
     }
     dependencies {
         classpath "com.android.tools.build:gradle:9.5.3"
+        // AGP 9.5 defaults to KGP 2.2.10, which rejects Java 25 bytecode and triggers Gradle 9.9 deprecations.
+        classpath "org.jetbrains.kotlin:kotlin-gradle-plugin:2.5.0"
     }
 }

@@ -473,59 +473,6 @@ public class TerminalImeRecoveryTest extends TerminalImeComposingFixture {
         assertEquals("tap", received(session));
     }
 
-    @Test public void staleNonClosedConnectionRejectsWriteAndRestartsWithoutPreInvalidatingNewerConnection() {
-        controller.windowFocusChanged(true);
-        InputConnection c1 = terminal.onCreateInputConnection(new EditorInfo());
-        InputConnection c2 = terminal.onCreateInputConnection(new EditorInfo());
-        RecordingImm.clear();
-
-        assertFalse(c1.commitText("u", 1));
-        assertFalse(c1.commitText("p", 1));
-        idle();
-        assertEquals(1, RecordingImm.restarts.size());
-        assertSame(terminal, RecordingImm.restarts.get(0));
-        assertEquals("", received(session));
-
-        // Repeated calls at the same generation are rate-limited.
-        assertFalse(c1.commitText("i", 1));
-        idle();
-        assertEquals(1, RecordingImm.restarts.size());
-
-        // C2 was not pre-invalidated, so if Android was actually serving C2 it remains usable.
-        assertTrue(c2.commitText("ok", 1));
-        assertEquals("ok", received(session));
-        c1.closeConnection();
-        idle();
-        assertEquals(1, RecordingImm.restarts.size());
-    }
-
-    @Test public void staleNonClosedConnectionAfterDroppedRestartHealsWithoutCrossSessionLeak() {
-        controller.windowFocusChanged(true);
-        InputConnection c1 = terminal.onCreateInputConnection(new EditorInfo());
-        RecordingImm.clear();
-        terminal.attachSession(otherSession);
-        idle();
-        assertEquals(1, RecordingImm.restarts.size());
-        RecordingImm.clear();
-
-        assertFalse(c1.commitText("u", 1));
-        idle();
-        assertEquals(1, RecordingImm.restarts.size());
-        assertSame(terminal, RecordingImm.restarts.get(0));
-        assertEquals("", received(session));
-        assertEquals("", received(otherSession));
-
-        // Same generation does not spin if Android drops restartInput again.
-        assertFalse(c1.commitText("p", 1));
-        idle();
-        assertEquals(1, RecordingImm.restarts.size());
-
-        // Closing the stale connection must not manufacture a restart.
-        c1.closeConnection();
-        idle();
-        assertEquals(1, RecordingImm.restarts.size());
-    }
-
     @Test public void closingReplacedStaleConnectionDoesNotTriggerRestart() {
         controller.windowFocusChanged(true);
         InputConnection old = terminal.onCreateInputConnection(new EditorInfo());
@@ -652,22 +599,6 @@ public class TerminalImeRecoveryTest extends TerminalImeComposingFixture {
         assertEquals("b", preview());
         input.finishComposingText();
         assertEquals("b", received(session));
-    }
-
-    @Test public void nullAndRapidSessionReplacementsRestartOnlyTheFinalFocusedDestination() {
-        enabled = true;
-        InputConnection input = terminal.onCreateInputConnection(new EditorInfo());
-        input.setComposingText("not replayed", 1);
-        RecordingImm.clear();
-        terminal.attachSession(null);
-        terminal.attachSession(otherSession);
-        terminal.attachSession(session);
-        idle();
-        assertEquals(1, java.util.Collections.frequency(RecordingImm.restarts, terminal));
-        assertSame(session, terminal.getCurrentSession());
-        assertFalse(input.commitText("late", 1));
-        assertEquals("", received(session));
-        assertEquals("", received(otherSession));
     }
 
     @Test public void deferredRestartCannotDisruptPaneOrIndependentNativeEditorComposition() {

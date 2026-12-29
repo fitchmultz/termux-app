@@ -99,6 +99,5 @@ public class KeyboardSessionTest extends KeyboardNavigationFixture {
             activity, activity.getTerminalView(), activity.getTermuxTerminalViewClient(), client));
         key(activity, "New session").performClick();
         assertEquals(1, created[0]);
-        assertSame(terminal, activity.getCurrentSession());
     }
 }

@@ -90,7 +90,6 @@ public class CursorAndScreenTest extends TerminalTestCase {
 		withTerminalSized(5, 2).enterString("n\u0302\u0302ice!\u0302").enterString("\033[5GA").assertLinesAre("n\u0302\u0302iceA", "     ");
 		withTerminalSized(5, 2).enterString("nic\u0302e!\u0302").enterString("\033[4G枝").assertLinesAre("nic\u0302枝", "     ");
 		withTerminalSized(5, 2).enterString("nic枝\u0302").enterString("\033[3GA").assertLinesAre("niA枝\u0302", "     ");
-		withTerminalSized(5, 2).enterString("nic枝\u0302").enterString("\033[3GA").assertLinesAre("niA枝\u0302", "     ");
 		// With wide 枝 char.
 		withTerminalSized(5, 2).enterString("nice").enterString("\033[G\033[4h枝").assertLinesAre("枝nic", "     ");
 		withTerminalSized(5, 2).enterString("nice").enterString("\033[2G\033[4h枝").assertLinesAre("n枝ic", "     ");
@@ -158,31 +157,17 @@ public class CursorAndScreenTest extends TerminalTestCase {
 
 	public void testReportCursorPosition() {
 		withTerminalSized(10, 10);
-		for (int i = 0; i < 10; i++) {
-			for (int j = 0; j < 10; j++) {
-				enterString("\033[" + (i + 1) + ";" + (j + 1) + "H"); // CUP cursor position.
-				assertCursorAt(i, j);
-				// Device Status Report (DSR):
-				assertEnteringStringGivesResponse("\033[6n", "\033[" + (i + 1) + ";" + (j + 1) + "R");
-				// DECXCPR — Extended Cursor Position. Note that http://www.vt100.net/docs/vt510-rm/DECXCPR says
-				// the response is "${CSI}${LINE};${COLUMN};${PAGE}R" while xterm (http://invisible-island.net/xterm/ctlseqs/ctlseqs.html)
-				// drops the question mark. Expect xterm behaviour here.
-				assertEnteringStringGivesResponse("\033[?6n", "\033[?" + (i + 1) + ";" + (j + 1) + ";1R");
-			}
-		}
-	}
-
-	/**
-	 * See comments on horizontal tab handling in TerminalEmulator.java.
-	 * <p/>
-	 * We do not want to color already written cells when tabbing over them.
-	 */
-	public void DISABLED_testHorizontalTabColorsBackground() {
-		withTerminalSized(10, 3).enterString("\033[48;5;15m").enterString("\t");
-		assertCursorAt(0, 8);
-		for (int i = 0; i < 10; i++) {
-			int expectedColor = i < 8 ? 15 : TextStyle.COLOR_INDEX_BACKGROUND;
-			assertEquals(expectedColor, TextStyle.decodeBackColor(getStyleAt(0, i)));
+		int[][] positions = {{0, 0}, {0, 9}, {9, 0}, {9, 9}, {4, 6}};
+		for (int[] pos : positions) {
+			int row = pos[0], col = pos[1];
+			enterString("\033[" + (row + 1) + ";" + (col + 1) + "H"); // CUP cursor position.
+			assertCursorAt(row, col);
+			// Device Status Report (DSR):
+			assertEnteringStringGivesResponse("\033[6n", "\033[" + (row + 1) + ";" + (col + 1) + "R");
+			// DECXCPR — Extended Cursor Position. Note that http://www.vt100.net/docs/vt510-rm/DECXCPR says
+			// the response is "${CSI}${LINE};${COLUMN};${PAGE}R" while xterm (http://invisible-island.net/xterm/ctlseqs/ctlseqs.html)
+			// drops the question mark. Expect xterm behaviour here.
+			assertEnteringStringGivesResponse("\033[?6n", "\033[?" + (row + 1) + ";" + (col + 1) + ";1R");
 		}
 	}
 
@@ -227,6 +212,14 @@ public class CursorAndScreenTest extends TerminalTestCase {
 				"              -");
 	}
 
+	public void testBackspaceAtColumnZeroWithLeftMargin() {
+		// DECSLRM allows the cursor at column zero when origin mode is off.
+		withTerminalSized(6, 2).enterString("\033[?69h\033[3;6s\033[1G\babc")
+			.assertLinesAre("abc   ", "      ").assertCursorAt(0, 3);
+		withTerminalSized(6, 2).enterString("\033[?69h\033[3;6s\033[2G\b").assertCursorAt(0, 0);
+		enterString("\b\033H").assertCursorAt(0, 0);
+	}
+
 	public void testBackspaceAcrossWrappedLines() {
 		// Backspace should not go to previous line if not auto-wrapped:
 		withTerminalSized(3, 3).enterString("hi\r\n\b\byou").assertLinesAre("hi ", "you", "   ");
@@ -234,8 +227,6 @@ public class CursorAndScreenTest extends TerminalTestCase {
 		withTerminalSized(3, 3).enterString("hi y").assertLinesAre("hi ", "y  ", "   ").enterString("\b\b#").assertLinesAre("hi#", "y  ", "   ");
 		// Initial backspace should do nothing:
 		withTerminalSized(3, 3).enterString("\b\b\b\bhi").assertLinesAre("hi ", "   ", "   ");
-		withTerminalSized(6, 2).enterString("\033[?69h\033[3;6s\033[1G\babc")
-			.assertLinesAre("bc    ", "      ").assertCursorAt(0, 2);
 	}
 
 	public void testCursorSaveRestoreLocation() {

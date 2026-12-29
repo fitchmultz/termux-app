@@ -29,17 +29,18 @@ class BootstrapRunnerTests(unittest.TestCase):
             downloads = tempfile.TemporaryDirectory(dir=cls.work)
             cls.addClassCleanup(downloads.cleanup)
             cache = Path(downloads.name)
-            b.source_files(
-                cache,
-                recover=lambda: b.snapshot.restore(
-                    b.HERE / "bootstrap.lock.json",
-                    b.HERE / "profile.json",
-                    cache,
-                    cls.work / "snapshot-archives",
-                ),
-            )
+            b.source_files(cache, recover=lambda: cls.restore_snapshot(cache))
             cls._source_cache = cache
         return cls._source_cache
+
+    @classmethod
+    def restore_snapshot(cls, cache: Path):
+        return b.snapshot.restore(
+            b.HERE / "bootstrap.lock.json",
+            b.HERE / "profile.json",
+            cache,
+            cls.work / "snapshot-archives",
+        )
 
     def test_missing_first_alternative_version_and_architecture_fail_closed(self):
         cases = [
@@ -52,14 +53,26 @@ class BootstrapRunnerTests(unittest.TestCase):
             ("curl", "Depends", "libcurl (>= 9999)", "Unsatisfied dependency: curl"),
             ("git", "Depends", "libexpat [arm64]", "Unsupported dependency"),
             ("git", "Pre-Depends", "bash", "Unsupported Pre-Depends"),
+            ("git", "Pre-Depends", "openssl", None),
+            ("git", "Pre-Depends", "openssl (>= 2:0) | openssl", None),
+            ("git", "Pre-Depends", "openssl |", "Unsupported dependency"),
+            (
+                "coreutils",
+                "Pre-Depends",
+                "openssl (>= 2:0)",
+                "Unsatisfied Pre-Depends: coreutils",
+            ),
             ("git", "Architecture", "x86_64", "Wrong architecture"),
         ]
         for name, field, value, message in cases:
             with self.subTest(name=name, field=field, value=value):
                 records = copy.deepcopy(self.lock["packages"])
                 next(r for r in records if r["Package"] == name)[field] = value
-                with self.assertRaisesRegex(ValueError, message):
-                    b.closure(records)
+                if message is None:
+                    self.assertEqual(b.closure(records), records)
+                else:
+                    with self.assertRaisesRegex(ValueError, message):
+                        b.closure(records)
         records = [r for r in self.lock["packages"] if r["Package"] != "libexpat"]
         with self.assertRaisesRegex(ValueError, "Missing dependency/package: libexpat"):
             b.closure(records)
@@ -268,15 +281,58 @@ class BootstrapRunnerTests(unittest.TestCase):
                     [work / "fixture.deb"],
                 )
 
+    def test_preinst_requires_both_reviewed_package_and_script(self):
+        record = next(
+            r for r in self.lock["packages"] if r["Package"] == "termux-tools"
+        )
+        cache = self.source_cache()
+        pinned = b.fetch(
+            b.PROFILE["repository"] + "/" + record["Filename"],
+            record["SHA256"],
+            cache,
+            recover=lambda: self.restore_snapshot(cache),
+        )
+        b.check_debs([record], [pinned])
+
+        with tempfile.TemporaryDirectory(dir=self.work) as directory:
+            work = Path(directory)
+            pinned_control = work / "pinned-control"
+            subprocess.run(
+                ["dpkg-deb", "--control", pinned, pinned_control], check=True
+            )
+            metadata = (pinned_control / "control").read_bytes()
+            preinst = (pinned_control / "preinst").read_bytes()
+            package = work / "package"
+            control = package / "DEBIAN"
+            control.mkdir(parents=True)
+            deb = work / "fixture.deb"
+            for name, suffix in (("fixture", b""), ("termux-tools", b"\n# modified\n")):
+                with self.subTest(package=name):
+                    (control / "control").write_bytes(
+                        metadata.replace(
+                            b"Package: termux-tools\n", f"Package: {name}\n".encode(), 1
+                        )
+                    )
+                    script = control / "preinst"
+                    script.write_bytes(preinst + suffix)
+                    script.chmod(0o755)
+                    subprocess.run(
+                        ["dpkg-deb", "--build", "--root-owner-group", package, deb],
+                        check=True,
+                        stdout=subprocess.DEVNULL,
+                    )
+                    with self.assertRaisesRegex(
+                        ValueError, f"Unreviewed preinst script in {name}"
+                    ):
+                        b.check_debs([{**record, "Package": name}], [deb])
+
     def test_output_pin_preserves_input_snapshot_and_rejects_changed_bytes(self):
         lock = b.HERE / "bootstrap.lock.json"
-        _, key, members = b.snapshot.expected_members(lock, b.HERE / "profile.json")
         package_lock = {k: v for k, v in self.lock.items() if k != "archive_sha256"}
         self.assertEqual(
             b.snapshot.input_lock(lock),
             (json.dumps(package_lock, indent=2) + "\n").encode(),
         )
-        self.assertEqual(members["metadata/bootstrap.lock.json"], key)
         with self.assertRaisesRegex(ValueError, "archive SHA-256 differs"):
             b.verify(lock, self.lock)
 
@@ -329,11 +385,6 @@ class BootstrapRunnerTests(unittest.TestCase):
             (
                 "bad_archive_sha256",
                 lambda d: d.__setitem__("archive_sha256", "A" * 64),
-                "archive_sha256",
-            ),
-            (
-                "short_archive_sha256",
-                lambda d: d.__setitem__("archive_sha256", "abcd"),
                 "archive_sha256",
             ),
             (

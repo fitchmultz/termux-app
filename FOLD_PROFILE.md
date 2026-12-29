@@ -10,7 +10,7 @@ Layouts adapt to actual window geometry and font scale with no device-model allo
 
 The integrated Fold profile:
 - identifies itself as `Termux Fold` version `0.119.0-fold.26` with monotonic version code `2026122826`;
-- packages only `arm64-v8a` and pins a separate `apt-android-7` recovery ZIP (`minSdk 28`, `compileSdk 37.2`, Java 21 toolchain / Java 21 bytecode, [`targetSdk 28`](docs/TARGET_SDK.md) retained for direct prefix `execve()`);
+- packages only `arm64-v8a` and pins a separate 122-package `apt-android-7` recovery ZIP (`compileSdk 37.2`, Java 25 LTS toolchain / Java 25 bytecode, [`targetSdk 28`](docs/TARGET_SDK.md) retained for direct prefix `execve()`, with `minSdk 28` kept purely as a warning-free AGP convention alongside `targetSdk 28` rather than an older-Android compatibility target);
 - enables character-based terminal input for Samsung Keyboard while keeping the soft keyboard closed on app return or session switches (`show-soft-keyboard-on-navigation = true` restores automatic requests);
 - follows Android DayNight mode (Catppuccin Latte in light mode, Termux dark in dark mode; `night-mode = system|true|false`) unless `~/.termux/colors.properties` overrides it (use Pi's `system` theme to follow);
 - places the full-height session drawer at logical `end` (right), keeps compact right-aligned extra keys with an in-app control editor, and provides a collapsible multiline **Evidence Dock** above the toolbar;
@@ -22,11 +22,11 @@ Shared property keys/defaults (`TermuxPropertyConstants`/`TermuxSharedProperties
 
 Updates need only the thin APK. For fresh installs, save `termux-fold-bootstrap-aarch64.zip` from the same release and tap **Select Bootstrap ZIP** on first launch if it is not found automatically. Its SHA-256 must match the APK before extraction. Use `-PfoldEmbedBootstrap=true` for an all-in-one recovery APK.
 
-The locked offline ARM64 bootstrap ([tools/bootstrap/README.md](tools/bootstrap/README.md)) adds `git`, `openssh`, `tmux`, `jq`, `ripgrep`, `fd`, `fzf`, `rsync`, `tree`, `zip`, `wget`, `zsh`, `zsh-completions`, `lsd`, `bat`, `git-delta`, `direnv`, `git-lfs`, `chezmoi`, `termux-api`, and the [lsof eventpoll backport](tools/bootstrap/README.md#lsof-eventpoll-backport). Nonempty existing prefixes are never overwritten or auto-upgraded by APK updates, no services auto-start, and clipboard/Android API calls still require the separately installed Fold-signed `com.termux.api` companion ([docs/TERMUX_API_COMPANION.md](docs/TERMUX_API_COMPANION.md)).
+The locked 122-package offline ARM64 bootstrap ([tools/bootstrap/README.md](tools/bootstrap/README.md)) adds `git`, `openssh`, `tmux`, `jq`, `ripgrep`, `fd`, `fzf`, `rsync`, `tree`, `zip`, `wget`, `zsh`, `zsh-completions`, `lsd`, `bat`, `git-delta`, `direnv`, `git-lfs`, `chezmoi`, `termux-api`, and the [lsof eventpoll backport](tools/bootstrap/README.md#lsof-eventpoll-backport). Nonempty existing prefixes are never overwritten or auto-upgraded by APK updates, no services auto-start, and clipboard/Android API calls still require the separately installed Fold-signed `com.termux.api` companion ([docs/TERMUX_API_COMPANION.md](docs/TERMUX_API_COMPANION.md)).
 
 ## Installation boundary
 
-PR integration, signed APK creation ([docs/CI_RUNNER.md](docs/CI_RUNNER.md#creating-a-signed-update)), and physical device installation are separate owner-controlled steps. Before installing an update, checkpoint active work and verify signing certificate continuity, encrypted data backup readiness, and a strictly higher `versionCode`. Choose **Update** (never uninstall, which deletes `/data/data/com.termux`); recovery from a bad release requires a higher-`versionCode` roll-forward or prepared backup restore.
+Signed APK creation ([docs/CI_RUNNER.md](docs/CI_RUNNER.md#creating-a-signed-update)) and physical device installation are separate owner-controlled steps (maintenance PRs merge normally once required checks pass, per [AGENTS.md](AGENTS.md)). Before installing an update, checkpoint active work and verify signing certificate continuity, encrypted data backup readiness, and a strictly higher `versionCode`. Choose **Update** (never uninstall, which deletes `/data/data/com.termux`); recovery from a bad release requires a higher-`versionCode` roll-forward or prepared backup restore.
 
 After updating on Fold 8 (cover + unfolded), spot-check:
 - Adaptive extra keys (2 rows normal, 1 compact scrollable row under tight landscape + IME height; `NEXT`, `DRAWER`, `KEYBOARD`, swipe-up `PGUP`/`PGDN`/`Compose`).

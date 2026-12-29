@@ -44,13 +44,9 @@ public class AppShellLifecycleTest {
     }
 
     @Test
-    public void missingAndEmptyInputReachEofBeforeWaitingForExit() throws Exception {
+    public void stdinReachesEofAfterAnySuppliedInputIsDrained() throws Exception {
         assertInputReachesEof(null, "");
         assertInputReachesEof("", "");
-    }
-
-    @Test
-    public void suppliedInputIsDrainedBeforeEof() throws Exception {
         assertInputReachesEof("hello", "hello\n");
     }
 

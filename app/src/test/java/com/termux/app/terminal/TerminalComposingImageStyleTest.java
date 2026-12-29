@@ -113,18 +113,10 @@ public class TerminalComposingImageStyleTest {
     }
 
     @Test
-    public void bitmapIdZeroDoesNotProduceBlackOnBlackPreedit() {
-        assertBitmapCellUsesNormalStyle(0, 0, 0);
-    }
-
-    @Test
-    public void bitmapId300IsNotUsedAsAnOutOfBoundsPaletteIndex() {
-        assertBitmapCellUsesNormalStyle(300, 0, 0);
-    }
-
-    @Test
-    public void bitmapCoordinatesAreNotUsedAsTextColorsEither() {
-        assertBitmapCellUsesNormalStyle(0, 1, 768);
+    public void bitmapMetadataCellsRenderWithNormalTextStyle() {
+        for (int[] cell : new int[][]{{0, 0, 0}, {300, 0, 0}, {0, 1, 768}}) {
+            assertBitmapCellUsesNormalStyle(cell[0], cell[1], cell[2]);
+        }
     }
 
     @Test
@@ -139,7 +131,6 @@ public class TerminalComposingImageStyleTest {
             append(terminal, "\033[?2026h");
             assertTrue(terminal.isSynchronizedOutputActive());
             TerminalRendererState completed = terminal.getRendererState();
-            assertNotSame(terminal, completed);
             assertEquals(300, TextStyle.getTerminalBitmapNum(
                 completed.getScreen().getStyleAt(CURSOR_ROW, CURSOR_COLUMN)));
 

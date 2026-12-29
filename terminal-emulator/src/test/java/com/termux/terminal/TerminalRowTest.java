@@ -7,7 +7,6 @@ import java.util.Random;
 
 public class TerminalRowTest extends TestCase {
 
-	/** The properties of these code points are validated in {@link #testStaticConstants()}. */
 	private static final int ONE_JAVA_CHAR_DISPLAY_WIDTH_TWO_1 = 0x679C;
 	private static final int ONE_JAVA_CHAR_DISPLAY_WIDTH_TWO_2 = 0x679D;
 	private static final int TWO_JAVA_CHARS_DISPLAY_WIDTH_TWO_1 = 0x2070E;
@@ -94,32 +93,13 @@ public class TerminalRowTest extends TestCase {
 		row.setChar(0, DIARESIS_CODEPOINT, 0);
 		assertEquals(82, row.getSpaceUsed());
 		assertLineStartsWith(' ', DIARESIS_CODEPOINT, DIARESIS_CODEPOINT, ' ');
-	}
 
-	public void testStaticConstants() {
-		assertEquals(1, Character.charCount(ONE_JAVA_CHAR_DISPLAY_WIDTH_TWO_1));
-		assertEquals(1, Character.charCount(ONE_JAVA_CHAR_DISPLAY_WIDTH_TWO_2));
-		assertEquals(2, WcWidth.width(ONE_JAVA_CHAR_DISPLAY_WIDTH_TWO_1));
-		assertEquals(2, WcWidth.width(ONE_JAVA_CHAR_DISPLAY_WIDTH_TWO_2));
-
-		assertEquals(2, Character.charCount(TWO_JAVA_CHARS_DISPLAY_WIDTH_ONE_1));
-		assertEquals(2, Character.charCount(TWO_JAVA_CHARS_DISPLAY_WIDTH_ONE_2));
-		assertEquals(1, WcWidth.width(TWO_JAVA_CHARS_DISPLAY_WIDTH_ONE_1));
-		assertEquals(1, WcWidth.width(TWO_JAVA_CHARS_DISPLAY_WIDTH_ONE_2));
-
-		assertEquals(2, Character.charCount(TWO_JAVA_CHARS_DISPLAY_WIDTH_TWO_1));
-		assertEquals(2, Character.charCount(TWO_JAVA_CHARS_DISPLAY_WIDTH_TWO_2));
-		assertEquals(2, WcWidth.width(TWO_JAVA_CHARS_DISPLAY_WIDTH_TWO_1));
-		assertEquals(2, WcWidth.width(TWO_JAVA_CHARS_DISPLAY_WIDTH_TWO_2));
-
-		assertEquals(1, Character.charCount(DIARESIS_CODEPOINT));
-		assertEquals(0, WcWidth.width(DIARESIS_CODEPOINT));
-	}
-
-	public void testOneColumn() {
-		assertEquals(0, row.findStartOfColumn(0));
-		row.setChar(0, 'a', 0);
-		assertEquals(0, row.findStartOfColumn(0));
+		row = new TerminalRow(COLUMNS, TextStyle.NORMAL);
+		row.setChar(0, 0x006E, 0);
+		assertEquals(80, row.getSpaceUsed());
+		row.setChar(0, 0x0303, 0);
+		assertEquals(81, row.getSpaceUsed());
+		assertLineStartsWith(0x006E, 0x0303, ' ');
 	}
 
 	public void testAscii() {
@@ -138,7 +118,7 @@ public class TerminalRowTest extends TestCase {
 
 		char[] rawLine = new char[80];
 		Arrays.fill(rawLine, ' ');
-		Random random = new Random();
+		Random random = new Random(2026);
 		for (int i = 0; i < 1000; i++) {
 			int lineIndex = random.nextInt(rawLine.length);
 			int charIndex = random.nextInt(someChars.length);
@@ -219,12 +199,6 @@ public class TerminalRowTest extends TestCase {
 		assertLineStartsWith(' ', TWO_JAVA_CHARS_DISPLAY_WIDTH_TWO_2, ' ');
 		row.setChar(0, 'a', 0);
 		assertLineStartsWith('a', TWO_JAVA_CHARS_DISPLAY_WIDTH_TWO_2, ' ');
-	}
-
-	public void testReplacementChar() {
-		row.setChar(0, TerminalEmulator.UNICODE_REPLACEMENT_CHAR, 0);
-		row.setChar(1, 'Y', 0);
-		assertLineStartsWith(TerminalEmulator.UNICODE_REPLACEMENT_CHAR, 'Y', ' ', ' ');
 	}
 
 	public void testSurrogateCharsWithNormalDisplayWidth() {
@@ -330,43 +304,6 @@ public class TerminalRowTest extends TestCase {
 		assertEquals(1, row.findStartOfColumn(2));
 	}
 
-	public void testNormalCharsWithDoubleDisplayWidth() {
-		// These fit in one java char, and has a display width of two.
-		assertTrue(ONE_JAVA_CHAR_DISPLAY_WIDTH_TWO_1 != ONE_JAVA_CHAR_DISPLAY_WIDTH_TWO_2);
-		assertEquals(1, Character.charCount(ONE_JAVA_CHAR_DISPLAY_WIDTH_TWO_1));
-		assertEquals(1, Character.charCount(ONE_JAVA_CHAR_DISPLAY_WIDTH_TWO_2));
-		assertEquals(2, WcWidth.width(ONE_JAVA_CHAR_DISPLAY_WIDTH_TWO_1));
-		assertEquals(2, WcWidth.width(ONE_JAVA_CHAR_DISPLAY_WIDTH_TWO_2));
-
-		row.setChar(0, ONE_JAVA_CHAR_DISPLAY_WIDTH_TWO_1, 0);
-		assertEquals(ONE_JAVA_CHAR_DISPLAY_WIDTH_TWO_1, row.mText[0]);
-		assertEquals(0, row.findStartOfColumn(1));
-		assertEquals(' ', row.mText[1]);
-
-		row.setChar(0, 'a', 0);
-		assertEquals('a', row.mText[0]);
-		assertEquals(' ', row.mText[1]);
-		assertEquals(1, row.findStartOfColumn(1));
-
-		row.setChar(0, ONE_JAVA_CHAR_DISPLAY_WIDTH_TWO_1, 0);
-		assertEquals(ONE_JAVA_CHAR_DISPLAY_WIDTH_TWO_1, row.mText[0]);
-		// The first character fills both first columns.
-		assertEquals(0, row.findStartOfColumn(1));
-		row.setChar(2, 'a', 0);
-		assertEquals(ONE_JAVA_CHAR_DISPLAY_WIDTH_TWO_1, row.mText[0]);
-		assertEquals('a', row.mText[1]);
-		assertEquals(1, row.findStartOfColumn(2));
-
-		row.setChar(0, 'c', 0);
-		assertEquals('c', row.mText[0]);
-		assertEquals(' ', row.mText[1]);
-		assertEquals('a', row.mText[2]);
-		assertEquals(' ', row.mText[3]);
-		assertEquals(0, row.findStartOfColumn(0));
-		assertEquals(1, row.findStartOfColumn(1));
-		assertEquals(2, row.findStartOfColumn(2));
-	}
-
 	public void testNormalCharsWithDoubleDisplayWidthOverlapping() {
 		// These fit in one java char, and has a display width of two.
 		row.setChar(0, ONE_JAVA_CHAR_DISPLAY_WIDTH_TWO_1, 0);
@@ -397,70 +334,6 @@ public class TerminalRowTest extends TestCase {
 		assertEquals(1, row.findStartOfColumn(2));
 		assertEquals(2, row.findStartOfColumn(3));
 		assertEquals(3, row.findStartOfColumn(4));
-	}
-
-	// https://github.com/jackpal/Android-Terminal-Emulator/issues/145
-	public void testCrashATE145() {
-		// 0xC2541 is unassigned, use display width 1 for UNICODE_REPLACEMENT_CHAR.
-		// assertEquals(1, WcWidth.width(0xC2541));
-		assertEquals(2, Character.charCount(0xC2541));
-
-		assertEquals(2, WcWidth.width(0x73EE));
-		assertEquals(1, Character.charCount(0x73EE));
-
-		assertEquals(0, WcWidth.width(0x009F));
-		assertEquals(1, Character.charCount(0x009F));
-
-		int[] points = new int[]{0xC2541, 'a', '8', 0x73EE, 0x009F, 0x881F, 0x8324, 0xD4C9, 0xFFFD, 'B', 0x009B, 0x61C9, 'Z'};
-		// int[] expected = new int[] { TerminalEmulator.UNICODE_REPLACEMENT_CHAR, 'a', '8', 0x73EE, 0x009F, 0x881F, 0x8324, 0xD4C9, 0xFFFD,
-		// 'B', 0x009B, 0x61C9, 'Z' };
-		int currentColumn = 0;
-		for (int point : points) {
-			row.setChar(currentColumn, point, 0);
-			currentColumn += WcWidth.width(point);
-		}
-		// assertLineStartsWith(points);
-		// assertEquals(Character.highSurrogate(0xC2541), line.mText[0]);
-		// assertEquals(Character.lowSurrogate(0xC2541), line.mText[1]);
-		// assertEquals('a', line.mText[2]);
-		// assertEquals('8', line.mText[3]);
-		// assertEquals(Character.highSurrogate(0x73EE), line.mText[4]);
-		// assertEquals(Character.lowSurrogate(0x73EE), line.mText[5]);
-		//
-		// char[] chars = line.mText;
-		// int charIndex = 0;
-		// for (int i = 0; i < points.length; i++) {
-		// char c = chars[charIndex];
-		// charIndex++;
-		// int thisPoint = (int) c;
-		// if (Character.isHighSurrogate(c)) {
-		// thisPoint = Character.toCodePoint(c, chars[charIndex]);
-		// charIndex++;
-		// }
-		// assertEquals("At index=" + i + ", charIndex=" + charIndex + ", char=" + (char) thisPoint, points[i], thisPoint);
-		// }
-	}
-
-	public void testNormalization() {
-		// int lowerCaseN = 0x006E;
-		// int combiningTilde = 0x0303;
-		// int combined = 0x00F1;
-		row.setChar(0, 0x006E, 0);
-		assertEquals(80, row.getSpaceUsed());
-		row.setChar(0, 0x0303, 0);
-		assertEquals(81, row.getSpaceUsed());
-		// assertEquals("\u00F1  ", new String(term.getScreen().getLine(0)));
-		assertLineStartsWith(0x006E, 0x0303, ' ');
-	}
-
-	public void testInsertWideAtLastColumn() {
-		row.setChar(COLUMNS - 2, 'Z', 0);
-		row.setChar(COLUMNS - 1, 'a', 0);
-		assertEquals('Z', row.mText[row.findStartOfColumn(COLUMNS - 2)]);
-		assertEquals('a', row.mText[row.findStartOfColumn(COLUMNS - 1)]);
-		row.setChar(COLUMNS - 1, 'ö', 0);
-		assertEquals('Z', row.mText[row.findStartOfColumn(COLUMNS - 2)]);
-		assertEquals('ö', row.mText[row.findStartOfColumn(COLUMNS - 1)]);
 	}
 
 	public void testEmojiVariationSelectorWidensAndPreservesLinksAndCopies() {

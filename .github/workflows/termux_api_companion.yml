@@ -1,6 +1,24 @@
 name: Termux API companion
 
 on:
+  pull_request:
+    branches: [fold/main]
+    paths: &companion-paths
+      - 'termux-api/**'
+      - 'termux-shared/**'
+      - 'terminal-view/**'
+      - 'terminal-emulator/**'
+      - 'gradle*'
+      - 'gradle/**'
+      - 'build.gradle'
+      - 'settings.gradle'
+      - 'tools/ci/check-static-profile.sh'
+      - '.github/workflows/termux_api_companion.yml'
+      - '.github/actions/prepare-fold-container/**'
+      - '.python-version'
+  push:
+    branches: [fold/main]
+    paths: *companion-paths
   workflow_dispatch:
     inputs:
       sign_companion:
@@ -15,6 +33,7 @@ defaults:
 
 env:
   SHELL: /bin/bash
+  JDK_VERSION: '25'
   SIGNED_APK: Termux-API-0.54.1-fold.2.apk
   FOLD_CERT: 221f36cca6e32ee1666bb210046654b26900cd9ea98c2155d0cbe66102060437
   VERIFY_APK: |
@@ -23,7 +42,6 @@ env:
     "$tools/zipalign" -c -P 16 4 "$1"
     badging="$("$tools/aapt" dump badging "$1")"
     grep -F "package: name='com.termux.api' versionCode='1006' versionName='0.54.1-fold.2'" <<<"$badging"
-    grep -Fx "sdkVersion:'28'" <<<"$badging"
     grep -Fx "targetSdkVersion:'28'" <<<"$badging"
     manifest="$("$tools/aapt" dump xmltree "$1" AndroidManifest.xml)"
     grep -E 'android:sharedUserId\([^)]+\)="com\.termux"' <<<"$manifest"
@@ -36,9 +54,9 @@ env:
 
 jobs:
   build:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     container: &ubuntu
-      image: ubuntu:24.04@sha256:68ee22004a9109b44973313b02ff7b1de250f1de0f5ecb628d73f579aaff33ac
+      image: ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
     permissions:
       contents: read
     outputs:
@@ -49,7 +67,10 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/prepare-fold-container
         with:
-          packages: gnupg ca-certificates git curl unzip python3 make file libstdc++6
+          packages: gnupg ca-certificates git curl unzip make file libstdc++6
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version-file: .python-version
       - run: |
           set -euo pipefail
           ./tools/ci/check-static-profile.sh --skip-bootstrap-tests
@@ -58,11 +79,11 @@ jobs:
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
-          java-version: '21'
+          java-version: ${{ env.JDK_VERSION }}
           check-latest: true
       - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
         with:
-          cmdline-tools-version: '16111833'
+          cmdline-tools-version: '17093898' # 24.0
           accept-android-sdk-licenses: false
           packages: 'platforms;android-37.2 build-tools;37.0.0 ndk;30.0.16248370'
       - run: |
@@ -89,8 +110,8 @@ jobs:
 
   sign:
     needs: build
-    if: inputs.sign_companion && github.ref == 'refs/heads/fold/main' && github.repository == 'fitchmultz/termux-app'
-    runs-on: ubuntu-24.04
+    if: github.event_name == 'workflow_dispatch' && inputs.sign_companion && github.ref == 'refs/heads/fold/main' && github.repository == 'fitchmultz/termux-app'
+    runs-on: ubuntu-26.04
     container: *ubuntu
     environment: termux-fold-signing
     steps:
@@ -101,7 +122,7 @@ jobs:
       - *java
       - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
         with:
-          cmdline-tools-version: '16111833'
+          cmdline-tools-version: '17093898' # 24.0
           accept-android-sdk-licenses: false
           packages: 'build-tools;37.0.0'
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2

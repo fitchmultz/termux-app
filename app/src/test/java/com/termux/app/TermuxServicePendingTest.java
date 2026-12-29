@@ -183,23 +183,20 @@ public class TermuxServicePendingTest {
 
     @Test public void rejectedCreateModesRetireBothRunnersBeforeShutdown() {
         for (ExecutionCommand.Runner runner : ExecutionCommand.Runner.values()) {
-            int before = results();
-            execute(request(runner).putExtra(TERMUX_SERVICE.EXTRA_SHELL_CREATE_MODE, "invalid"));
-            assertTrue(manager.mPendingPluginExecutionCommands.isEmpty());
-            assertEquals(before + 1, results());
-            shutdown();
-            assertEquals(before + 1, results());
+            assertRejectedCreateModeRetiresBeforeShutdown(runner, "invalid");
         }
+        assertRejectedCreateModeRetiresBeforeShutdown(ExecutionCommand.Runner.TERMINAL_SESSION,
+            ExecutionCommand.ShellCreateMode.NO_SHELL_WITH_NAME.getMode());
     }
 
-    @Test public void missingRequiredNameRetiresRequest() {
-        execute(request(ExecutionCommand.Runner.TERMINAL_SESSION)
-            .putExtra(TERMUX_SERVICE.EXTRA_SHELL_CREATE_MODE, ExecutionCommand.ShellCreateMode.NO_SHELL_WITH_NAME.getMode()));
-        assertTrue(manager.mPendingPluginExecutionCommands.isEmpty());
-        int delivered = results();
-        assertEquals(1, delivered);
+    private void assertRejectedCreateModeRetiresBeforeShutdown(ExecutionCommand.Runner runner, String mode) {
+        String scenario = runner + " create mode " + mode;
+        int before = results();
+        execute(request(runner).putExtra(TERMUX_SERVICE.EXTRA_SHELL_CREATE_MODE, mode));
+        assertTrue(scenario, manager.mPendingPluginExecutionCommands.isEmpty());
+        assertEquals(scenario, before + 1, results());
         shutdown();
-        assertEquals(delivered, results());
+        assertEquals(scenario, before + 1, results());
     }
 
     @Test public void failedBackgroundStartIsNotCancelledAgain() {
@@ -238,14 +235,6 @@ public class TermuxServicePendingTest {
         assertEquals(0, results());
     }
 
-    @Test public void pendingRetirementIsIdempotent() {
-        ExecutionCommand pending = new ExecutionCommand(1);
-        manager.trackPending(pending);
-        assertTrue(manager.retirePending(pending));
-        assertFalse(manager.retirePending(pending));
-        assertTrue(manager.takePendingCommands().isEmpty());
-    }
-
     @Test public void shutdownDrainsPendingOnceIncludingRequestsWithoutResults() {
         ExecutionCommand pending = new ExecutionCommand(1);
         pending.isPluginExecutionCommand = true;
@@ -260,11 +249,26 @@ public class TermuxServicePendingTest {
         assertEquals(1, results());
     }
 
-    @Test public void noOpWakeUnlockStopsOrphanForegroundService() {
-        service.onStartCommand(new Intent(TERMUX_SERVICE.ACTION_WAKE_UNLOCK), 0, 1);
-        assertTrue(Shadows.shadowOf(service).isForegroundStopped());
-        assertTrue(Shadows.shadowOf(service).isStoppedBySelf());
-        assertTrue(service.wantsToStop());
+    @Test public void noOpAndRejectedStartsStopOrphanForegroundService() {
+        Intent[] starts = {
+            new Intent(TERMUX_SERVICE.ACTION_WAKE_UNLOCK),
+            request(ExecutionCommand.Runner.APP_SHELL).setData(Uri.parse("file:///missing-boot-script")),
+            new Intent(TERMUX_SERVICE.ACTION_SERVICE_EXECUTE)
+                .putExtra(TERMUX_SERVICE.EXTRA_RUNNER, "invalid-runner"),
+            new Intent("com.termux.ACTION_UNKNOWN_TEST")
+        };
+        for (int i = 0; i < starts.length; i++) {
+            // Each start must stop its own service, with no stop flags carried from the previous case.
+            if (i != 0) setUp();
+            Intent start = starts[i];
+            String scenario = start.toString();
+            service.onStartCommand(start, 0, 1);
+            var shadow = Shadows.shadowOf(service);
+            assertTrue(scenario, manager.mTermuxTasks.isEmpty());
+            assertTrue(scenario, shadow.isForegroundStopped());
+            assertTrue(scenario, shadow.isStoppedBySelf());
+            assertTrue(scenario, service.wantsToStop());
+        }
     }
 
     @Test public void noOpWakeUnlockKeepsForegroundWhenSessionActive() {
@@ -274,23 +278,6 @@ public class TermuxServicePendingTest {
         assertFalse(Shadows.shadowOf(service).isForegroundStopped());
         assertFalse(Shadows.shadowOf(service).isStoppedBySelf());
         assertFalse(service.wantsToStop());
-    }
-
-    @Test public void failedServiceExecuteStopsOrphanForegroundService() {
-        Intent missingExecutable = request(ExecutionCommand.Runner.APP_SHELL);
-        missingExecutable.setData(Uri.parse("file:///missing-boot-script"));
-        service.onStartCommand(missingExecutable, 0, 1);
-        assertTrue(manager.mTermuxTasks.isEmpty());
-        assertTrue(Shadows.shadowOf(service).isForegroundStopped());
-        assertTrue(Shadows.shadowOf(service).isStoppedBySelf());
-    }
-
-    @Test public void invalidRunnerServiceExecuteStopsOrphanForegroundService() {
-        Intent invalidRunner = new Intent(TERMUX_SERVICE.ACTION_SERVICE_EXECUTE)
-            .putExtra(TERMUX_SERVICE.EXTRA_RUNNER, "invalid-runner");
-        service.onStartCommand(invalidRunner, 0, 1);
-        assertTrue(Shadows.shadowOf(service).isForegroundStopped());
-        assertTrue(Shadows.shadowOf(service).isStoppedBySelf());
     }
 
     @Test public void failedServiceExecuteWithPendingFileResultWaitsBeforeStopping() throws Exception {
@@ -313,12 +300,6 @@ public class TermuxServicePendingTest {
             CompletableFuture.runAsync(() -> {}, writer).get(5, TimeUnit.SECONDS);
         }
         Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
-        assertTrue(Shadows.shadowOf(service).isForegroundStopped());
-        assertTrue(Shadows.shadowOf(service).isStoppedBySelf());
-    }
-
-    @Test public void invalidActionStopsOrphanForegroundService() {
-        service.onStartCommand(new Intent("com.termux.ACTION_UNKNOWN_TEST"), 0, 1);
         assertTrue(Shadows.shadowOf(service).isForegroundStopped());
         assertTrue(Shadows.shadowOf(service).isStoppedBySelf());
     }

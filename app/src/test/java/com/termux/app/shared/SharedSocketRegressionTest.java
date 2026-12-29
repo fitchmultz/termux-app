@@ -105,33 +105,17 @@ public class SharedSocketRegressionTest {
     }
 
     @Test
-    public void readerDecodesSplitUtf8AndStopsAtNulWithoutEof() {
-        NativeAvailability.fragments = new java.util.ArrayDeque<>();
-        NativeAvailability.fragments.add(new byte[]{'a', (byte) 0xc3});
-        NativeAvailability.fragments.add(new byte[]{(byte) 0xa9, 0});
-        StringBuilder text = new StringBuilder();
-        assertNull(client(CLIENT_FD).readDataOnInputStream(text, true));
-        assertEquals("aé", text.toString());
-        assertTrue(NativeAvailability.fragments.isEmpty());
-    }
-
-    @Test
     public void readerBuffersLargeStreamsAndStopsAtFirstNul() {
-        String prefix = "x".repeat(8190) + "é";
-        byte[] prefixBytes = prefix.getBytes(java.nio.charset.StandardCharsets.UTF_8);
-        byte[] tail = new byte[]{'A', 0, 'B', 'C'};
-        byte[] combined = new byte[prefixBytes.length + tail.length];
-        System.arraycopy(prefixBytes, 0, combined, 0, prefixBytes.length);
-        System.arraycopy(tail, 0, combined, prefixBytes.length, tail.length);
-
+        // The two bytes of é straddle the 8192-byte read boundary.
+        String prefix = "x".repeat(8191) + "é";
         NativeAvailability.fragments = new java.util.ArrayDeque<>();
-        NativeAvailability.fragments.add(combined);
+        NativeAvailability.fragments.add((prefix + "A\0BC").getBytes(java.nio.charset.StandardCharsets.UTF_8));
         NativeAvailability.useFragmentAvailability = true;
         try {
             StringBuilder text = new StringBuilder();
             assertNull(client(CLIENT_FD).readDataOnInputStream(text, true));
             assertEquals(prefix + "A", text.toString());
-            assertEquals("8193-byte message takes two 8192-byte reads", 2, NativeAvailability.calls);
+            assertEquals("The split UTF-8 frame needs exactly two native reads", 2, NativeAvailability.calls);
 
             // Peer keeps socket open after NUL-terminated frame: must return without a second read.
             NativeAvailability.calls = 0;
@@ -201,53 +185,6 @@ public class SharedSocketRegressionTest {
     }
 
     @Test
-    public void readerKeepsNextCharOnPlainReaderWhenStreamStaysOpen() throws Exception {
-        java.io.InputStreamReader plainReader = new java.io.InputStreamReader(
-            new java.io.ByteArrayInputStream("one-é\0two".getBytes(java.nio.charset.StandardCharsets.UTF_8)),
-            java.nio.charset.StandardCharsets.UTF_8);
-        LocalClientSocket customClient = new LocalClientSocket(manager, CLIENT_FD, new TestPeerCred()) {
-            @Override
-            public java.io.InputStreamReader getInputStreamReader() {
-                return plainReader;
-            }
-        };
-
-        StringBuilder first = new StringBuilder();
-        assertNull(customClient.readDataOnInputStream(first, false));
-        assertEquals("one-é", first.toString());
-        assertEquals('t', plainReader.read());
-    }
-
-    @Test
-    public void readerUsesCharByCharReaderLoopForCustomReaderSubclassWhenClosing() {
-        boolean[] closed = {false};
-        java.io.InputStreamReader subclassReader = new java.io.InputStreamReader(
-            new java.io.ByteArrayInputStream("one-é\0two".getBytes(java.nio.charset.StandardCharsets.UTF_8)),
-            java.nio.charset.StandardCharsets.UTF_8) {
-            @Override
-            public int read(char[] cbuf, int offset, int length) {
-                throw new AssertionError("Must not bulk-read a custom InputStreamReader subclass");
-            }
-
-            @Override
-            public void close() {
-                closed[0] = true;
-            }
-        };
-        LocalClientSocket customClient = new LocalClientSocket(manager, CLIENT_FD, new TestPeerCred()) {
-            @Override
-            public java.io.InputStreamReader getInputStreamReader() {
-                return subclassReader;
-            }
-        };
-
-        StringBuilder first = new StringBuilder();
-        assertNull(customClient.readDataOnInputStream(first, true));
-        assertEquals("one-é", first.toString());
-        assertTrue(closed[0]);
-    }
-
-    @Test
     public void sendDataToOutputStreamHonorsCloseStreamOnFinishFlag() {
         // Exercise the real LocalClientSocket output stream & persistent OutputStreamWriter across chunks,
         // including a UTF-16 surrogate pair split across chunk boundaries and post-close write rejection.
@@ -307,21 +244,6 @@ public class SharedSocketRegressionTest {
     }
 
     @Test
-    public void availableQueriesConnectedClientFdAndCopiesNativeIntData() {
-        LocalClientSocket client = client(CLIENT_FD);
-        LocalClientSocket.MutableInt available = new LocalClientSocket.MutableInt(-99);
-
-        assertNull(client.available(available));
-
-        assertEquals(37, available.value);
-        assertEquals(1, NativeAvailability.calls);
-        assertEquals("Must query the connected client, not the listening server", CLIENT_FD,
-            NativeAvailability.fd);
-        assertEquals(config.getLogTitle() + " (client)", NativeAvailability.title);
-        assertEquals(SERVER_FD, config.getFD().intValue());
-    }
-
-    @Test
     public void stopRetainsDescriptorUntilTheListenersLastAcceptReturns() throws Exception {
         boolean libraryLoaded = ReflectionHelpers.getStaticField(LocalSocketManager.class,
             "localSocketLibraryLoaded");
@@ -360,100 +282,54 @@ public class SharedSocketRegressionTest {
     }
 
     @Test
-    public void availableAcceptsZeroAsAValidClientFd() {
-        LocalClientSocket.MutableInt available = new LocalClientSocket.MutableInt(-99);
-
-        assertNull(client(0).available(available));
-
-        assertEquals(37, available.value);
-        assertEquals(1, NativeAvailability.calls);
-        assertEquals(0, NativeAvailability.fd);
-    }
-
-    @Test
-    public void inputStreamAvailableUsesRealWrapperAndReturnsZeroNativeCount() throws Exception {
-        NativeAvailability.result = new JniResult(0, 0, null, 0);
-
-        assertEquals(0, client(CLIENT_FD).getInputStream().available());
-
-        assertEquals(1, NativeAvailability.calls);
-        assertEquals(CLIENT_FD, NativeAvailability.fd);
-    }
-
-    @Test
-    public void availableRejectsInvalidClientFdWithoutCallingNative() {
-        LocalClientSocket.MutableInt available = new LocalClientSocket.MutableInt(-99);
-
-        Error error = client(-1).available(available);
-
-        assertNotNull(error);
-        assertEquals(LocalSocketErrno.ERRNO_USING_CLIENT_SOCKET_WITH_INVALID_FD.getCode(),
-            error.getCode().intValue());
-        assertEquals(0, available.value);
-        assertEquals(0, NativeAvailability.calls);
-    }
-
-    @Test
-    public void availableNativeFailureResetsCountAndPreservesDiagnostic() {
-        NativeAvailability.result = new JniResult(-1, 9, "simulated bad descriptor", 999);
-        LocalClientSocket.MutableInt available = new LocalClientSocket.MutableInt(-99);
-
-        Error error = client(CLIENT_FD).available(available);
-
-        assertAvailabilityError(error, available);
-        assertTrue(error.getMessage().contains("simulated bad descriptor"));
-        assertEquals(1, NativeAvailability.calls);
-        assertEquals(CLIENT_FD, NativeAvailability.fd);
-    }
-
-    @Test
-    public void availableNullNativeResultIsAnErrorNotStaleData() {
-        NativeAvailability.result = null;
-        LocalClientSocket.MutableInt available = new LocalClientSocket.MutableInt(-99);
-
-        Error error = client(CLIENT_FD).available(available);
-
-        assertAvailabilityError(error, available);
-        assertTrue(error.getMessage().contains("null"));
-        assertEquals(1, NativeAvailability.calls);
-    }
-
-    @Test
-    public void availableNativeLinkageFailureIsConvertedToAnError() {
-        NativeAvailability.failure = new UnsatisfiedLinkError("simulated native failure");
-        LocalClientSocket.MutableInt available = new LocalClientSocket.MutableInt(-99);
-
-        Error error = client(CLIENT_FD).available(available);
-
-        assertAvailabilityError(error, available);
-        assertTrue(error.getMessage().contains("Exception in availableNative()"));
-        assertTrue(error.getMessage().contains("simulated native failure"));
-        assertEquals(1, NativeAvailability.calls);
-    }
-
-    @Test
-    public void expiredDeadlineReportsNoBytesWithoutCallingNative() {
+    public void availableQueriesAndDeadline() throws Exception {
         LocalClientSocket client = client(CLIENT_FD);
-        expireDeadline(client);
         LocalClientSocket.MutableInt available = new LocalClientSocket.MutableInt(-99);
-
         assertNull(client.available(available));
+        assertEquals(37, available.value);
+        assertEquals(1, NativeAvailability.calls);
+        assertEquals("Must query the connected client, not the listening server", CLIENT_FD,
+            NativeAvailability.fd);
+        assertEquals(config.getLogTitle() + " (client)", NativeAvailability.title);
+        assertEquals(SERVER_FD, config.getFD().intValue());
 
+        NativeAvailability.result = new JniResult(0, 0, null, 0);
+        assertEquals(0, client.getInputStream().available());
+        assertEquals(2, NativeAvailability.calls);
+        assertEquals(CLIENT_FD, NativeAvailability.fd);
+
+        expireDeadline(client);
+        available.value = -99;
+        assertNull(client.available(available));
         assertEquals(0, available.value);
-        assertEquals(0, NativeAvailability.calls);
+        assertEquals("An expired deadline must not query native availability", 2, NativeAvailability.calls);
     }
 
     @Test
-    public void explicitDeadlineBypassStillQueriesClientFd() {
-        LocalClientSocket client = client(CLIENT_FD);
-        expireDeadline(client);
+    public void availableErrorContracts() {
         LocalClientSocket.MutableInt available = new LocalClientSocket.MutableInt(-99);
+        Error invalidFd = client(-1).available(available);
+        assertNotNull(invalidFd);
+        assertEquals(LocalSocketErrno.ERRNO_USING_CLIENT_SOCKET_WITH_INVALID_FD.getCode(),
+            invalidFd.getCode().intValue());
+        assertEquals(0, available.value);
+        assertEquals(0, NativeAvailability.calls);
 
-        assertNull(client.available(available, false));
-
-        assertEquals(37, available.value);
+        LocalClientSocket client = client(CLIENT_FD);
+        NativeAvailability.result = new JniResult(-1, 9, "simulated bad descriptor", 999);
+        assertTrue(assertAvailabilityError(client).getMessage().contains("simulated bad descriptor"));
         assertEquals(1, NativeAvailability.calls);
         assertEquals(CLIENT_FD, NativeAvailability.fd);
+
+        NativeAvailability.result = null;
+        assertTrue(assertAvailabilityError(client).getMessage().contains("null"));
+        assertEquals(2, NativeAvailability.calls);
+
+        NativeAvailability.failure = new UnsatisfiedLinkError("simulated native failure");
+        String linkageDiagnostic = assertAvailabilityError(client).getMessage();
+        assertTrue(linkageDiagnostic.contains("Exception in availableNative()"));
+        assertTrue(linkageDiagnostic.contains("simulated native failure"));
+        assertEquals(3, NativeAvailability.calls);
     }
 
     @Test
@@ -469,17 +345,16 @@ public class SharedSocketRegressionTest {
             + AmExecution.error);
         assertEquals(1, AmExecution.calls);
         assertArrayEquals(new String[]{"start", "-n", "example/.Main"}, AmExecution.arguments);
-    }
 
-    @Test
-    public void amExecutionFailureWithoutStderrSendsOnlyTheErrorDiagnostic() {
-        RecordingClient client = new RecordingClient(manager);
+        RecordingClient withoutOutput = new RecordingClient(manager);
+        AmExecution.stdout = "";
+        AmExecution.stderr = "";
         AmExecution.error = new Error(1, "execution failed without stderr");
 
-        AmSocketServer.processAmClient(manager, client);
+        AmSocketServer.processAmClient(manager, withoutOutput);
 
-        assertOnlyResponse(client, "1\0\0" + AmExecution.error);
-        assertEquals(1, AmExecution.calls);
+        assertOnlyResponse(withoutOutput, "1\0\0" + AmExecution.error);
+        assertEquals(2, AmExecution.calls);
     }
 
     @Test
@@ -517,11 +392,14 @@ public class SharedSocketRegressionTest {
         ReflectionHelpers.setField(client, "mCreationTime", System.currentTimeMillis() - 60_000L);
     }
 
-    private void assertAvailabilityError(Error error, LocalClientSocket.MutableInt available) {
+    private Error assertAvailabilityError(LocalClientSocket client) {
+        LocalClientSocket.MutableInt available = new LocalClientSocket.MutableInt(-99);
+        Error error = client.available(available);
         assertNotNull(error);
         assertEquals(LocalSocketErrno.ERRNO_CHECK_AVAILABLE_DATA_ON_CLIENT_SOCKET_FAILED.getCode(),
             error.getCode().intValue());
         assertEquals(0, available.value);
+        return error;
     }
 
     private void assertOnlyResponse(RecordingClient client, String expected) {

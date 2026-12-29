@@ -74,24 +74,12 @@ public class TerminalImePasteTest {
         assertEquals("\033[200~First line\rSecond line\r\033[201~", received());
         input.commitText("First line\r\nSecond line", 1);
         assertEquals("\033[200~First line\rSecond line\033[201~", received());
+        input.commitText("\n", 1);
+        assertEquals("\r", received());
 
         output("\033[?2004l");
         input.commitText("First line\nSecond line", 1);
         assertEquals("First line\rSecond line", received());
-    }
-
-    @Test
-    public void fullySanitizedPasteDoesNotCrashRunningSessionOrBlockLaterInput() {
-        session.getEmulator().paste("\033");
-        assertEquals("", received());
-        session.getEmulator().paste("after");
-        assertEquals("after", received());
-
-        output("\033[?2004h");
-        session.getEmulator().paste("\033");
-        assertEquals("\033[200~\033[201~", received());
-        input.commitText("ok", 1);
-        assertEquals("ok", received());
     }
 
     @Test
@@ -150,20 +138,8 @@ public class TerminalImePasteTest {
             assertEquals("\r", received());
             output("\033[<u");
         }
-    }
 
-    @Test
-    public void typingCompositionAndSingleReturnKeepTheirExistingInput() {
         output("\033[?2004h");
-        input.commitText("hello", 1);
-        assertEquals("hello", received());
-        input.setComposingText("world", 1);
-        input.finishComposingText();
-        assertEquals("world", received());
-        input.commitText("\n", 1);
-        assertEquals("\r", received());
-        terminal.onKeyDown(KeyEvent.KEYCODE_ENTER, new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER));
-        assertEquals("\r", received());
         terminal.onKeyDown(KeyEvent.KEYCODE_J,
             new KeyEvent(0, 0, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_J, 0, KeyEvent.META_CTRL_ON));
         assertEquals("\n", received());

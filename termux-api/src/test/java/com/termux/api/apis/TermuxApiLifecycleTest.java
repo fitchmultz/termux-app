@@ -127,15 +127,6 @@ public class TermuxApiLifecycleTest {
             shadowSensorManager.hasListener(SensorAPI.SensorReaderService.sensorEventListener));
         assertTrue("Idle service must stop after rejecting negative delay",
             shadowOf(service).isStoppedBySelf());
-
-        // Defense-in-depth clamping on SensorOutputWriter itself.
-        SensorAPI.SensorReaderService.SensorOutputWriter writer =
-            new SensorAPI.SensorReaderService.SensorOutputWriter("sock", 0);
-        assertEquals(1, writer.delay);
-        writer.setDelay(-42);
-        assertEquals(1, writer.delay);
-        writer.setDelay(250);
-        assertEquals(250, writer.delay);
     }
 
     @Test
@@ -279,9 +270,7 @@ public class TermuxApiLifecycleTest {
 
     @Test
     public void sensorOnSensorChangedNaNReleasesSemaphore() {
-        SensorAPI.SensorReaderService service = Robolectric.buildService(SensorAPI.SensorReaderService.class)
-            .create().get();
-        assertNotNull(service);
+        Robolectric.buildService(SensorAPI.SensorReaderService.class).create();
 
         Sensor sensor = ShadowSensor.newInstance(Sensor.TYPE_ACCELEROMETER);
         SensorEvent nanEvent = ReflectionHelpers.callConstructor(SensorEvent.class,

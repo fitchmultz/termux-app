@@ -1,12 +1,12 @@
 {
   "schema": 1,
-  "profile_sha256": "42b58057f25b134f2f1827f41212b1aebd23ac86a32173d93d03216f2faea8a8",
+  "profile_sha256": "2c74af5a8ee3189766aca06961767e26a5a339bfa6b93252d44adbd34a52205c",
   "provenance": {
     "repository": "https://packages-cf.termux.dev/apt/termux-main",
-    "date": "Sat, 14 Nov 2026 19:00:05 UTC",
+    "date": "Tue, 29 Dec 2026 20:46:34 UTC",
     "signer": "CC72CF8BA7DBFA0182877D045A897D96E57CF20C",
-    "inrelease_sha256": "e36b886a3311fdaa760b3659b50b61162ff53fd730df5a07ba03ef408d423b48",
-    "index_sha256": "74004032893398045ca52c76ffbe340fe45ef13ff819d19e58d6e78501a9dd3e"
+    "inrelease_sha256": "facdb53448677dac5acac7202463d242e46564355f1e9d5224b6361ec1339d7c",
+    "index_sha256": "85e5b891651cf3e6b207ea69459236edad9f5687c9fe3bd7bb65a0b86155635f"
   },
   "packages": [
     {
@@ -40,12 +40,12 @@
     },
     {
       "Package": "bat",
-      "Version": "0.26.1-1",
+      "Version": "0.27.0",
       "Architecture": "aarch64",
-      "Filename": "pool/main/b/bat/bat_0.26.1-1_aarch64.deb",
-      "Size": "2277620",
-      "SHA256": "e06ec9f62d871358cebc950f7ffea24af5a201380ef6b49375b63cfeae67f11a",
-      "Depends": "less, libgit2"
+      "Filename": "pool/main/b/bat/bat_0.27.0_aarch64.deb",
+      "Size": "2826300",
+      "SHA256": "ae16a3e2cc368278de8aa7eebcf58426b7ecb0edc547c1ddb253dc7799e39f6e",
+      "Depends": "less"
     },
     {
       "Package": "bzip2",
@@ -58,63 +58,64 @@
     },
     {
       "Package": "ca-certificates",
-      "Version": "1:2026.11.05-1",
+      "Version": "1:2026.12.03",
       "Architecture": "all",
-      "Filename": "pool/main/c/ca-certificates/ca-certificates_1:2026.11.05-1_all.deb",
-      "Size": "110148",
-      "SHA256": "12fc350fc5ad638338b06b04835bce897615f8c93f96d30ac396cdb39b850c6b"
+      "Filename": "pool/main/c/ca-certificates/ca-certificates_1:2026.12.03_all.deb",
+      "Size": "103900",
+      "SHA256": "88f0589eed0543064cf74b3c327e5dfe17a83dd00081e285c778872fddce7540"
     },
     {
       "Package": "chezmoi",
-      "Version": "2.74.1",
+      "Version": "2.75.0",
       "Architecture": "aarch64",
-      "Filename": "pool/main/c/chezmoi/chezmoi_2.74.1_aarch64.deb",
-      "Size": "10726104",
-      "SHA256": "c9ca77e62419a7a09f617440e0a0936744c0554f728c919449f80a8e048d05f3"
+      "Filename": "pool/main/c/chezmoi/chezmoi_2.75.0_aarch64.deb",
+      "Size": "11104556",
+      "SHA256": "5c359a4769ccb136dd325e4b421161b2d89912566031e841e50d155c1bd21977"
     },
     {
       "Package": "command-not-found",
-      "Version": "3.5.0-19",
+      "Version": "3.5.0-25",
       "Architecture": "aarch64",
-      "Filename": "pool/main/c/command-not-found/command-not-found_3.5.0-19_aarch64.deb",
-      "Size": "117496",
-      "SHA256": "31b1dccc28d1c15c96a4b92681ae3c84ee9aee81a6bc077432265f458a4a0d51",
+      "Filename": "pool/main/c/command-not-found/command-not-found_3.5.0-25_aarch64.deb",
+      "Size": "117704",
+      "SHA256": "6aa07fd15f6b5659f6cf27cfaa5ecf43b0652b6e65e01c0ba68487b57cd9b989",
       "Depends": "libc++"
     },
     {
       "Package": "coreutils",
-      "Version": "9.12",
+      "Version": "9.13",
       "Architecture": "aarch64",
-      "Filename": "pool/main/c/coreutils/coreutils_9.12_aarch64.deb",
-      "Size": "824156",
-      "SHA256": "bedfe9e57f6867232e8f5fee947efa23be20332c57e92d843b3ea155545d6b8b",
-      "Depends": "libandroid-selinux, libandroid-support, libgmp, libiconv, openssl (>= 1:3.5.0-1)",
+      "Filename": "pool/main/c/coreutils/coreutils_9.13_aarch64.deb",
+      "Size": "832324",
+      "SHA256": "ab54acda47aad271a4d5c0d45535ea85d965f7030e251313ec5fcfa61676e788",
+      "Depends": "libandroid-selinux, libandroid-support, libgmp, libiconv, openssl (>= 1:4.1.1)",
+      "Pre-Depends": "openssl (>= 1:4.1.1)",
       "Breaks": "chroot, busybox (<< 1.30.1-4)"
     },
     {
       "Package": "curl",
-      "Version": "8.23.0",
+      "Version": "8.24.0-1",
       "Architecture": "aarch64",
-      "Filename": "pool/main/c/curl/curl_8.23.0_aarch64.deb",
-      "Size": "246160",
-      "SHA256": "e57a9975a828eb48790bec0da950795af165aa714f6a33d266c45a4e2898aa85",
-      "Depends": "libcurl (= 8.23.0)"
+      "Filename": "pool/main/c/curl/curl_8.24.0-1_aarch64.deb",
+      "Size": "248024",
+      "SHA256": "cce9ea69a61eef29e6343200f40a85d1a2192f7f62022a5327e21c03f79fe2c2",
+      "Depends": "libcurl (= 8.24.0-1)"
     },
     {
       "Package": "dash",
-      "Version": "0.5.13.5",
+      "Version": "0.5.13.6",
       "Architecture": "aarch64",
-      "Filename": "pool/main/d/dash/dash_0.5.13.5_aarch64.deb",
-      "Size": "70636",
-      "SHA256": "02bb8b06db6616382e0baf9e63f11cb5fe82307dddf3f8880f6b39dbc808adc5"
+      "Filename": "pool/main/d/dash/dash_0.5.13.6_aarch64.deb",
+      "Size": "70672",
+      "SHA256": "92c970951a9e9720ad604398a0ee927830885ecfd47f4a77243934e268ce4bf7"
     },
     {
       "Package": "debianutils",
-      "Version": "5.24",
+      "Version": "5.25",
       "Architecture": "aarch64",
-      "Filename": "pool/main/d/debianutils/debianutils_5.24_aarch64.deb",
-      "Size": "17216",
-      "SHA256": "cde34bddb22e777b12f8dd517e85c6fb967b43234ee9c53cd2a2c213747e103c"
+      "Filename": "pool/main/d/debianutils/debianutils_5.25_aarch64.deb",
+      "Size": "17280",
+      "SHA256": "085541aca293f1794c1d6334e50b7b2675e94d95d9a20c39572ff7cdb6749d92"
     },
     {
       "Package": "dialog",
@@ -144,11 +145,11 @@
     },
     {
       "Package": "dos2unix",
-      "Version": "7.5.7",
+      "Version": "7.5.8",
       "Architecture": "aarch64",
-      "Filename": "pool/main/d/dos2unix/dos2unix_7.5.7_aarch64.deb",
-      "Size": "65940",
-      "SHA256": "3786079e8810ec67734c961796e7cb69c46b56a3c502c54e84207735886d9502",
+      "Filename": "pool/main/d/dos2unix/dos2unix_7.5.8_aarch64.deb",
+      "Size": "66868",
+      "SHA256": "3b4bacdc50b9377920a6e11bc886170405ca9872b1b7b855f00a4f71b0fc8c8b",
       "Depends": "libandroid-support"
     },
     {
@@ -188,39 +189,39 @@
     },
     {
       "Package": "fzf",
-      "Version": "0.75.0",
+      "Version": "0.77.0",
       "Architecture": "aarch64",
-      "Filename": "pool/main/f/fzf/fzf_0.75.0_aarch64.deb",
-      "Size": "1613644",
-      "SHA256": "5a2aa5e29c51dacf89dffc5a4fd56bf6debd00982409d4524f7ca2a0b7bb9c7a",
+      "Filename": "pool/main/f/fzf/fzf_0.77.0_aarch64.deb",
+      "Size": "1691080",
+      "SHA256": "f91d499d4d5b39f005ed55e63680c3b990c21202edbfa25fbc0f994e89040993",
       "Depends": "bash, findutils, ncurses-utils"
     },
     {
       "Package": "gawk",
-      "Version": "5.4.1",
+      "Version": "5.4.2",
       "Architecture": "aarch64",
-      "Filename": "pool/main/g/gawk/gawk_5.4.1_aarch64.deb",
-      "Size": "928020",
-      "SHA256": "4f82f448d969e7f874d9d627af063a2da713d4c6540039a402cefbfc4976af1f",
+      "Filename": "pool/main/g/gawk/gawk_5.4.2_aarch64.deb",
+      "Size": "928612",
+      "SHA256": "4db0c3143544f8868beee8e32fcda5259684bf67cb3802dd45486c3d2d58e272",
       "Depends": "libandroid-support, libgmp, libmpfr, readline",
       "Breaks": "gawk-dev"
     },
     {
       "Package": "git",
-      "Version": "2.56.1",
+      "Version": "2.98.0",
       "Architecture": "aarch64",
-      "Filename": "pool/main/g/git/git_2.56.1_aarch64.deb",
-      "Size": "4566396",
-      "SHA256": "3343f56fc99e2f0631a553a39789769495435cb07b6ffb3c71a7fcb7bd561e95",
+      "Filename": "pool/main/g/git/git_2.98.0_aarch64.deb",
+      "Size": "4582240",
+      "SHA256": "0ee2a62781abe2e85e2268d3eeae3d9478b60ebdf9639447b731c7b4ec3b8fe7",
       "Depends": "libcurl, libexpat, libiconv, less, openssl, pcre2, zlib"
     },
     {
       "Package": "git-delta",
-      "Version": "0.20.1",
+      "Version": "0.25.0-1",
       "Architecture": "aarch64",
-      "Filename": "pool/main/g/git-delta/git-delta_0.20.1_aarch64.deb",
-      "Size": "2141268",
-      "SHA256": "d27f00c5d026248b04b7bcc0d2880cbd7cfa72a958cecfa504d47110ffa512f2",
+      "Filename": "pool/main/g/git-delta/git-delta_0.25.0-1_aarch64.deb",
+      "Size": "2399396",
+      "SHA256": "d321abb3d6c9d8a4b6e2daca045a40b666462ea0badc6cc2a2f1d83b43626a79",
       "Depends": "git, libgit2, oniguruma"
     },
     {
@@ -233,11 +234,11 @@
     },
     {
       "Package": "gpgv",
-      "Version": "2.5.24",
+      "Version": "2.5.25",
       "Architecture": "aarch64",
-      "Filename": "pool/main/g/gpgv/gpgv_2.5.24_aarch64.deb",
-      "Size": "196552",
-      "SHA256": "9db7753c851ab12f916313178fca032b2ab4e475a4bc7c118ed9ee611c0a419f",
+      "Filename": "pool/main/g/gpgv/gpgv_2.5.25_aarch64.deb",
+      "Size": "197452",
+      "SHA256": "c95dcc53b903aeb6c99423cc91482379aa82062ced1932f70691f0455818cb6b",
       "Depends": "libassuan, libbz2, libgcrypt, libgpg-error, libnpth, zlib"
     },
     {
@@ -278,21 +279,21 @@
     },
     {
       "Package": "krb5",
-      "Version": "1.22.3",
+      "Version": "1.22.5",
       "Architecture": "aarch64",
-      "Filename": "pool/main/k/krb5/krb5_1.22.3_aarch64.deb",
-      "Size": "902704",
-      "SHA256": "2f8b1831df2d00f821d71b44da2babada49097bc71a1ffcd25bcdbeff466564a",
+      "Filename": "pool/main/k/krb5/krb5_1.22.5_aarch64.deb",
+      "Size": "903804",
+      "SHA256": "768a2d00180a2409a896e7bccb847e8edf0bb41c310806bfffc58a081b032a61",
       "Depends": "libandroid-support, libandroid-glob, libresolv-wrapper, readline, openssl, libdb",
       "Breaks": "krb5-dev"
     },
     {
       "Package": "ldns",
-      "Version": "1.9.2",
+      "Version": "1.9.2-1",
       "Architecture": "aarch64",
-      "Filename": "pool/main/l/ldns/ldns_1.9.2_aarch64.deb",
-      "Size": "305108",
-      "SHA256": "fcc8feb86be077e59cb3fd1f05867061ea1e985b11a36d30603ce1cdecd6b68a",
+      "Filename": "pool/main/l/ldns/ldns_1.9.2-1_aarch64.deb",
+      "Size": "304492",
+      "SHA256": "4033e5ef8a4a1b44f1a250b9a88b0b19ae960b8b5652100f7ac6cfcbef50e8ee",
       "Depends": "openssl, resolv-conf",
       "Breaks": "ldns-dev"
     },
@@ -333,11 +334,11 @@
     },
     {
       "Package": "libandroid-selinux",
-      "Version": "14.0.0.11-1",
+      "Version": "14.0.0.11-2",
       "Architecture": "aarch64",
-      "Filename": "pool/main/liba/libandroid-selinux/libandroid-selinux_14.0.0.11-1_aarch64.deb",
-      "Size": "59624",
-      "SHA256": "00afd8c34087c2864737b51fd9d104dc5e955f6ec3c0f50c0c7ef5b4a56866b9",
+      "Filename": "pool/main/liba/libandroid-selinux/libandroid-selinux_14.0.0.11-2_aarch64.deb",
+      "Size": "59252",
+      "SHA256": "bd12262a7adbad8b827a9ac9d43576e9eb5ecf419abb5ba4cc4ba48a20b6b7b7",
       "Depends": "pcre2"
     },
     {
@@ -360,11 +361,11 @@
     },
     {
       "Package": "libblkid",
-      "Version": "2.42.4",
+      "Version": "2.42.4-1",
       "Architecture": "aarch64",
-      "Filename": "pool/main/libb/libblkid/libblkid_2.42.4_aarch64.deb",
-      "Size": "128848",
-      "SHA256": "4c4fcbf66b8c51e63ba5fae44a868bfb97520f504c8f8c31d4abdb7d07959513",
+      "Filename": "pool/main/libb/libblkid/libblkid_2.42.4-1_aarch64.deb",
+      "Size": "128812",
+      "SHA256": "2dd26b31c7f4c6a77841c6bd3df7ba9454b4ca616f3f3ed42272f3179b64871f",
       "Depends": "libandroid-posix-semaphore",
       "Breaks": "util-linux (<< 2.38.1-1)"
     },
@@ -397,20 +398,21 @@
     },
     {
       "Package": "libcap-ng",
-      "Version": "2:0.9.6",
+      "Version": "2:1.0",
       "Architecture": "aarch64",
-      "Filename": "pool/main/libc/libcap-ng/libcap-ng_2:0.9.6_aarch64.deb",
-      "Size": "57472",
-      "SHA256": "68e8e2a95e5ac061e40717654fe2014042d88bfa2b85455713ed992eb694f89d"
+      "Filename": "pool/main/libc/libcap-ng/libcap-ng_2:1.0_aarch64.deb",
+      "Size": "62672",
+      "SHA256": "9441032cee44d798048497c45aa9a9bc0a6225f5d8367b3d5b832d6da341239a"
     },
     {
       "Package": "libcurl",
-      "Version": "8.23.0",
+      "Version": "8.24.0-1",
       "Architecture": "aarch64",
-      "Filename": "pool/main/libc/libcurl/libcurl_8.23.0_aarch64.deb",
-      "Size": "1043340",
-      "SHA256": "2011bb9709261bb3d5ecaa6672faa333be14cf48ad4af37031e3e365309557ac",
-      "Depends": "libnghttp2, libnghttp3, libngtcp2, libssh2, openssl (>= 1:3.2.1-1), zlib",
+      "Filename": "pool/main/libc/libcurl/libcurl_8.24.0-1_aarch64.deb",
+      "Size": "1057284",
+      "SHA256": "b3c1eda3d9a32abeb81086e795cddfb61d97158d3fa167b894718922e29179e0",
+      "Depends": "libnghttp2, libnghttp3, libngtcp2 (>= 1.26.0-1), libssh2, openssl (>= 1:4.1.1), zlib, zstd",
+      "Pre-Depends": "openssl (>= 1:4.1.1)",
       "Conflicts": "apt (<< 1.4.8-8)",
       "Breaks": "libcurl-dev"
     },
@@ -445,39 +447,39 @@
     },
     {
       "Package": "libexpat",
-      "Version": "2.10.0",
+      "Version": "2.11.0",
       "Architecture": "aarch64",
-      "Filename": "pool/main/libe/libexpat/libexpat_2.10.0_aarch64.deb",
-      "Size": "102436",
-      "SHA256": "0e4411f01f6fb664f3f04f9420289472f9afc30db01ea1c5d1e57fd9fa2354be",
+      "Filename": "pool/main/libe/libexpat/libexpat_2.11.0_aarch64.deb",
+      "Size": "106144",
+      "SHA256": "ac744cb7cd047997da4410ca11d356ca9c952aa474b14a0032414d5677e0fbf1",
       "Breaks": "libexpat-dev"
     },
     {
       "Package": "libffi",
-      "Version": "3.8.0",
+      "Version": "3.8.3",
       "Architecture": "aarch64",
-      "Filename": "pool/main/libf/libffi/libffi_3.8.0_aarch64.deb",
-      "Size": "37592",
-      "SHA256": "4f255badf74cd31f6a2801c17fa1444199c84c834b517b7c843e2fe9ebe91d77",
+      "Filename": "pool/main/libf/libffi/libffi_3.8.3_aarch64.deb",
+      "Size": "38160",
+      "SHA256": "b02d4d1ce52c70c621f2c550d4b79b465b5ab4b89a0f29719657ccef946de73b",
       "Breaks": "libffi-dev"
     },
     {
       "Package": "libgcrypt",
-      "Version": "1.12.4",
+      "Version": "1.12.5",
       "Architecture": "aarch64",
-      "Filename": "pool/main/libg/libgcrypt/libgcrypt_1.12.4_aarch64.deb",
-      "Size": "513340",
-      "SHA256": "806d8ae1e2b6d41037b94e95736f9709672cac052b133241fa9a18f70e7c432e",
+      "Filename": "pool/main/libg/libgcrypt/libgcrypt_1.12.5_aarch64.deb",
+      "Size": "515120",
+      "SHA256": "19dee7e1f3ca311bdda80a5c2ef01feaeb2b081046a1f840df976200f56bba23",
       "Depends": "libgpg-error",
       "Breaks": "libgcrypt-dev"
     },
     {
       "Package": "libgit2",
-      "Version": "1.9.7",
+      "Version": "2.0.0",
       "Architecture": "aarch64",
-      "Filename": "pool/main/libg/libgit2/libgit2_1.9.7_aarch64.deb",
-      "Size": "721736",
-      "SHA256": "bfcc4d08b898e6b9e200242b7a1ad88582a38ff0bfbbd4398e41137d8dfcc2c0",
+      "Filename": "pool/main/libg/libgit2/libgit2_2.0.0_aarch64.deb",
+      "Size": "786120",
+      "SHA256": "d2b393a67e98869ee04eca41415b35bca4ed6cfa31236b01f9ebe05eaa5789b8",
       "Depends": "libssh2, openssl, pcre2, zlib",
       "Breaks": "libgit2-dev"
     },
@@ -493,11 +495,11 @@
     },
     {
       "Package": "libgnutls",
-      "Version": "3.8.13-1",
+      "Version": "3.8.14",
       "Architecture": "aarch64",
-      "Filename": "pool/main/libg/libgnutls/libgnutls_3.8.13-1_aarch64.deb",
-      "Size": "776696",
-      "SHA256": "eb12f2cf82923caf288edd99bc4c19a9dd0cf1de4a03855ff4457a1bbdae146d",
+      "Filename": "pool/main/libg/libgnutls/libgnutls_3.8.14_aarch64.deb",
+      "Size": "780168",
+      "SHA256": "bbbf782408c4e006fab1267e75ad1f1380ecffba1075c830362566b2a6dd77f5",
       "Depends": "libc++, libgmp, libnettle, ca-certificates, libidn2, libtasn1, libunbound, libunistring, p11-kit, zlib",
       "Breaks": "libgnutls-dev"
     },
@@ -531,20 +533,20 @@
     },
     {
       "Package": "liblz4",
-      "Version": "1.11.1",
+      "Version": "1.12.0",
       "Architecture": "aarch64",
-      "Filename": "pool/main/libl/liblz4/liblz4_1.11.1_aarch64.deb",
-      "Size": "93908",
-      "SHA256": "314d1a014f74f667122afd5e6b5d7541fbb60fab9e28086382568f8140b523ed",
+      "Filename": "pool/main/libl/liblz4/liblz4_1.12.0_aarch64.deb",
+      "Size": "114272",
+      "SHA256": "b7798db45541b223480d2552dd7ab4b7408788d12b82322c572e129ef5a3928b",
       "Breaks": "liblz4-dev"
     },
     {
       "Package": "liblzma",
-      "Version": "5.8.4",
+      "Version": "5.8.5",
       "Architecture": "aarch64",
-      "Filename": "pool/main/libl/liblzma/liblzma_5.8.4_aarch64.deb",
-      "Size": "194796",
-      "SHA256": "44e95e6e60dddb3705e60a344a4f009a1085a210797342b721eaff41b44033c0",
+      "Filename": "pool/main/libl/liblzma/liblzma_5.8.5_aarch64.deb",
+      "Size": "197984",
+      "SHA256": "941f2d822b81dd649ff921d14c024f7823ae55d9ddb085292634a9eb430b0de7",
       "Breaks": "liblzma-dev"
     },
     {
@@ -567,11 +569,11 @@
     },
     {
       "Package": "libmount",
-      "Version": "2.42.4",
+      "Version": "2.42.4-1",
       "Architecture": "aarch64",
-      "Filename": "pool/main/libm/libmount/libmount_2.42.4_aarch64.deb",
-      "Size": "158848",
-      "SHA256": "d8fa69ff2f108666e42c95fab09fbcc730a81eec02fe976cba302925f21bf51a",
+      "Filename": "pool/main/libm/libmount/libmount_2.42.4-1_aarch64.deb",
+      "Size": "158844",
+      "SHA256": "d4921bafa4d1a5a51b83e11346ac03236e1b2bcb193d8e0ee2d017b0bda0afd9",
       "Depends": "libblkid, libsmartcols"
     },
     {
@@ -596,29 +598,31 @@
     },
     {
       "Package": "libnghttp2",
-      "Version": "1.71.0",
+      "Version": "1.72.0",
       "Architecture": "aarch64",
-      "Filename": "pool/main/libn/libnghttp2/libnghttp2_1.71.0_aarch64.deb",
-      "Size": "96396",
-      "SHA256": "ae33e7b21e0636be8686b9b13a20e31267f047f69cb26b4befd70c9a9bae221e",
+      "Filename": "pool/main/libn/libnghttp2/libnghttp2_1.72.0_aarch64.deb",
+      "Size": "97964",
+      "SHA256": "59107923beae72abd5f11fed7172b427e107aa9bff83e9a484ce68a49a1e1043",
       "Breaks": "libnghttp2-dev"
     },
     {
       "Package": "libnghttp3",
-      "Version": "1.19.0",
+      "Version": "1.20.0",
       "Architecture": "aarch64",
-      "Filename": "pool/main/libn/libnghttp3/libnghttp3_1.19.0_aarch64.deb",
-      "Size": "69948",
-      "SHA256": "8bb6fa31f9281cd48047ec9a571cadf153538f5b38f0203ad7a4e221344b14a6"
+      "Filename": "pool/main/libn/libnghttp3/libnghttp3_1.20.0_aarch64.deb",
+      "Size": "73060",
+      "SHA256": "92a887d0df5ad3a725dd79d6c7c24319ca47b8e1c3d33539136bccaac17b4cfa"
     },
     {
       "Package": "libngtcp2",
-      "Version": "1.26.0",
+      "Version": "1.27.1",
       "Architecture": "aarch64",
-      "Filename": "pool/main/libn/libngtcp2/libngtcp2_1.26.0_aarch64.deb",
-      "Size": "175116",
-      "SHA256": "8225ecde58104ef5aa234fa54a1bea5051a8a9ef2937e5ba996b3e8dda68c8eb",
-      "Depends": "openssl"
+      "Filename": "pool/main/libn/libngtcp2/libngtcp2_1.27.1_aarch64.deb",
+      "Size": "179484",
+      "SHA256": "a5a6697fb3c4f7b69fd56f389f7a833ded929fffd49f28552c9564e7d735c493",
+      "Depends": "openssl (>= 1:4.1.1)",
+      "Pre-Depends": "openssl (>= 1:4.1.1)",
+      "Breaks": "libcurl (<< 8.24.0-1), libunbound (<< 1.26.3-1)"
     },
     {
       "Package": "libnpth",
@@ -650,22 +654,23 @@
     },
     {
       "Package": "libsmartcols",
-      "Version": "2.42.4",
+      "Version": "2.42.4-1",
       "Architecture": "aarch64",
-      "Filename": "pool/main/libs/libsmartcols/libsmartcols_2.42.4_aarch64.deb",
-      "Size": "103904",
-      "SHA256": "ee0bed102b2262e443d7f54c78f672b8c11cb0f78b982ed093dd92e73a683e84",
+      "Filename": "pool/main/libs/libsmartcols/libsmartcols_2.42.4-1_aarch64.deb",
+      "Size": "103916",
+      "SHA256": "be2afa390efbf26cc5a6329193b7f9a07ca49994ffe2db51e08aa5c131ea573f",
       "Depends": "libandroid-posix-semaphore",
       "Breaks": "util-linux (<< 2.38.1-1)"
     },
     {
       "Package": "libssh2",
-      "Version": "1.11.1-2",
+      "Version": "1.11.1-3",
       "Architecture": "aarch64",
-      "Filename": "pool/main/libs/libssh2/libssh2_1.11.1-2_aarch64.deb",
-      "Size": "219220",
-      "SHA256": "1add4e0a926b848814e7e2f1817ea28b123c54cabd5bbc4e5cfd65291cbad84e",
-      "Depends": "openssl, zlib",
+      "Filename": "pool/main/libs/libssh2/libssh2_1.11.1-3_aarch64.deb",
+      "Size": "219300",
+      "SHA256": "7116d89d473ea508412204f9ee3cb318274bacd96b49218b3d4193778aa3e0f8",
+      "Depends": "openssl (>= 1:4.1.1), zlib",
+      "Pre-Depends": "openssl (>= 1:4.1.1)",
       "Breaks": "libssh2-dev"
     },
     {
@@ -686,12 +691,13 @@
     },
     {
       "Package": "libunbound",
-      "Version": "1.26.2",
+      "Version": "1.26.3-1",
       "Architecture": "aarch64",
-      "Filename": "pool/main/libu/libunbound/libunbound_1.26.2_aarch64.deb",
-      "Size": "388384",
-      "SHA256": "0eb26a2c0a3f4c80cf11350b4dee4f53f1d154b58bf76555ee13255213178571",
-      "Depends": "libevent, libnghttp2, libngtcp2, openssl, resolv-conf",
+      "Filename": "pool/main/libu/libunbound/libunbound_1.26.3-1_aarch64.deb",
+      "Size": "387712",
+      "SHA256": "6fd0741aa74f98c2e78fb9bca1863ff8d91697b1eb7d3f433ea2abf0e0800aad",
+      "Depends": "libevent, libnghttp2, libngtcp2 (>= 1.26.0-1), openssl (>= 1:4.1.1), resolv-conf",
+      "Pre-Depends": "openssl (>= 1:4.1.1)",
       "Breaks": "unbound (<< 1.17.1-1)"
     },
     {
@@ -706,11 +712,11 @@
     },
     {
       "Package": "libuuid",
-      "Version": "2.42.4",
+      "Version": "2.42.4-1",
       "Architecture": "aarch64",
-      "Filename": "pool/main/libu/libuuid/libuuid_2.42.4_aarch64.deb",
-      "Size": "15456",
-      "SHA256": "ecbaab0afd7f4c2c84d687c8e4ba46794d71001866efc261a7015f663eec4e85",
+      "Filename": "pool/main/libu/libuuid/libuuid_2.42.4-1_aarch64.deb",
+      "Size": "15464",
+      "SHA256": "2ca3f3f53dbd7d6639d65c57112e1aaaa9a9a54f5aa3d04764313cac2a330310",
       "Depends": "libandroid-posix-semaphore",
       "Breaks": "libuuid-dev"
     },
@@ -734,38 +740,38 @@
     },
     {
       "Package": "nano",
-      "Version": "9.3",
+      "Version": "9.4",
       "Architecture": "aarch64",
-      "Filename": "pool/main/n/nano/nano_9.3_aarch64.deb",
-      "Size": "242372",
-      "SHA256": "0b1c4199f8b90f9fdfd0741b5f291c655e9b687a7dfad8bbfa4892c7146ef24f",
+      "Filename": "pool/main/n/nano/nano_9.4_aarch64.deb",
+      "Size": "243436",
+      "SHA256": "d65bdc78bd9e6aef6658c506257d492bb091e791569efc19a219a3a669f5c91d",
       "Depends": "libandroid-support, ncurses, libmagic"
     },
     {
       "Package": "ncurses",
-      "Version": "6.6.20260307+really6.5.20250830",
+      "Version": "6.6.20260307+really6.5.20250830-1",
       "Architecture": "aarch64",
-      "Filename": "pool/main/n/ncurses/ncurses_6.6.20260307+really6.5.20250830_aarch64.deb",
-      "Size": "557792",
-      "SHA256": "f44bbfdc3d42ec0217bffa978309390e59cea5a48a9a83226d4a496c42ad0b99",
+      "Filename": "pool/main/n/ncurses/ncurses_6.6.20260307+really6.5.20250830-1_aarch64.deb",
+      "Size": "557912",
+      "SHA256": "117239b4b6c9b759c558ef59951084213645a247d6cb3069288e3d76d8a61d57",
       "Breaks": "ncurses-dev, ncurses-utils (<< 6.1.20190511-4)"
     },
     {
       "Package": "ncurses-utils",
-      "Version": "6.6.20260307+really6.5.20250830",
+      "Version": "6.6.20260307+really6.5.20250830-1",
       "Architecture": "aarch64",
-      "Filename": "pool/main/n/ncurses-utils/ncurses-utils_6.6.20260307+really6.5.20250830_aarch64.deb",
-      "Size": "89000",
-      "SHA256": "6fc33807c23594a2c085780924b87b348b389c6c778588c8f59d8f6669f17d20",
-      "Depends": "ncurses (= 6.6.20260307+really6.5.20250830)"
+      "Filename": "pool/main/n/ncurses-utils/ncurses-utils_6.6.20260307+really6.5.20250830-1_aarch64.deb",
+      "Size": "89156",
+      "SHA256": "588d65fc13c0f317f6daf52036fc1788e5508e3cb0d690ab86d81a47f702a1ee",
+      "Depends": "ncurses (= 6.6.20260307+really6.5.20250830-1)"
     },
     {
       "Package": "net-tools",
-      "Version": "2.10.0-1",
+      "Version": "2.10.0-2",
       "Architecture": "aarch64",
-      "Filename": "pool/main/n/net-tools/net-tools_2.10.0-1_aarch64.deb",
-      "Size": "118432",
-      "SHA256": "9dc39d550b7d6b447651f701149d6919c85cff69bf5951134d787d89386199d7"
+      "Filename": "pool/main/n/net-tools/net-tools_2.10.0-2_aarch64.deb",
+      "Size": "118624",
+      "SHA256": "b77a601fa6e35cf57599ce9a9d4159880231a02d0347a39c7d876ae6fc368315"
     },
     {
       "Package": "oniguruma",
@@ -777,43 +783,53 @@
     },
     {
       "Package": "openssh",
-      "Version": "10.6p2",
+      "Version": "10.7p2",
       "Architecture": "aarch64",
-      "Filename": "pool/main/o/openssh/openssh_10.6p2_aarch64.deb",
-      "Size": "969908",
-      "SHA256": "e5db7ee07fe619eec9044f2cd29d7ca49f5ff4c0b5a1dbcdcccfbcb3849077d8",
+      "Filename": "pool/main/o/openssh/openssh_10.7p2_aarch64.deb",
+      "Size": "1020716",
+      "SHA256": "d2910a558e4e7fd0858b5f749b2f3541f73b062fb0e77fc88f1600f059d9a94d",
       "Depends": "krb5, ldns, libandroid-support, libedit, openssh-sftp-server, openssl, termux-auth, zlib",
       "Conflicts": "dropbear"
     },
     {
       "Package": "openssh-sftp-server",
-      "Version": "10.6p2",
+      "Version": "10.7p2",
       "Architecture": "aarch64",
-      "Filename": "pool/main/o/openssh-sftp-server/openssh-sftp-server_10.6p2_aarch64.deb",
-      "Size": "56648",
-      "SHA256": "8949dd61e19949f8787e196e8e2edc1c4adeb5458fa521930aa972d571260496",
+      "Filename": "pool/main/o/openssh-sftp-server/openssh-sftp-server_10.7p2_aarch64.deb",
+      "Size": "58396",
+      "SHA256": "fdca36e65d2dfb1444a3ae5dea5cd7db0c0162218a87edcf4da04f67014b82ba",
       "Depends": "libandroid-support",
       "Breaks": "openssh (<= 9.9p2-1)"
     },
     {
       "Package": "openssl",
-      "Version": "1:3.6.5",
+      "Version": "1:4.1.1",
       "Architecture": "aarch64",
-      "Filename": "pool/main/o/openssl/openssl_1:3.6.5_aarch64.deb",
-      "Size": "2482764",
-      "SHA256": "a2fb7856875e63ef6b90442752e05974813372c3ca86d2513a78ea43c67a0f8b",
-      "Depends": "ca-certificates, zlib",
+      "Filename": "pool/main/o/openssl/openssl_1:4.1.1_aarch64.deb",
+      "Size": "2540828",
+      "SHA256": "7fc9cc8ce4e8212cabb70d782dbfdebffab1a42a5f9aee15b706be19e51a5368",
+      "Depends": "ca-certificates, openssl3, zlib",
+      "Pre-Depends": "openssl3",
       "Conflicts": "libcurl (<< 7.61.0-1)",
       "Breaks": "openssl-tool (<< 1.1.1b-1), openssl-dev"
     },
     {
       "Package": "openssl-tool",
-      "Version": "1:3.6.5",
+      "Version": "1:4.1.1",
       "Architecture": "aarch64",
-      "Filename": "pool/main/o/openssl-tool/openssl-tool_1:3.6.5_aarch64.deb",
-      "Size": "278628",
-      "SHA256": "91b6fd0e86f2585447a44c42a496e8c4da364ff3d7b13bec236a7e65be108109",
-      "Depends": "openssl (= 1:3.6.5)"
+      "Filename": "pool/main/o/openssl-tool/openssl-tool_1:4.1.1_aarch64.deb",
+      "Size": "284900",
+      "SHA256": "9922a192080e229a2c0a155af4adf19564c6dbf75019ecfe7a2aabef07612492",
+      "Depends": "openssl (= 1:4.1.1)"
+    },
+    {
+      "Package": "openssl3",
+      "Version": "3.6.5",
+      "Architecture": "aarch64",
+      "Filename": "pool/main/o/openssl3/openssl3_3.6.5_aarch64.deb",
+      "Size": "2482728",
+      "SHA256": "8efc6eb4dc623d669ede8da9c05a52e263ea676d394cc6560cfade0d55ffdcf4",
+      "Depends": "ca-certificates, zlib"
     },
     {
       "Package": "p11-kit",
@@ -834,11 +850,11 @@
     },
     {
       "Package": "pcre2",
-      "Version": "10.49",
+      "Version": "10.50",
       "Architecture": "aarch64",
-      "Filename": "pool/main/p/pcre2/pcre2_10.49_aarch64.deb",
-      "Size": "1001320",
-      "SHA256": "c27995e5f52b8ecc9b8b3e662eb08e49f82a18bfd3f34343936acc7b23964724",
+      "Filename": "pool/main/p/pcre2/pcre2_10.50_aarch64.deb",
+      "Size": "1096116",
+      "SHA256": "969ac071b689f7b18aff3443270be8ad87d10c55378de7d0acae86399fb292ee",
       "Breaks": "pcre2-dev"
     },
     {
@@ -872,28 +888,28 @@
     },
     {
       "Package": "resolv-conf",
-      "Version": "1.3",
-      "Architecture": "aarch64",
-      "Filename": "pool/main/r/resolv-conf/resolv-conf_1.3_aarch64.deb",
-      "Size": "976",
-      "SHA256": "ab541abac8e0c81709cd7ca4a02bcfa0d60ba1f4bfe7fd6dce4a694a4a9dfffa"
+      "Version": "1.3-1",
+      "Architecture": "all",
+      "Filename": "pool/main/r/resolv-conf/resolv-conf_1.3-1_all.deb",
+      "Size": "1012",
+      "SHA256": "0305ab0dfde3fdc5adafb673f4b920d20f4532a19cbfa9981429e2428601e974"
     },
     {
       "Package": "ripgrep",
-      "Version": "15.2.0",
+      "Version": "16.0.0",
       "Architecture": "aarch64",
-      "Filename": "pool/main/r/ripgrep/ripgrep_15.2.0_aarch64.deb",
-      "Size": "1216572",
-      "SHA256": "38e28bc297000517b24702568a483eca7dc3323eb6bdccc9033f031776bdcc6c",
+      "Filename": "pool/main/r/ripgrep/ripgrep_16.0.0_aarch64.deb",
+      "Size": "1244464",
+      "SHA256": "b24d44fd66baf62aeee78c12fabe9dcac6424add0daa271645312d4276be9f59",
       "Depends": "pcre2"
     },
     {
       "Package": "rsync",
-      "Version": "3.5.2",
+      "Version": "3.5.3",
       "Architecture": "aarch64",
-      "Filename": "pool/main/r/rsync/rsync_3.5.2_aarch64.deb",
-      "Size": "307496",
-      "SHA256": "0c11ba7ac2099a637bf70474de8be17b2da78f7b8d7bbfe742ddeabc2e94b7f5",
+      "Filename": "pool/main/r/rsync/rsync_3.5.3_aarch64.deb",
+      "Size": "335428",
+      "SHA256": "7e2ceeb3b2dd662d64a43ab0cc4e836937dc5c0a58701ea1e86e010696d17d01",
       "Depends": "libiconv, libidn2, liblz4, libpopt, openssh | dropbear, openssl, openssl-tool, xxhash, zlib, zstd"
     },
     {
@@ -933,20 +949,20 @@
     },
     {
       "Package": "termux-api",
-      "Version": "0.60.0",
+      "Version": "0.60.1",
       "Architecture": "aarch64",
-      "Filename": "pool/main/t/termux-api/termux-api_0.60.0_aarch64.deb",
-      "Size": "30112",
-      "SHA256": "b83c85e0b8f345ac4e99dd09698a8077712c85a736652bb38465cd0f2ed0a8ae",
+      "Filename": "pool/main/t/termux-api/termux-api_0.60.1_aarch64.deb",
+      "Size": "30136",
+      "SHA256": "93116d8cee1b5f69684c94cf936082b0ef0080310012dbda91405161e30fd4cc",
       "Depends": "bash, util-linux, termux-am (>= 0.8.0)"
     },
     {
       "Package": "termux-auth",
-      "Version": "1.5.0-1",
+      "Version": "1.5.0-2",
       "Architecture": "aarch64",
-      "Filename": "pool/main/t/termux-auth/termux-auth_1.5.0-1_aarch64.deb",
-      "Size": "6996",
-      "SHA256": "917f431ae85368deccf3a859e66fa9c9e99d354a0e948fc5ba174ce0359b37a9",
+      "Filename": "pool/main/t/termux-auth/termux-auth_1.5.0-2_aarch64.deb",
+      "Size": "6924",
+      "SHA256": "fd6e58b9f611fb7cea351b3f4cfc0f158accf5693760c6b2571bf7ae3263932b",
       "Depends": "openssl",
       "Breaks": "termux-auth-dev"
     },
@@ -968,11 +984,11 @@
     },
     {
       "Package": "termux-keyring",
-      "Version": "3.14",
+      "Version": "3.15",
       "Architecture": "all",
-      "Filename": "pool/main/t/termux-keyring/termux-keyring_3.14_all.deb",
-      "Size": "44992",
-      "SHA256": "ff25fc1fa648552ec1349b30f825b983aa65555c1f3bbec87a955dbf189983bb"
+      "Filename": "pool/main/t/termux-keyring/termux-keyring_3.15_all.deb",
+      "Size": "47704",
+      "SHA256": "4e0105175ac08308cff21b47af4419b82c169bef51e524204c4a7e27ac9055bd"
     },
     {
       "Package": "termux-licenses",
@@ -995,11 +1011,11 @@
     },
     {
       "Package": "tmux",
-      "Version": "3.8",
+      "Version": "3.8a",
       "Architecture": "aarch64",
-      "Filename": "pool/main/t/tmux/tmux_3.8_aarch64.deb",
-      "Size": "449268",
-      "SHA256": "4f5c1c64fe3d99e0faec9aaa42ea17030509a29467c869032bafb8767c7aa88e",
+      "Filename": "pool/main/t/tmux/tmux_3.8a_aarch64.deb",
+      "Size": "450000",
+      "SHA256": "4bbd937372fc414d0c478dfce7c24de5ff583e8bac9e74c634d9af9ec3781c25",
       "Depends": "ncurses, libevent, libandroid-support, libandroid-glob, utf8proc"
     },
     {
@@ -1013,11 +1029,11 @@
     },
     {
       "Package": "unzip",
-      "Version": "6.0-10",
+      "Version": "6.0-11",
       "Architecture": "aarch64",
-      "Filename": "pool/main/u/unzip/unzip_6.0-10_aarch64.deb",
-      "Size": "117092",
-      "SHA256": "9e0b3320ff446d9989c048047a305c679b66f30b6fb4b04225a54821af37345b",
+      "Filename": "pool/main/u/unzip/unzip_6.0-11_aarch64.deb",
+      "Size": "116992",
+      "SHA256": "ec0d9f0413f7f0807544ae35dc45a0e651b91bcf0758c1ae5598a03321da01d4",
       "Depends": "libbz2"
     },
     {
@@ -1031,21 +1047,21 @@
     },
     {
       "Package": "util-linux",
-      "Version": "2.42.4",
+      "Version": "2.42.4-1",
       "Architecture": "aarch64",
-      "Filename": "pool/main/u/util-linux/util-linux_2.42.4_aarch64.deb",
-      "Size": "779936",
-      "SHA256": "c670b2ef280c2be220c720faff335da2e91de95deddaeffecd482392e4d781a1",
-      "Depends": "libandroid-glob, libandroid-posix-semaphore, libcap-ng, libsmartcols, ncurses, zlib",
+      "Filename": "pool/main/u/util-linux/util-linux_2.42.4-1_aarch64.deb",
+      "Size": "780428",
+      "SHA256": "6940ce428c49079d2541d83d79181981fdad3f97f8059e8b2e7714cc89420955",
+      "Depends": "libandroid-glob, libandroid-posix-semaphore, libcap-ng, libmount, libsmartcols, ncurses, zlib",
       "Breaks": "util-linux-dev"
     },
     {
       "Package": "wget",
-      "Version": "1.25.0-1",
+      "Version": "1.25.0-2",
       "Architecture": "aarch64",
-      "Filename": "pool/main/w/wget/wget_1.25.0-1_aarch64.deb",
-      "Size": "281248",
-      "SHA256": "f2631519e0b9add766a82b6fa9b294476bddb6cad9033c214c7575b5822a8bc4",
+      "Filename": "pool/main/w/wget/wget_1.25.0-2_aarch64.deb",
+      "Size": "281900",
+      "SHA256": "6d916d43df1bd3fb6d4cd4c7046dc5aafaa96d7f4c0bf7d288ceeea5bf1026ac",
       "Depends": "libandroid-support, libiconv, libidn2, libuuid, openssl, pcre2, zlib"
     },
     {
@@ -1058,12 +1074,12 @@
     },
     {
       "Package": "xz-utils",
-      "Version": "5.8.4",
+      "Version": "5.8.5",
       "Architecture": "aarch64",
-      "Filename": "pool/main/x/xz-utils/xz-utils_5.8.4_aarch64.deb",
-      "Size": "71352",
-      "SHA256": "c26e35d5393d4ad59d7bfbac93570d418996e69bc160458bee0e165844ae56e8",
-      "Depends": "liblzma (= 5.8.4)"
+      "Filename": "pool/main/x/xz-utils/xz-utils_5.8.5_aarch64.deb",
+      "Size": "71384",
+      "SHA256": "a072317e6bfcd3924c4d308c74913fc09662cbdc3c4772fe8aaf2e6b67cfc354",
+      "Depends": "liblzma (= 5.8.5)"
     },
     {
       "Package": "zip",
@@ -1085,11 +1101,11 @@
     },
     {
       "Package": "zsh",
-      "Version": "5.9.2-2",
+      "Version": "5.9.3-1",
       "Architecture": "aarch64",
-      "Filename": "pool/main/z/zsh/zsh_5.9.2-2_aarch64.deb",
-      "Size": "2015500",
-      "SHA256": "3f204ec0621c231b5f0c57ec7f37648652e6c89966e8627925e5c431ea896335",
+      "Filename": "pool/main/z/zsh/zsh_5.9.3-1_aarch64.deb",
+      "Size": "2024124",
+      "SHA256": "b53f90f505288db451b3d53b5e39ecf31ab61ddaffdd81d0caab0855980d006d",
       "Depends": "libandroid-support, libcap, ncurses, termux-tools, pcre2"
     },
     {
@@ -1103,14 +1119,14 @@
     },
     {
       "Package": "zstd",
-      "Version": "1.5.7-1",
+      "Version": "1.6.0",
       "Architecture": "aarch64",
-      "Filename": "pool/main/z/zstd/zstd_1.5.7-1_aarch64.deb",
-      "Size": "360488",
-      "SHA256": "e1b4a5113648da8de189620ba1fce74c48b2d0833d9043391b9a1c91fb606fd3",
+      "Filename": "pool/main/z/zstd/zstd_1.6.0_aarch64.deb",
+      "Size": "321312",
+      "SHA256": "c487af7d68664585cc5187330acc7a7a054614cb742fcbb1d8a62e214bb3368a",
       "Depends": "liblzma, zlib",
       "Breaks": "zstd-dev"
     }
   ],
-  "archive_sha256": "f4c2b224eaea40a40674bc38cdb94ae9658194b9b54504d3ecf8049e53389dbe"
+  "archive_sha256": "2c9a8d4ae89f736870e563dc48ae7847ad5de35b773091b5a7d90927fa0137bd"
 }

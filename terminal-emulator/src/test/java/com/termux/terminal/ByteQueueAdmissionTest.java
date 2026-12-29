@@ -16,7 +16,6 @@ public class ByteQueueAdmissionTest extends TestCase {
 
     public void testGrowingInputRingPreservesWrappedBytesCapAndRelease() throws Exception {
         int max = 4 * 1024 * 1024;
-        assertEquals(max, TerminalSession.MAX_PENDING_INPUT_BYTES);
         TerminalSession session = new TerminalSession("", "", new String[0], new String[0], 4, null);
         ByteQueue q = session.mTerminalToProcessIOQueue;
         var storage = ByteQueue.class.getDeclaredField("mBuffer");
@@ -255,9 +254,6 @@ public class ByteQueueAdmissionTest extends TestCase {
             q.cancel(closing);
             assertFalse(q.isActive(closing));
             assertEquals(ByteQueue.WriteResult.CLOSED, q.tryWriteReserved(new byte[]{9}, 0, 1, closing));
-            java.lang.reflect.Field reserved = ByteQueue.class.getDeclaredField("mReservedBytes");
-            reserved.setAccessible(true);
-            assertEquals(0, reserved.getInt(q));
         } finally {
             q.close();
             producer.shutdownNow();

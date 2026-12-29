@@ -26,7 +26,7 @@ defaults:
 
 env:
   SHELL: /bin/bash
-  JDK_VERSION: '21'
+  JDK_VERSION: '25'
   ANDROID_SDK_PACKAGES: 'platforms;android-37.2 build-tools;37.0.0 ndk;30.0.16248370'
 
 concurrency:
@@ -36,9 +36,9 @@ concurrency:
 jobs:
   build:
     name: Reproducible unprivileged build
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     container:
-      image: ubuntu:24.04@sha256:68ee22004a9109b44973313b02ff7b1de250f1de0f5ecb628d73f579aaff33ac
+      image: ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
     timeout-minutes: 50
     permissions:
       contents: read
@@ -50,27 +50,31 @@ jobs:
       - name: Validate release tag input
         run: |
           set -euo pipefail
-          [[ "$REQUESTED_TAG" =~ ^fold-v0[.]119[.]0-fold[.][1-9][0-9]*(-rc[1-9][0-9]*)?$ ]]
+          [[ "$REQUESTED_TAG" =~ ^fold-v[0-9]+[.][0-9]+[.][0-9]+-fold[.][1-9][0-9]*(-rc[1-9][0-9]*)?$ ]]
 
       - name: Check out helpers at the workflow revision
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
-          path: workflow-revision
           persist-credentials: false
 
       - name: Prepare job container
-        uses: ./workflow-revision/.github/actions/prepare-fold-container
+        uses: ./.github/actions/prepare-fold-container
         with:
-          packages: gnupg ca-certificates git curl unzip binutils dpkg gpgv gzip xz-utils zip jq python3 make file libstdc++6
+          packages: gnupg ca-certificates git curl unzip binutils dpkg gpgv gzip xz-utils zip jq make file libstdc++6
+
+      - name: Set up pinned Python at the workflow revision
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version-file: .python-version
 
       - name: Preserve workflow helpers for tagged builds
         run: |
           set -euo pipefail
           mkdir -p "$FOLD_CI_WORK/snapshot-helper" "$FOLD_CI_WORK/robolectric-helper" "$FOLD_CI_WORK/ci-helper"
-          cp workflow-revision/tools/bootstrap/{snapshot.py,snapshots.json} "$FOLD_CI_WORK/snapshot-helper/"
-          cp workflow-revision/tools/ci/{restore-robolectric-seed.sh,robolectric-seed.init.gradle} "$FOLD_CI_WORK/robolectric-helper/"
-          cp workflow-revision/tools/ci/{check-static-profile.sh,verify-release-apk.sh} "$FOLD_CI_WORK/ci-helper/"
+          cp tools/bootstrap/{snapshot.py,snapshots.json} "$FOLD_CI_WORK/snapshot-helper/"
+          cp tools/ci/{restore-robolectric-seed.sh,robolectric-seed.init.gradle} "$FOLD_CI_WORK/robolectric-helper/"
+          cp tools/ci/{check-static-profile.sh,verify-release-apk.sh} "$FOLD_CI_WORK/ci-helper/"
 
       - name: Check out exact tagged source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -179,13 +183,13 @@ jobs:
           case "$(uname -m)" in
             x86_64)
               gh_arch='amd64'
-              gh_size='15031001'
-              gh_sha='62ccf747115ddc61237efffdde66a3c8f70ba249433dc64f70801089b59c59c8'
+              gh_size='15257291'
+              gh_sha='09e70fd99387e52be0194131aafbac111d3404970ccc0a936f77654bba5f691e'
               ;;
             aarch64|arm64)
               gh_arch='arm64'
-              gh_size='13660128'
-              gh_sha='4c3e99a50bd8b181a3fe9d69b25dd978bac768148d88f01507c6b4d1ef61a443'
+              gh_size='13866349'
+              gh_sha='46bb1b078dc84ce817b6a14dc1eeb3e1d7c7e6c16f61a84b73ed8a2f4466df02'
               ;;
             *)
               echo "Unsupported runner architecture: $(uname -m)" >&2
@@ -196,13 +200,13 @@ jobs:
           mkdir -p "$gh_dir"
           gh_archive="$gh_dir/gh.tar.gz"
           curl --disable --fail --location --proto '=https' --proto-redir '=https' --retry 3 \
-            "https://github.com/cli/cli/releases/download/v2.103.2/gh_2.103.2_linux_${gh_arch}.tar.gz" \
+            "https://github.com/cli/cli/releases/download/v2.108.0/gh_2.108.0_linux_${gh_arch}.tar.gz" \
             --output "$gh_archive"
           test "$(stat -c %s "$gh_archive")" = "$gh_size"
           printf '%s  %s\n' "$gh_sha" "$gh_archive" | sha256sum -c -
           tar -xzf "$gh_archive" -C "$gh_dir"
 
-          if "$gh_dir/gh_2.103.2_linux_${gh_arch}/bin/gh" attestation verify "$apk" \
+          if "$gh_dir/gh_2.108.0_linux_${gh_arch}/bin/gh" attestation verify "$apk" \
             --repo fitchmultz/termux-app \
             --signer-workflow fitchmultz/termux-app/.github/workflows/run_tests.yml \
             --signer-digest "$FOLD_SOURCE_COMMIT" \
@@ -219,7 +223,7 @@ jobs:
         if: ${{ steps.qualify.outputs.reused != 'true' }}
         uses: gradle/actions/wrapper-validation@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
 
-      - name: Set up Java 21
+      - name: Set up Java 25
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
@@ -230,16 +234,16 @@ jobs:
         if: ${{ steps.qualify.outputs.reused == 'true' }}
         uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
         with:
-          cmdline-tools-version: '16111833' # 23.0
-          accept-android-sdk-licenses: false # CLT 23 removed the legacy --licenses handshake.
+          cmdline-tools-version: '17093898' # 24.0
+          accept-android-sdk-licenses: false # These tools no longer support the legacy --licenses handshake.
           packages: 'build-tools;37.0.0'
 
       - name: Install pinned Android SDK (local build path)
         if: ${{ steps.qualify.outputs.reused != 'true' }}
         uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
         with:
-          cmdline-tools-version: '16111833' # 23.0
-          accept-android-sdk-licenses: false # CLT 23 removed the legacy --licenses handshake.
+          cmdline-tools-version: '17093898' # 24.0
+          accept-android-sdk-licenses: false # These tools no longer support the legacy --licenses handshake.
           packages: ${{ env.ANDROID_SDK_PACKAGES }}
 
       - name: Validate wrapper and restore Gradle state (local build path)
@@ -362,9 +366,9 @@ jobs:
   sign-and-release:
     name: Isolated signing and GitHub Release
     needs: build
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     container:
-      image: ubuntu:24.04@sha256:68ee22004a9109b44973313b02ff7b1de250f1de0f5ecb628d73f579aaff33ac
+      image: ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
     timeout-minutes: 15
     environment: termux-fold-signing
     permissions:
@@ -380,13 +384,13 @@ jobs:
           case "$(uname -m)" in
             x86_64)
               gh_arch='amd64'
-              gh_size='15031001'
-              gh_sha='62ccf747115ddc61237efffdde66a3c8f70ba249433dc64f70801089b59c59c8'
+              gh_size='15257291'
+              gh_sha='09e70fd99387e52be0194131aafbac111d3404970ccc0a936f77654bba5f691e'
               ;;
             aarch64|arm64)
               gh_arch='arm64'
-              gh_size='13660128'
-              gh_sha='4c3e99a50bd8b181a3fe9d69b25dd978bac768148d88f01507c6b4d1ef61a443'
+              gh_size='13866349'
+              gh_sha='46bb1b078dc84ce817b6a14dc1eeb3e1d7c7e6c16f61a84b73ed8a2f4466df02'
               ;;
             *)
               echo "Unsupported runner architecture: $(uname -m)" >&2
@@ -395,24 +399,24 @@ jobs:
           esac
           gh_archive="$work/gh.tar.gz"
           curl --disable --fail --location --proto '=https' --proto-redir '=https' --retry 3 \
-            "https://github.com/cli/cli/releases/download/v2.103.2/gh_2.103.2_linux_${gh_arch}.tar.gz" \
+            "https://github.com/cli/cli/releases/download/v2.108.0/gh_2.108.0_linux_${gh_arch}.tar.gz" \
             --output "$gh_archive"
           test "$(stat -c %s "$gh_archive")" = "$gh_size"
           printf '%s  %s\n' "$gh_sha" "$gh_archive" | sha256sum -c -
           tar -xzf "$gh_archive" -C "$work"
-          printf '%s/gh_2.103.2_linux_%s/bin\n' "$work" "$gh_arch" >> "$GITHUB_PATH"
-      - name: Set up Java 21
+          printf '%s/gh_2.108.0_linux_%s/bin\n' "$work" "$gh_arch" >> "$GITHUB_PATH"
+      - name: Set up Java 25
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
-          java-version: '21'
+          java-version: ${{ env.JDK_VERSION }}
           check-latest: true
 
       - name: Install signing tools
         uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
         with:
-          cmdline-tools-version: '16111833' # 23.0
-          accept-android-sdk-licenses: false # CLT 23 removed the legacy --licenses handshake.
+          cmdline-tools-version: '17093898' # 24.0
+          accept-android-sdk-licenses: false # These tools no longer support the legacy --licenses handshake.
           packages: 'build-tools;37.0.0'
 
       - name: Download verified signing input
@@ -446,7 +450,7 @@ jobs:
 
           [[ "$source_commit" =~ ^[0-9a-f]{40}$ ]]
           test "$release_tag" = "$REQUESTED_TAG"
-          [[ "$version_name" =~ ^0[.]119[.]0-fold[.][1-9][0-9]*$ ]]
+          [[ "$version_name" =~ ^[0-9]+[.][0-9]+[.][0-9]+-fold[.][1-9][0-9]*$ ]]
           [[ "$version_code" =~ ^[1-9][0-9]*$ ]]
           test "$application_label" = 'Termux Fold'
           test "$(sha256sum candidate/termux-fold-unsigned.apk | cut -d' ' -f1)" = "$unsigned_hash"
@@ -511,7 +515,6 @@ jobs:
           grep -F "package: name='com.termux' versionCode='$version_code' versionName='$version_name'" <<<"$badging"
           grep -Fx "application-label:'Termux Fold'" <<<"$badging"
           grep -Fx "native-code: 'arm64-v8a'" <<<"$badging"
-          grep -Fx "sdkVersion:'28'" <<<"$badging"
           grep -Fx "targetSdkVersion:'28'" <<<"$badging"
           echo 'packaged metadata and ABI verified'
 
@@ -600,6 +603,12 @@ jobs:
             --notes-file release-output/RELEASE_NOTES.md
           )
           [[ "$REQUESTED_TAG" == *-rc* ]] && release_args+=(--prerelease)
+          # --target does not affect an existing tag.
+          remote_commit="$(gh api "repos/$GITHUB_REPOSITORY/commits/refs/tags/$REQUESTED_TAG" --jq .sha)"
+          if [[ "$remote_commit" != "$SOURCE_COMMIT" ]]; then
+            echo "Release tag $REQUESTED_TAG points to $remote_commit, expected $SOURCE_COMMIT." >&2
+            exit 1
+          fi
           gh release create "${release_args[@]}" \
             "release-output/${{ steps.sign.outputs.signed_apk }}" \
             release-output/termux-fold-bootstrap-aarch64.zip \

@@ -93,7 +93,6 @@ public class TerminalRendererTest {
         assertTrue(terminal.getScreen().getRowIfAllocated(1).hasNonSimpleChars());
         Bitmap direct = frame(false, 0);
         assertTrue(direct.sameAs(frame(true, 0)));
-        assertTrue(direct.sameAs(frame(true, 0)));
         append(terminal, "\033[1;1Hedit\033[2;4H");
         Bitmap edited = frame(true, 0);
         assertFalse(direct.sameAs(edited));

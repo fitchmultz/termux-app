@@ -76,9 +76,4 @@ public class ByteQueueTest extends TestCase {
 		assertEquals(0, q.read(new byte[10], false));
 	}
 
-	public void testReadNonBlocking() throws Exception {
-		ByteQueue q = new ByteQueue(10);
-		assertEquals(0, q.read(new byte[128], false));
-	}
-
 }

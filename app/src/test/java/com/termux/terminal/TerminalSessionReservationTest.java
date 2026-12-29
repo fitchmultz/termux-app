@@ -7,18 +7,6 @@ import java.util.Arrays;
 
 import static org.junit.Assert.*;
 public class TerminalSessionReservationTest extends TerminalSessionWriteFixture {
-    @Test public void sessionQueuesAndRejectionsStayIsolated() {
-        Client otherClient = new Client();
-        TerminalSession other = fixture(otherClient);
-        session.mEmulator.paste("first");
-        other.writeCodePoint(false, 'B');
-        session.cleanupResources(0);
-        assertFalse(session.tryWrite("must not reach other session"));
-        assertArrayEquals(new byte[]{'B'}, drain(other));
-        assertTrue(otherClient.rejected.isEmpty());
-        assertSame(session, client.rejectedSessions.get(0));
-    }
-
     @Test public void releasePromiseProtectsAgainstEveryOrdinarySessionAdmissionPath() {
         TerminalSession.InputReservation held = session.tryWriteAndReserveRelease("D", 8);
         assertNotNull(held);

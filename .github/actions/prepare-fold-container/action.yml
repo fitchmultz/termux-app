@@ -1,5 +1,5 @@
 name: Prepare Fold CI container
-description: Install apt packages inside the digest-pinned Ubuntu 24.04 build/test container and initialize FOLD_CI_WORK
+description: Install apt packages inside the digest-pinned ubuntu:26.04 build/test container and initialize FOLD_CI_WORK
 inputs:
   packages:
     description: Space-separated list of apt packages to install

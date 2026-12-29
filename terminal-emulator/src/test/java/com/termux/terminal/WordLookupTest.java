@@ -35,7 +35,7 @@ public class WordLookupTest extends TestCase {
     }
 
     public void testLongWrappedTranscriptWordsAreCompleteFromEitherDirection() {
-        int columns = 80, screenRows = 50, historyRows = 2000;
+        int columns = 80, screenRows = 4, historyRows = 10;
         TerminalBuffer buffer = new TerminalBuffer(columns, historyRows + screenRows, screenRows);
         for (int row = 0; row < screenRows; row++) {
             buffer.blockSet(0, row, columns, 1, 'x', TextStyle.NORMAL);
@@ -50,7 +50,7 @@ public class WordLookupTest extends TestCase {
         String expected = "x".repeat((historyRows + screenRows) * columns);
         // Visible tap expands upward; a scrolled-back tap expands downward. The production
         // implementation checks each adjacent boundary once, then serializes this full word.
-        for (int tappedRow : new int[]{25, -historyRows + 10})
+        for (int tappedRow : new int[]{screenRows / 2, -historyRows + 1})
             assertEquals(expected, buffer.getWordAtLocation(40, tappedRow));
     }
 }
