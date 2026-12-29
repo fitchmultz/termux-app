@@ -312,27 +312,41 @@ public abstract class ResultReturner {
         returnData(context, intent, resultWriter, null);
     }
 
+    private static void invokeOnFinished(@Nullable final Runnable onFinished) {
+        if (onFinished != null) {
+            try {
+                onFinished.run();
+            } catch (Exception e) {
+                Logger.logStackTraceWithMessage(LOG_TAG, "Failed to run onFinished", e);
+            }
+        }
+    }
+
     /**
      * Run in a separate thread, unless the context is an IntentService, invoking {@code onFinished}
-     * unconditionally when the transport attempt finishes or fails.
+     * unconditionally exactly once when the transport attempt finishes or fails (including pre-transport
+     * setup or thread startup errors).
      */
     public static void returnData(Object context, final Intent intent, final ResultWriter resultWriter,
                                   @Nullable final Runnable onFinished) {
-        boolean returnDataCalled = intent.getBooleanExtra(__RETURN_DATA_CALLED_EXTRA, false);
-        if (!returnDataCalled) {
-            intent.putExtra(__RETURN_DATA_CALLED_EXTRA, true);
-        }
+        final Runnable runnable;
+        final boolean runInThread;
+        try {
+            boolean returnDataCalled = intent.getBooleanExtra(__RETURN_DATA_CALLED_EXTRA, false);
+            if (!returnDataCalled) {
+                intent.putExtra(__RETURN_DATA_CALLED_EXTRA, true);
+            }
 
-        final BroadcastReceiver receiver = (BroadcastReceiver) ((context instanceof BroadcastReceiver) ? context : null);
-        final Activity activity = (Activity) ((context instanceof Activity) ? context : null);
-        final PendingResult asyncResult = receiver != null && !returnDataCalled ? receiver.goAsync() : null;
+            final BroadcastReceiver receiver = (BroadcastReceiver) ((context instanceof BroadcastReceiver) ? context : null);
+            final Activity activity = (Activity) ((context instanceof Activity) ? context : null);
+            final PendingResult asyncResult = receiver != null && !returnDataCalled ? receiver.goAsync() : null;
 
-        // Store caller function stack trace to add to exception messages thrown inside `Runnable`
-        // lambda in case its run in a thread as it will not be included by default.
-        final boolean runInThread = shouldRunThreadForResultRunnable(context);
-        final Throwable callerStackTrace = runInThread ? new Exception("Called by:") : null;
+            // Store caller function stack trace to add to exception messages thrown inside `Runnable`
+            // lambda in case its run in a thread as it will not be included by default.
+            runInThread = shouldRunThreadForResultRunnable(context);
+            final Throwable callerStackTrace = runInThread ? new Exception("Called by:") : null;
 
-        final Runnable runnable = () -> {
+            runnable = () -> {
             PrintWriter writer = null;
             LocalSocket outputSocket = null;
             try {
@@ -444,27 +458,19 @@ public abstract class ResultReturner {
                     Logger.logStackTraceWithMessage(LOG_TAG, "Failed to finish", e);
                 }
 
-                if (onFinished != null) {
-                    try {
-                        onFinished.run();
-                    } catch (Exception e) {
-                        Logger.logStackTraceWithMessage(LOG_TAG, "Failed to run onFinished", e);
-                    }
-                }
+                invokeOnFinished(onFinished);
             }
         };
+        } catch (Throwable t) {
+            invokeOnFinished(onFinished);
+            throw t;
+        }
 
         if (runInThread) {
             try {
                 new Thread(runnable).start();
             } catch (Throwable t) {
-                if (onFinished != null) {
-                    try {
-                        onFinished.run();
-                    } catch (Exception e) {
-                        Logger.logStackTraceWithMessage(LOG_TAG, "Failed to run onFinished", e);
-                    }
-                }
+                invokeOnFinished(onFinished);
                 throw t;
             }
         } else {

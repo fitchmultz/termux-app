@@ -348,22 +348,14 @@ public class WallpaperAPI {
             synchronized (stateLock) {
                 pendingRequests++;
             }
-            boolean handedOff = false;
-            try {
-                ResultReturner.returnData(context, intent, out -> {
-                    out.append(result.message).append("\n");
-                    if (result.error != null) {
-                        out.append(result.error).append("\n");
-                    }
-                    out.flush();
-                    out.close();
-                }, this::finishRequest);
-                handedOff = true;
-            } finally {
-                if (!handedOff) {
-                    finishRequest();
+            ResultReturner.returnData(context, intent, out -> {
+                out.append(result.message).append("\n");
+                if (result.error != null) {
+                    out.append(result.error).append("\n");
                 }
-            }
+                out.flush();
+                out.close();
+            }, this::finishRequest);
         }
 
         @Override

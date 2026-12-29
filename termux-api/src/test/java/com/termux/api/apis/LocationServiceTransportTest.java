@@ -744,4 +744,117 @@ public class LocationServiceTransportTest {
             service.onDestroy();
         }
     }
+
+    @Test
+    public void resultReturnerInvokesOnFinishedOnceOnPreTransportThrow() {
+        Application app = RuntimeEnvironment.getApplication();
+        ResultReturner.setContext(app);
+
+        AtomicInteger onFinishedCalls = new AtomicInteger(0);
+        Intent failingIntent = new Intent() {
+            @Override
+            public boolean getBooleanExtra(String name, boolean defaultValue) {
+                throw new RuntimeException("pre-transport setup failure");
+            }
+        };
+
+        RuntimeException thrown = assertThrows(RuntimeException.class, () ->
+            ResultReturner.returnData(app, failingIntent, out -> {}, onFinishedCalls::incrementAndGet));
+
+        assertEquals("pre-transport setup failure", thrown.getMessage());
+        assertEquals("Pre-transport throw must still invoke onFinished exactly once",
+            1, onFinishedCalls.get());
+    }
+
+    @Implements(ResultReturner.class)
+    public static class StartFailureResultReturnerShadow {
+        static volatile CountDownLatch hold1Started;
+        static final AtomicReference<Runnable> hold1OnFinished = new AtomicReference<>();
+        static volatile CountDownLatch oom2Entered;
+
+        static void reset() {
+            hold1Started = null;
+            hold1OnFinished.set(null);
+            oom2Entered = null;
+        }
+
+        @Implementation
+        protected static void returnData(Object context, Intent intent,
+                                         ResultReturner.ResultWriter writer, Runnable onFinished) {
+            String sock = intent.getStringExtra("socket_output");
+            if ("wp-hold-1".equals(sock)) {
+                hold1OnFinished.set(onFinished);
+                CountDownLatch l = hold1Started;
+                if (l != null) l.countDown();
+                return;
+            }
+            if ("wp-oom-2".equals(sock)) {
+                CountDownLatch l = oom2Entered;
+                if (l != null) l.countDown();
+                // Mirror production ResultReturner.returnData(): start() failure invokes onFinished once, then rethrows.
+                if (onFinished != null) {
+                    onFinished.run();
+                }
+                throw new OutOfMemoryError("simulated thread start failure");
+            }
+            if (onFinished != null) {
+                onFinished.run();
+            }
+        }
+    }
+
+    @Test
+    @Config(shadows = {StartFailureResultReturnerShadow.class, CountingServiceShadow.class})
+    public void wallpaperStartFailureDoesNotConsumeAnotherOutstandingRequestCount() throws Exception {
+        Application app = RuntimeEnvironment.getApplication();
+        ResultReturner.setContext(app);
+        StartFailureResultReturnerShadow.reset();
+
+        CountDownLatch hold1Started = new CountDownLatch(1);
+        CountDownLatch oom2Entered = new CountDownLatch(1);
+        CountDownLatch oom2CoordinatorFinished = new CountDownLatch(1);
+        StartFailureResultReturnerShadow.hold1Started = hold1Started;
+        StartFailureResultReturnerShadow.oom2Entered = oom2Entered;
+
+        WallpaperAPI.WallpaperService service = Robolectric.buildService(WallpaperAPI.WallpaperService.class)
+            .create().get();
+        try {
+            // Request 1 completes coordinator work and leaves its async result transport outstanding.
+            service.onStartCommand(new Intent()
+                .putExtra("file", "/tmp/nonexistent-hold-1.png")
+                .putExtra("socket_output", "wp-hold-1"), 0, 1);
+            assertTrue("Request 1 must hand off to ResultReturner",
+                hold1Started.await(3, TimeUnit.SECONDS));
+
+            // Request 2 hits a simulated Thread.start() failure (which invokes onFinished once then rethrows).
+            service.onStartCommand(new Intent()
+                .putExtra("file", "/tmp/nonexistent-oom-2.png")
+                .putExtra("socket_output", "wp-oom-2"), 0, 2);
+            assertTrue("Request 2 must enter ResultReturner",
+                oom2Entered.await(3, TimeUnit.SECONDS));
+
+            // Submit a no-op barrier onto the same FIFO coordinator executor so we know Request 2's finally has run.
+            java.util.concurrent.ExecutorService coord = ReflectionHelpers.getField(service, "coordinatorExecutor");
+            coord.execute(oom2CoordinatorFinished::countDown);
+            assertTrue("Coordinator must finish Request 2 finally block",
+                oom2CoordinatorFinished.await(3, TimeUnit.SECONDS));
+
+            assertEquals("Request 2 start failure must NOT consume Request 1's outstanding count",
+                1, (int) ReflectionHelpers.getField(service, "pendingRequests"));
+            assertFalse("Service must remain alive while Request 1 is still outstanding",
+                shadowOf(service).isStoppedBySelf());
+
+            // Now complete Request 1's transport -> service stops cleanly once.
+            Runnable finish1 = StartFailureResultReturnerShadow.hold1OnFinished.get();
+            assertNotNull(finish1);
+            finish1.run();
+
+            assertEquals(0, (int) ReflectionHelpers.getField(service, "pendingRequests"));
+            assertTrue("Service must stop after Request 1 finishes", shadowOf(service).isStoppedBySelf());
+            assertEquals(1, CountingServiceShadow.stopSelfResultCalls.get());
+        } finally {
+            StartFailureResultReturnerShadow.reset();
+            service.onDestroy();
+        }
+    }
 }
