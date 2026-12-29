@@ -130,7 +130,7 @@ jobs:
               owner,
               repo,
               workflow_id: 'run_tests.yml',
-              branch: 'fold/main',
+              branch: 'main',
               head_sha: commit,
               status: 'success',
               per_page: 30,
@@ -212,7 +212,7 @@ jobs:
             --repo fitchmultz/termux-app \
             --signer-workflow fitchmultz/termux-app/.github/workflows/run_tests.yml \
             --signer-digest "$FOLD_SOURCE_COMMIT" \
-            --source-ref refs/heads/fold/main \
+            --source-ref refs/heads/main \
             --source-digest "$FOLD_SOURCE_COMMIT" \
             --deny-self-hosted-runners; then
             printf 'reused=true\n' >> "$GITHUB_OUTPUT"

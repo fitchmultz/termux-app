@@ -1,6 +1,6 @@
 # Fold Fork Maintenance
 
-This fork adds native terminal splits, adaptive controls, per-session drafts, and an offline tool bundle. Use `fold/main` for current behavior; a published APK corresponds to its release tag.
+This fork adds native terminal splits, adaptive controls, per-session drafts, and an offline tool bundle. Use `main` for current behavior; a published APK corresponds to its release tag.
 
 ## Documentation map
 

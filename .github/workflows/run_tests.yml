@@ -2,13 +2,13 @@ name: Fold checks
 
 on:
   pull_request:
-    branches: [fold/main]
+    branches: [main]
   push:
-    branches: [fold/main]
+    branches: [main]
   workflow_dispatch:
     inputs:
       upload_release_candidate:
-        description: Attest and upload verified unsigned release candidate (fold/main only)
+        description: Attest and upload verified unsigned release candidate (main only)
         required: false
         default: true
         type: boolean
@@ -218,13 +218,13 @@ jobs:
           cp "$apk" "$stage/$(basename "$apk")"
 
       - name: Attest unsigned release APK provenance
-        if: ${{ github.ref == 'refs/heads/fold/main' && (github.event_name != 'workflow_dispatch' || inputs.upload_release_candidate) }}
+        if: ${{ github.ref == 'refs/heads/main' && (github.event_name != 'workflow_dispatch' || inputs.upload_release_candidate) }}
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: ${{ env.FOLD_CI_WORK }}/main-candidate/*.apk
 
       - name: Save verified main APK for release
-        if: ${{ github.ref == 'refs/heads/fold/main' && (github.event_name != 'workflow_dispatch' || inputs.upload_release_candidate) }}
+        if: ${{ github.ref == 'refs/heads/main' && (github.event_name != 'workflow_dispatch' || inputs.upload_release_candidate) }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: fold-main-unsigned-${{ github.run_id }}-${{ github.run_attempt }}

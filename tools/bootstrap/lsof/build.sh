@@ -95,7 +95,7 @@ llvm-strip --strip-unneeded "$payload/bin/lsof" "$payload/lib/liblsof.so"
 printf '%s\n' \
     'Termux Fold backport, derived from the official Termux lsof 4.99.7 package.' \
     'Includes upstream lsof commit e1f8076051c1adb02fd7c1a4c824e8f373a1ab7a.' \
-    'https://github.com/fitchmultz/termux-app/tree/fold/main/tools/bootstrap/lsof' \
+    'https://github.com/fitchmultz/termux-app/tree/main/tools/bootstrap/lsof' \
     > "$payload/share/doc/lsof/FOLD-BACKPORT"
 chmod 600 "$payload/share/doc/lsof/FOLD-BACKPORT"
 (cd "$package" && find data -type f -print0 | sort -z | xargs -0 md5sum > DEBIAN/md5sums)
