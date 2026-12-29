@@ -82,13 +82,15 @@ public class LocationServiceTransportTest {
 
     public static class InstrumentedWallpaperService extends WallpaperAPI.WallpaperService {
         final AtomicInteger finishCalls = new AtomicInteger(0);
-        final CountDownLatch finishedLatch = new CountDownLatch(1);
+        final CountDownLatch stoppedLatch = new CountDownLatch(1);
 
         @Override
         protected void finishRequest() {
             finishCalls.incrementAndGet();
             super.finishRequest();
-            finishedLatch.countDown();
+            if ((int) ReflectionHelpers.getField(this, "pendingRequests") == 0) {
+                stoppedLatch.countDown();
+            }
         }
     }
 
@@ -97,6 +99,7 @@ public class LocationServiceTransportTest {
         BlockingLocalSocketShadow.reset();
         CountingServiceShadow.stopSelfResultCalls.set(0);
         SensorAPI.SensorReaderService.writerFactory = SensorAPI.SensorReaderService.SensorOutputWriter::new;
+        ReflectionHelpers.setStaticField(SensorAPI.SensorReaderService.class, "activeService", null);
         SensorAPI.SensorReaderService.cleanup();
         MediaPlayerAPI.MediaPlayerService.cleanUpMediaPlayer();
     }
@@ -251,25 +254,27 @@ public class LocationServiceTransportTest {
     }
 
     @Test
+    @Config(shadows = CountingServiceShadow.class)
     public void wallpaperServiceStopsSelfOnceWhenProductionConnectFails() throws Exception {
         Application app = RuntimeEnvironment.getApplication();
         ResultReturner.setContext(app);
 
         InstrumentedWallpaperService service = Robolectric.buildService(InstrumentedWallpaperService.class)
             .create().get();
-        // Exercise production ResultReturner connect failure on WallpaperService without any shadow.
+        // Exercise production ResultReturner connect failure on WallpaperService without any ResultReturner shadow.
         Intent intent = new Intent()
             .putExtra("file", "/tmp/wallpaper-connect-fail.png")
             .putExtra("socket_output", "termux-api-missing-wallpaper-" + UUID.randomUUID());
 
         service.onStartCommand(intent, 0, 1);
 
-        assertTrue("Production ResultReturner must invoke WallpaperService.finishRequest after connect failure",
-            service.finishedLatch.await(3, TimeUnit.SECONDS));
-        assertEquals("finishRequest() must run exactly once", 1, service.finishCalls.get());
+        assertTrue("Production ResultReturner must stop WallpaperService after connect failure",
+            service.stoppedLatch.await(3, TimeUnit.SECONDS));
         assertEquals("pendingRequests must reach 0", 0, (int) ReflectionHelpers.getField(service, "pendingRequests"));
         assertTrue("WallpaperService must stop itself after transport finally",
             shadowOf(service).isStoppedBySelf());
+        assertEquals("WallpaperService must call stopSelfResult exactly once",
+            1, CountingServiceShadow.stopSelfResultCalls.get());
 
         service.onDestroy();
     }
@@ -677,5 +682,66 @@ public class LocationServiceTransportTest {
         assertEquals("activeWriters must drop to 0",
             0, (int) ReflectionHelpers.getField(service, "activeWriters"));
         assertTrue("Service must stop after writer error", shadowOf(service).isStoppedBySelf());
+    }
+
+    @Test
+    @Config(shadows = {BlockingLocalSocketShadow.class, CountingServiceShadow.class})
+    public void wallpaperBlockedResultTransportDoesNotBlockSubsequentRequestAndDelaysStop() throws Exception {
+        Application app = RuntimeEnvironment.getApplication();
+        ResultReturner.setContext(app);
+
+        CountDownLatch entered1 = new CountDownLatch(1);
+        CountDownLatch release1 = new CountDownLatch(1);
+        CountDownLatch entered2 = new CountDownLatch(1);
+        BlockingLocalSocketShadow.connectEnteredBySocket.put("wp-blocked-1", entered1);
+        BlockingLocalSocketShadow.releaseConnectBySocket.put("wp-blocked-1", release1);
+        BlockingLocalSocketShadow.connectEnteredBySocket.put("wp-fast-2", entered2);
+
+        InstrumentedWallpaperService service = Robolectric.buildService(InstrumentedWallpaperService.class)
+            .create().get();
+        try {
+            service.onStartCommand(new Intent()
+                .putExtra("file", "/tmp/nonexistent-wp-1.png")
+                .putExtra("socket_output", "wp-blocked-1"), 0, 1);
+
+            assertTrue("Request 1 must reach result transport connect()",
+                entered1.await(3, TimeUnit.SECONDS));
+
+            // Enqueue Request 2 while Request 1's result transport socket is blocked.
+            service.onStartCommand(new Intent()
+                .putExtra("file", "/tmp/nonexistent-wp-2.png")
+                .putExtra("socket_output", "wp-fast-2"), 0, 2);
+
+            assertTrue("Request 2 must NOT be head-of-line blocked by Request 1's stalled result socket",
+                entered2.await(1, TimeUnit.SECONDS));
+            Thread worker2 = BlockingLocalSocketShadow.workerThreadBySocket.get("wp-fast-2");
+            assertNotNull(worker2);
+            worker2.join(3000);
+            assertFalse("Request 2 transport worker must finish cleanly", worker2.isAlive());
+
+            assertFalse("Service must stay alive while Request 1's result transport is still in flight",
+                shadowOf(service).isStoppedBySelf());
+
+            // Now unblock Request 1's transport -> service must stop exactly once after all transports finish.
+            release1.countDown();
+            Thread worker1 = BlockingLocalSocketShadow.workerThreadBySocket.get("wp-blocked-1");
+            assertNotNull(worker1);
+            worker1.join(3000);
+            assertFalse("Request 1 transport worker must exit cleanly", worker1.isAlive());
+
+            assertEquals("pendingRequests must reach 0 after all transports finish",
+                0, (int) ReflectionHelpers.getField(service, "pendingRequests"));
+            assertTrue("WallpaperService must stop after all transports finish",
+                shadowOf(service).isStoppedBySelf());
+            assertEquals("WallpaperService must call stopSelfResult exactly once",
+                1, CountingServiceShadow.stopSelfResultCalls.get());
+        } finally {
+            release1.countDown();
+            Thread w1 = BlockingLocalSocketShadow.workerThreadBySocket.get("wp-blocked-1");
+            if (w1 != null) w1.join(3000);
+            Thread w2 = BlockingLocalSocketShadow.workerThreadBySocket.get("wp-fast-2");
+            if (w2 != null) w2.join(3000);
+            service.onDestroy();
+        }
     }
 }

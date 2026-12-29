@@ -313,23 +313,11 @@ public abstract class ResultReturner {
     }
 
     /**
-     * Run synchronously on the caller's thread (for off-main workers that own their own lifetime).
-     */
-    public static void returnDataSync(Object context, final Intent intent, final ResultWriter resultWriter) {
-        returnDataInternal(context, intent, resultWriter, null, false);
-    }
-
-    /**
      * Run in a separate thread, unless the context is an IntentService, invoking {@code onFinished}
      * unconditionally when the transport attempt finishes or fails.
      */
     public static void returnData(Object context, final Intent intent, final ResultWriter resultWriter,
                                   @Nullable final Runnable onFinished) {
-        returnDataInternal(context, intent, resultWriter, onFinished, shouldRunThreadForResultRunnable(context));
-    }
-
-    private static void returnDataInternal(Object context, final Intent intent, final ResultWriter resultWriter,
-                                           @Nullable final Runnable onFinished, boolean runInThread) {
         boolean returnDataCalled = intent.getBooleanExtra(__RETURN_DATA_CALLED_EXTRA, false);
         if (!returnDataCalled) {
             intent.putExtra(__RETURN_DATA_CALLED_EXTRA, true);
@@ -341,6 +329,7 @@ public abstract class ResultReturner {
 
         // Store caller function stack trace to add to exception messages thrown inside `Runnable`
         // lambda in case its run in a thread as it will not be included by default.
+        final boolean runInThread = shouldRunThreadForResultRunnable(context);
         final Throwable callerStackTrace = runInThread ? new Exception("Called by:") : null;
 
         final Runnable runnable = () -> {

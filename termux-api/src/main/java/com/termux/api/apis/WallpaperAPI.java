@@ -140,14 +140,11 @@ public class WallpaperAPI {
             } catch (RuntimeException e) {
                 WallpaperResult result = new WallpaperResult();
                 result.error = fallbackError;
-                ResultReturner.returnData(getApplicationContext(), intent, out -> {
-                    out.append(result.message).append("\n");
-                    if (result.error != null) {
-                        out.append(result.error).append("\n");
-                    }
-                    out.flush();
-                    out.close();
-                }, this::finishRequest);
+                try {
+                    postWallpaperResult(getApplicationContext(), intent, result);
+                } finally {
+                    finishRequest();
+                }
             }
         }
 
@@ -348,14 +345,25 @@ public class WallpaperAPI {
         }
 
         protected void postWallpaperResult(final Context context, final Intent intent, final WallpaperResult result) {
-            ResultReturner.returnDataSync(context, intent, out -> {
-                out.append(result.message).append("\n");
-                if (result.error != null) {
-                    out.append(result.error).append("\n");
+            synchronized (stateLock) {
+                pendingRequests++;
+            }
+            boolean handedOff = false;
+            try {
+                ResultReturner.returnData(context, intent, out -> {
+                    out.append(result.message).append("\n");
+                    if (result.error != null) {
+                        out.append(result.error).append("\n");
+                    }
+                    out.flush();
+                    out.close();
+                }, this::finishRequest);
+                handedOff = true;
+            } finally {
+                if (!handedOff) {
+                    finishRequest();
                 }
-                out.flush();
-                out.close();
-            });
+            }
         }
 
         @Override

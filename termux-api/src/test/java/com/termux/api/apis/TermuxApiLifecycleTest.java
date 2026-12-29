@@ -74,12 +74,6 @@ public class TermuxApiLifecycleTest {
         }
 
         @Implementation
-        protected static void returnDataSync(Object context, Intent intent,
-                ResultReturner.ResultWriter writer) throws Exception {
-            returnData(context, intent, writer, null);
-        }
-
-        @Implementation
         protected static void returnData(Object context, Intent intent,
                 ResultReturner.ResultWriter writer, Runnable onFinished) throws Exception {
             try {
