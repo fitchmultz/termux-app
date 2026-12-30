@@ -5,6 +5,8 @@ import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 
 import androidx.annotation.Nullable;
 
@@ -21,13 +23,19 @@ import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.lang.ref.WeakReference;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.PosixFilePermission;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.util.Set;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 
 public class StorageGetAPI {
 
@@ -68,6 +76,8 @@ public class StorageGetAPI {
 
         private static final int OPEN_DOCUMENT_REQUEST_CODE = 42;
         private static final String STATE_OUTPUT_FILE = "output_file";
+        private static final Set<PosixFilePermission> DEFAULT_NEW_FILE_PERMISSIONS =
+            PosixFilePermissions.fromString("rw-r--r--");
         private static final ExecutorService COPY_EXECUTOR = Executors.newSingleThreadExecutor(r -> {
             Thread thread = new Thread(r, "StorageGetCopy");
             thread.setDaemon(true);
@@ -136,7 +146,26 @@ public class StorageGetAPI {
                 final String targetFile = outputFile;
                 if (data != null && targetFile != null && !targetFile.isEmpty()) {
                     final Context appContext = getApplicationContext();
-                    getCopyExecutor().execute(() -> copyDocumentToFile(appContext, data, targetFile));
+                    final WeakReference<StorageActivity> activityRef = new WeakReference<>(this);
+                    final Handler mainHandler = new Handler(Looper.getMainLooper());
+                    try {
+                        getCopyExecutor().execute(() -> {
+                            try {
+                                copyDocumentToFile(appContext, data, targetFile);
+                            } finally {
+                                mainHandler.post(() -> {
+                                    StorageActivity activity = activityRef.get();
+                                    activityRef.clear();
+                                    if (activity != null && !activity.isFinishing() && !activity.isDestroyed()) {
+                                        activity.finish();
+                                    }
+                                });
+                            }
+                        });
+                        return;
+                    } catch (RejectedExecutionException e) {
+                        Logger.logStackTraceWithMessage(LOG_TAG, "Failed to schedule copy of " + data + " to " + targetFile, e);
+                    }
                 }
             }
             finish();
@@ -169,6 +198,7 @@ public class StorageGetAPI {
                     out.flush();
                 }
                 Path targetPath = targetFile.toPath();
+                applyTargetPermissions(tempPath, targetPath);
                 try {
                     Files.move(tempPath, targetPath, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
                 } catch (AtomicMoveNotSupportedException e) {
@@ -185,6 +215,19 @@ public class StorageGetAPI {
                         Logger.logStackTraceWithMessage(LOG_TAG, "Error deleting temp file " + tempPath, e);
                     }
                 }
+            }
+        }
+
+        private static void applyTargetPermissions(Path tempPath, Path targetPath) {
+            try {
+                if (Files.isRegularFile(targetPath, LinkOption.NOFOLLOW_LINKS)) {
+                    Set<PosixFilePermission> existingPerms = Files.getPosixFilePermissions(targetPath, LinkOption.NOFOLLOW_LINKS);
+                    Files.setPosixFilePermissions(tempPath, existingPerms);
+                } else if (!Files.exists(targetPath, LinkOption.NOFOLLOW_LINKS)) {
+                    Files.setPosixFilePermissions(tempPath, DEFAULT_NEW_FILE_PERMISSIONS);
+                }
+            } catch (UnsupportedOperationException | IOException e) {
+                Logger.logVerbose(LOG_TAG, "Skipping POSIX permission sync for " + targetPath + ": " + e.getMessage());
             }
         }
 

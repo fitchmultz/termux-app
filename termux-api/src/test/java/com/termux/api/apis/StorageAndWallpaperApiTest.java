@@ -43,6 +43,7 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -137,6 +138,8 @@ public class StorageAndWallpaperApiTest {
     public static class TestableStorageActivity extends StorageGetAPI.StorageActivity {
         static ExecutorService testExecutor;
         static final AtomicBoolean ranOnMainThread = new AtomicBoolean(true);
+        static volatile CountDownLatch copyEnteredLatch;
+        static volatile CountDownLatch copyProceedGate;
         static volatile CountDownLatch copyFinishedLatch;
 
         static void reset() {
@@ -145,6 +148,8 @@ public class StorageAndWallpaperApiTest {
                 testExecutor = null;
             }
             ranOnMainThread.set(true);
+            copyEnteredLatch = null;
+            copyProceedGate = null;
             copyFinishedLatch = null;
         }
 
@@ -159,6 +164,21 @@ public class StorageAndWallpaperApiTest {
             }
             return command -> testExecutor.execute(() -> {
                 ranOnMainThread.set(Looper.getMainLooper().isCurrentThread());
+                CountDownLatch entered = copyEnteredLatch;
+                if (entered != null) {
+                    entered.countDown();
+                }
+                CountDownLatch gate = copyProceedGate;
+                if (gate != null) {
+                    try {
+                        if (!gate.await(5, TimeUnit.SECONDS)) {
+                            throw new AssertionError("Test copyProceedGate was never released");
+                        }
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        return;
+                    }
+                }
                 try {
                     command.run();
                 } finally {
@@ -421,8 +441,9 @@ public class StorageAndWallpaperApiTest {
 
     @Test
     public void storageActivityCopiesOffMainThreadHandlesZeroByteReadAndAtomicallyReplacesFile() throws Exception {
-        File target = new File(tempFolder.getRoot(), "picked.txt");
+        File target = new File(tempFolder.getRoot(), "picked.sh");
         Files.writeString(target.toPath(), "stale-data");
+        Files.setPosixFilePermissions(target.toPath(), PosixFilePermissions.fromString("rwxr-xr-x"));
 
         Uri pickedUri = Uri.parse("content://com.termux.api.test.storage/zero-read-file");
         byte[] payload = "complete-payload-after-zero-read".getBytes(StandardCharsets.UTF_8);
@@ -455,7 +476,11 @@ public class StorageAndWallpaperApiTest {
         };
         shadowOf(app.getContentResolver()).registerInputStream(pickedUri, zeroReadStream);
 
+        CountDownLatch copyEntered = new CountDownLatch(1);
+        CountDownLatch copyProceed = new CountDownLatch(1);
         CountDownLatch copyDone = new CountDownLatch(1);
+        TestableStorageActivity.copyEnteredLatch = copyEntered;
+        TestableStorageActivity.copyProceedGate = copyProceed;
         TestableStorageActivity.copyFinishedLatch = copyDone;
 
         Intent launch = new Intent().putExtra(STORAGE_FILE_EXTRA, target.getAbsolutePath());
@@ -463,11 +488,19 @@ public class StorageAndWallpaperApiTest {
             .create().get();
         activity.onActivityResult(42, Activity.RESULT_OK, new Intent().setData(pickedUri));
 
-        assertTrue("Activity must finish promptly after scheduling background copy", activity.isFinishing());
+        assertTrue("Background copy task must enter executor", copyEntered.await(3, TimeUnit.SECONDS));
+        assertFalse("Activity must stay alive until background copy completes so temporary URI grant is not revoked",
+            activity.isFinishing());
+
+        copyProceed.countDown();
         assertTrue("Background copy must complete", copyDone.await(3, TimeUnit.SECONDS));
+        shadowOf(Looper.getMainLooper()).idle();
+        assertTrue("Activity must finish after background copy completes", activity.isFinishing());
         assertFalse("File copy must execute off the main thread", TestableStorageActivity.ranOnMainThread.get());
         assertEquals("Full payload must survive a 0-byte read() return",
             "complete-payload-after-zero-read", Files.readString(target.toPath()));
+        assertEquals("Existing 0755 permissions must be preserved across atomic temp-file replace",
+            PosixFilePermissions.fromString("rwxr-xr-x"), Files.getPosixFilePermissions(target.toPath()));
 
         File[] leftovers = tempFolder.getRoot().listFiles((dir, name) -> name.endsWith(".tmp"));
         assertNotNull(leftovers);
@@ -510,6 +543,8 @@ public class StorageAndWallpaperApiTest {
         activity.onActivityResult(42, Activity.RESULT_OK, new Intent().setData(failingUri));
 
         assertTrue(copyDone.await(3, TimeUnit.SECONDS));
+        shadowOf(Looper.getMainLooper()).idle();
+        assertTrue("Activity must finish after failed background copy", activity.isFinishing());
         assertEquals("Existing output file must remain intact on mid-stream IOException",
             "original-intact-data", Files.readString(target.toPath()));
 
