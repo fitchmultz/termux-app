@@ -7,22 +7,17 @@ parse_deb822_sources() {
 		sub(/[[:space:]]+$/, "", s)
 		return s
 	}
-	function flush_stanza(    i, k, out_lines, n, types_val, enabled_val) {
+	function flush_stanza(    i, k, types_val, enabled_val) {
 		if (!in_stanza) return
 		types_val = values["types"]
 		enabled_val = tolower(values["enabled"])
 		if (types_val ~ /(^|[[:space:]])deb([[:space:]]|$)/ && enabled_val !~ /^(no|false|0)$/) {
-			n = 0
+			if (emitted++) print ""
 			for (i = 1; i <= order_count; i++) {
 				k = order[i]
 				if (k == "types" || k == "uris" || k == "suites" || k == "components") {
-					out_lines[++n] = labels[k] ": " values[k]
+					print labels[k] ": " values[k]
 				}
-			}
-			if (n > 0) {
-				if (emitted > 0) print ""
-				for (i = 1; i <= n; i++) print out_lines[i]
-				emitted++
 			}
 		}
 		split("", values)
