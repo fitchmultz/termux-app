@@ -99,7 +99,6 @@ public final class TerminalRenderer {
     /** Pool by row identity, not viewport index: a scroll only changes translations. */
     private static final class RowCache {
         final TerminalEmulator emulator;
-        final TerminalBuffer screen;
         final int columns;
         final RowNode[] pool;
         final TerminalRow[] visibleRows;
@@ -108,9 +107,8 @@ public final class TerminalRenderer {
         long frame;
         int nextFree;
 
-        RowCache(TerminalEmulator emulator, TerminalBuffer screen, int columns, int rows) {
+        RowCache(TerminalEmulator emulator, int columns, int rows) {
             this.emulator = emulator;
-            this.screen = screen;
             this.columns = columns;
             pool = new RowNode[rows];
             visibleRows = new TerminalRow[rows];
@@ -118,7 +116,7 @@ public final class TerminalRenderer {
             nodes = new IdentityHashMap<>(rows);
         }
 
-        void beginFrame(int top) {
+        void beginFrame(TerminalBuffer screen, int top) {
             frame++;
             nextFree = 0;
             // Resolve visible rows and reserve surviving nodes in a single lookup pass.
@@ -170,18 +168,19 @@ public final class TerminalRenderer {
         topRow = Math.max(topRow, -screen.getActiveTranscriptRows());
         if (reverse) canvas.drawColor(palette[TextStyle.COLOR_INDEX_FOREGROUND], PorterDuff.Mode.SRC);
 
-        if (mCache != null && (mCache.emulator != emulator || mCache.screen != screen ||
+        if (mCache != null && (mCache.emulator != emulator ||
             mCache.columns != columns || mCache.pool.length != rows)) clearRowCache();
         boolean hardware = canvas.isHardwareAccelerated() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q;
         if (hardware) {
-            if (mCache == null) mCache = new RowCache(emulator, screen, columns, rows);
-            mCache.beginFrame(topRow);
+            if (mCache == null) mCache = new RowCache(emulator, columns, rows);
+            mCache.beginFrame(screen, topRow);
         }
 
         for (int i = 0; i < rows; i++) {
             int row = topRow + i;
             int top = mFontLineSpacingAndAscent + i * mFontLineSpacing;
             int cursor = row == cursorRow ? cursorCol : -1;
+            int rowCursorStyle = cursor >= 0 ? cursorStyle : 0;
             boolean hasPreedit = preedit && row == cursorRow;
             int start = -1, end = -1;
             if (row >= selectionY1 && row <= selectionY2) {
@@ -197,8 +196,8 @@ public final class TerminalRenderer {
             }
             if (line == null) {
                 // No text to record. The view (or reverse-video fill) supplies the background.
-                if (end >= 0 && !reverse) {
-                    setColor(palette[TextStyle.COLOR_INDEX_FOREGROUND]);
+                if (end >= 0) {
+                    setColor(palette[reverse ? TextStyle.COLOR_INDEX_BACKGROUND : TextStyle.COLOR_INDEX_FOREGROUND]);
                     canvas.drawRect(Math.max(0, start) * mFontWidth, top,
                         Math.min(columns, end + 1) * mFontWidth, top + mFontLineSpacing, mTextPaint);
                 }
@@ -208,7 +207,7 @@ public final class TerminalRenderer {
             }
             if (!hardware) {
                 drawRow(canvas, line, screen, columns, palette, top + mFontLineSpacing,
-                    start, end, cursor, cursorStyle, reverse);
+                    start, end, cursor, rowCursorStyle, reverse);
                 continue;
             }
 
@@ -216,14 +215,14 @@ public final class TerminalRenderer {
             RenderNode node = cached.node;
             if (cached.row != line || cached.version != line.getVersion() ||
                 cached.selectionStart != start || cached.selectionEnd != end ||
-                cached.cursor != cursor || cached.cursorStyle != cursorStyle ||
+                cached.cursor != cursor || cached.cursorStyle != rowCursorStyle ||
                 cached.reverse != reverse || cached.paletteVersion != paletteVersion ||
                 cached.preedit != hasPreedit || cached.images != line.mHasTerminalBitmap ||
                 !node.hasDisplayList()) {
                 Canvas recording = node.beginRecording();
                 try {
                     drawRow(recording, line, screen, columns, palette, mFontLineSpacing,
-                        start, end, cursor, cursorStyle, reverse);
+                        start, end, cursor, rowCursorStyle, reverse);
                 } finally {
                     node.endRecording();
                 }
@@ -232,7 +231,7 @@ public final class TerminalRenderer {
                 cached.selectionStart = start;
                 cached.selectionEnd = end;
                 cached.cursor = cursor;
-                cached.cursorStyle = cursorStyle;
+                cached.cursorStyle = rowCursorStyle;
                 cached.reverse = reverse;
                 cached.paletteVersion = paletteVersion;
                 cached.preedit = hasPreedit;
@@ -328,8 +327,9 @@ public final class TerminalRenderer {
                 run = mRuns[count];
                 if (run == null) mRuns[count] = run = new TextRun();
                 count++;
+                boolean blockCursor = atCursor && cursorStyle == TerminalEmulator.TERMINAL_CURSOR_STYLE_BLOCK;
                 run.start(column, index, style, palette, atCursor ? palette[TextStyle.COLOR_INDEX_CURSOR] : 0,
-                    reverse || selected || (atCursor && cursorStyle == TerminalEmulator.TERMINAL_CURSOR_STYLE_BLOCK));
+                    blockCursor || (reverse ^ selected));
                 previousStyle = style;
                 previousCursor = atCursor;
                 previousSelected = selected;
@@ -429,7 +429,10 @@ public final class TerminalRenderer {
                 canvas.drawRect(run.column * mFontWidth, bottom - mFontLineSpacing,
                     mRuns[end - 1].endColumn * mFontWidth, bottom, mTextPaint);
             }
-            while (i < end) drawTextRun(canvas, text, mRuns[i++], bottom, cursorStyle);
+            i = end;
+        }
+        for (int i = 0; i < count; i++) {
+            drawTextRun(canvas, text, mRuns[i], bottom, cursorStyle);
         }
     }
 
@@ -531,12 +534,24 @@ public final class TerminalRenderer {
 
         final int[] palette = rendererState.getPalette();
         final boolean reverseVideo = rendererState.isReverseVideo();
+        final int columns = rendererState.getColumns();
         // Bitmap cells encode image IDs/coordinates, not text colors or effects. Use the
         // normal text style for those cells, resolved against this presentation frame's palette.
         // Keep ordinary cursor-cell styling and mark all composing text with underline.
         TerminalBuffer screen = rendererState.getScreen();
         TerminalRow row = screen.getRowIfAllocated(screen.externalToInternalRow(cursorRow));
-        final long cellStyle = row == null ? TextStyle.NORMAL : row.getStyle(cursorCol);
+        int previewCol = cursorCol;
+        int cellColumns = 1;
+        if (row != null && row.hasNonSimpleChars()) {
+            int startIndex = row.findStartOfColumn(previewCol);
+            if (previewCol > 0 && row.findStartOfColumn(previewCol - 1) == startIndex) {
+                previewCol--;
+                cellColumns = 2;
+            } else if (previewCol + 1 < columns && row.findStartOfColumn(previewCol + 1) == startIndex) {
+                cellColumns = 2;
+            }
+        }
+        final long cellStyle = row == null ? TextStyle.NORMAL : row.getStyle(previewCol);
         final long style = (TextStyle.isTerminalBitmap(cellStyle) ? TextStyle.NORMAL : cellStyle)
             | TextStyle.CHARACTER_ATTRIBUTE_UNDERLINE;
 
@@ -555,32 +570,29 @@ public final class TerminalRenderer {
         if (runWidthColumns <= 0) runWidthColumns = 1;
 
         final float heightOffset = mFontLineSpacingAndAscent + (visibleRow + 1) * mFontLineSpacing;
-        final float left = cursorCol * mFontWidth;
-        mPreview.start(cursorCol, start, style, palette, 0, reverseVideo);
+        final float left = previewCol * mFontWidth;
+        mPreview.start(previewCol, start, style, palette, 0, reverseVideo);
         mPreview.endIndex = end;
-        mPreview.endColumn = cursorCol + runWidthColumns;
+        mPreview.endColumn = previewCol + runWidthColumns;
         setFontStyle(fontStyle(mPreview.effect));
         mPreview.advance = mTextPaint.measureText(text, start, len);
 
         // Mask the previous cells and block cursor even for the default background.
+        final int maskColumns = Math.max(runWidthColumns, cellColumns);
         setColor(mPreview.background);
-        canvas.drawRect(left, heightOffset - mFontLineSpacing, left + runWidthColumns * mFontWidth, heightOffset, mTextPaint);
+        canvas.drawRect(left, heightOffset - mFontLineSpacing, left + maskColumns * mFontWidth, heightOffset, mTextPaint);
         drawTextRun(canvas, text, mPreview, heightOffset, 0);
 
         // Draw the IME pre-edit cursor as a thin vertical bar at the composing offset, so
         // in-composition cursor movement (the IME's Selection within the composing span) is
         // visible, like GNOME-terminal.
         if (cursorOffsetInChars >= 0 && cursorOffsetInChars <= len) {
-            int colsBefore = 0;
-            for (int i = 0; i < cursorOffsetInChars; ) {
-                char c = text[start + i];
-                int chars = (Character.isHighSurrogate(c) && i + 1 < len && Character.isLowSurrogate(text[start + i + 1])) ? 2 : 1;
-                int w = WcWidth.width(text, start + i, end);
-                if (w < 0) w = 0;
-                colsBefore += w;
-                i += chars;
-            }
-            float cursorX = left + colsBefore * mFontWidth;
+            float textScale = (mPreview.advance > 0 && widthMismatch(mPreview.advance, runWidthColumns))
+                ? runWidthColumns / (mPreview.advance / mFontWidth) : 1.f;
+            float prefixAdvance = cursorOffsetInChars == 0 ? 0.f
+                : cursorOffsetInChars == len ? mPreview.advance
+                : mTextPaint.getRunAdvance(text, start, end, start, end, false, start + cursorOffsetInChars);
+            float cursorX = left + prefixAdvance * textScale;
             float barW = Math.max(2.0f, mFontWidth * 0.12f);
             setColor(mPreview.foreground);
             canvas.drawRect(cursorX, heightOffset - mFontLineSpacing, cursorX + barW, heightOffset, mTextPaint);
