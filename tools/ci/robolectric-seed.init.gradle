@@ -15,6 +15,9 @@ if (seedRepository) {
     }
 }
 if (runtimeRepository) {
+    if (!new File(runtimeRepository).isDirectory()) {
+        throw new GradleException("Robolectric runtime repository is not a directory: ${runtimeRepository}")
+    }
     gradle.projectsLoaded {
         gradle.rootProject.allprojects { project ->
             project.tasks.withType(Test).configureEach {

@@ -141,6 +141,7 @@ jobs:
           ruff format --check .
           ty check --error-on-warning --output-format concise
           shellcheck \
+            .github/actions/prepare-fold-container/prepare.sh \
             tools/ci/check-static-profile.sh \
             tools/ci/local-verify.sh \
             tools/ci/restore-robolectric-seed.sh \
@@ -159,6 +160,7 @@ jobs:
         run: |
           set -euo pipefail
           env_out="$(bash tools/ci/check-static-profile.sh --print-env)"
+          python3 -B -m unittest discover -s tools/ci -p 'test_*.py'
           value() { awk -F= -v key="$1" '$1 == key {print substr($0, index($0, "=") + 1); exit}' <<<"$env_out"; }
           {
             printf 'FOLD_VERSION_NAME=%s\n' "$(value versionName)"

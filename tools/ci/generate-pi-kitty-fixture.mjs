@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // Execute the unchanged, externally supplied pinned Pi module. No copied/model emitter.
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
-import { readFile, realpath, writeFile } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { link, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -268,7 +268,8 @@ stream += text(30, 2, "native renderer / not a device capture");
 stream += text(31, 2, "$ ready");
 const output = Buffer.from(stream, "utf8");
 const outputPath = resolve(resources, "pi-kitty-preview.ansi");
-await writeFile(outputPath, output);
+const proofPath = resolve(resources, "pi-kitty-emitter-proof.json");
+const generatorSha256 = sha256(await readFile(fileURLToPath(import.meta.url)));
 const proof = {
   sourceRepository: "fitchmultz/pi",
   sourceCommit: SOURCE_COMMIT,
@@ -278,7 +279,7 @@ const proof = {
   sourceUrl: `https://github.com/fitchmultz/pi/blob/${SOURCE_COMMIT}/packages/tui/src/terminal-image.ts`,
   node: process.version,
   generator: "tools/ci/generate-pi-kitty-fixture.mjs",
-  generatorSha256: sha256(await readFile(fileURLToPath(import.meta.url))),
+  generatorSha256,
   scope:
     "Unchanged production Pi exports executed with Node >= 26; standard ANSI positions/text surround their actual graphics bytes; consumed by TerminalKittyGraphicsTest.",
   capabilitySelection:
@@ -320,10 +321,42 @@ const proof = {
     sha256: sha256(output),
   },
 };
-await writeFile(
-  resolve(resources, "pi-kitty-emitter-proof.json"),
-  JSON.stringify(proof, null, 2) + "\n",
-);
+const proofContents = JSON.stringify(proof, null, 2) + "\n";
+const suffix = `.${randomUUID()}.tmp`;
+const outputTemp = outputPath + suffix;
+const proofTemp = proofPath + suffix;
+const outputBackup = `${outputPath}.backup${suffix}`;
+let hasBackup = false;
+let outputPublished = false;
+try {
+  await writeFile(outputTemp, output, { flag: "wx" });
+  await writeFile(proofTemp, proofContents, { flag: "wx" });
+  // Preserve the original inode without taking the fixture out of place.
+  try {
+    await link(outputPath, outputBackup);
+    hasBackup = true;
+  } catch (error) {
+    if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) {
+      throw error;
+    }
+  }
+  await rename(outputTemp, outputPath);
+  outputPublished = true;
+  await rename(proofTemp, proofPath);
+} catch (error) {
+  await Promise.allSettled([rm(outputTemp, { force: true }), rm(proofTemp, { force: true })]);
+  if (outputPublished && hasBackup) {
+    await rename(outputBackup, outputPath);
+  } else if (outputPublished) {
+    await rm(outputPath, { force: true });
+  } else if (hasBackup) {
+    await rm(outputBackup, { force: true });
+  }
+  throw error;
+}
+if (hasBackup) {
+  await rm(outputBackup, { force: true });
+}
 console.log(
   JSON.stringify(
     { sourceSha256: SOURCE_SHA256, inputSha256: INPUT_SHA256, ...proof.output },

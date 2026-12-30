@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+: "${FOLD_CI_WORK:?FOLD_CI_WORK is required}" "${GITHUB_ENV:?GITHUB_ENV is required}"
 repository="$(mktemp -d "$FOLD_CI_WORK/robolectric-repository.XXXXXXXX")"
 child_pid=""
 keep_repository=false
@@ -15,11 +16,13 @@ cleanup() {
     fi
 }
 trap cleanup EXIT
+trap 'keep_repository=false; cleanup; trap - EXIT; exit 129' HUP
 trap 'keep_repository=false; cleanup; trap - EXIT; exit 130' INT
 trap 'keep_repository=false; cleanup; trap - EXIT; exit 143' TERM
 
 base='https://github.com/fitchmultz/termux-app/releases/download/ci-robolectric-cache-1.0.20'
-curl_args=(--disable --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --retry 3)
+curl_args=(--disable --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --retry 3
+    --connect-timeout 15 --max-time 180)
 
 run_tracked() {
     "$@" &
@@ -56,7 +59,14 @@ else
 fi
 
 runtime_ready=false
-while read -r version checksum; do
+while read -r version checksum extra; do
+    if [[ -z "$version" || "$version" == \#* ]]; then
+        continue
+    fi
+    if [[ ! "$checksum" =~ ^[0-9a-fA-F]{64}$ || -n "$extra" ]]; then
+        echo "::error::Invalid Robolectric runtime seed checksum for $version." >&2
+        exit 1
+    fi
     filename="android-all-instrumented-$version.jar"
     directory="$repository/org/robolectric/android-all-instrumented/$version"
     if fetch_verified "$filename" "$checksum" "$directory"; then

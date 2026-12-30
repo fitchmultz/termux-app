@@ -17,7 +17,13 @@ import sys
 import tempfile
 from pathlib import Path
 
-from native_gate_common import find_executable, is_clang, run
+from native_gate_common import (
+    check_sanitizer_runtime,
+    find_executable,
+    is_clang,
+    run,
+    sanitizer_env,
+)
 
 CLANG_CANDIDATES = ("clang-22", "clang-21", "clang-20", "clang")
 CC_CANDIDATES = (*CLANG_CANDIDATES, "gcc-15", "gcc-14", "gcc")
@@ -92,11 +98,7 @@ def main() -> int:
     source = args.source.resolve(strict=True)
     harness = root / "tools/ci/jni_cleanup_harness.c"
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-    env = dict(
-        os.environ,
-        ASAN_OPTIONS="detect_leaks=1:halt_on_error=1",
-        UBSAN_OPTIONS="halt_on_error=1:print_stacktrace=1",
-    )
+    env = sanitizer_env()
     base = [compiler, *C23_FLAGS, "-g", "-O1"]
     optimized = [compiler, *C23_FLAGS, "-O2", "-DNDEBUG"]
     sanitizer_flags = [
@@ -136,22 +138,19 @@ def main() -> int:
             env=env,
         )
 
-        # Fail closed if host ASan/UBSan runtime cannot execute even a trivial probe.
-        probe_source = work / "sanitizer-probe.c"
-        probe_binary = work / "sanitizer-probe"
-        probe_source.write_text("int main(void) { return 0; }\n", encoding="utf-8")
-        run(
-            [*base, *sanitizer_flags, str(probe_source), "-o", str(probe_binary)],
+        asan_build = [*base, *sanitizer_flags]
+        check_sanitizer_runtime(
+            asan_build,
+            work,
+            language="c",
             env=env,
         )
-        run([str(probe_binary)], env=env, timeout=20)
-        print("ASan/UBSan enabled (fatal, fail-closed)", flush=True)
+        print("ASan/LSan/UBSan enabled (fatal, fail-closed)", flush=True)
 
         binary = work / "jni-cleanup-harness"
         run(
             [
-                *base,
-                *sanitizer_flags,
+                *asan_build,
                 *common_cppflags,
                 str(harness),
                 "-o",

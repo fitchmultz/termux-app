@@ -53,6 +53,11 @@ class BootstrapRunnerTests(unittest.TestCase):
             ),
             ("curl", "Depends", "libcurl (>= 9999)", "Unsatisfied dependency: curl"),
             ("git", "Depends", "libexpat [arm64]", "Unsupported dependency"),
+            ("git", "Depends", "libexpat | bad [arm64]", "Unsupported dependency"),
+            ("git", "Conflicts", "obsolete | bad [arm64]", "Unsupported dependency"),
+            ("git", "Breaks", "obsolete | bad [arm64]", "Unsupported dependency"),
+            ("git", "Conflicts", "obsolete | libexpat", None),
+            ("git", "Breaks", "obsolete | libexpat", None),
             ("git", "Pre-Depends", "bash", "Unsupported Pre-Depends"),
             ("git", "Pre-Depends", "openssl", None),
             ("git", "Pre-Depends", "openssl (>= 2:0) | openssl", None),
@@ -371,6 +376,11 @@ class BootstrapRunnerTests(unittest.TestCase):
             (
                 "empty_signer",
                 lambda d: d["provenance"].__setitem__("signer", ""),
+                "provenance",
+            ),
+            (
+                "untrusted_signer",
+                lambda d: d["provenance"].__setitem__("signer", "A" * 40),
                 "provenance",
             ),
             (

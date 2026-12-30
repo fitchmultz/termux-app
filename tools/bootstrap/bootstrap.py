@@ -6,8 +6,8 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import lzma
 import os
-import posixpath
 import re
 import shutil
 import struct
@@ -22,6 +22,13 @@ from pathlib import Path, PurePosixPath
 from typing import NotRequired, TypedDict
 
 import snapshot
+
+try:
+    from compression.zstd import ZstdError
+except ImportError:
+    ZSTD_ERRORS = ()
+else:
+    ZSTD_ERRORS = (ZstdError,)
 
 
 class LockProvenance(TypedDict):
@@ -44,6 +51,8 @@ HERE = Path(__file__).resolve().parent
 PROFILE = json.loads((HERE / "profile.json").read_text())
 LSOF_BACKPORT = json.loads((HERE / "lsof/backport.json").read_text())
 PREFIX = "/data/data/com.termux/files/usr/"
+PREFIX_ROOT = PREFIX.rstrip("/")
+PREFIX_ANCESTORS = {str(path) for path in PurePosixPath(PREFIX_ROOT).parents}
 FIELDS = (
     "Package",
     "Version",
@@ -96,6 +105,19 @@ SYSTEM_LIBS = {
     "libcamera2ndk.so",
     "libstdc++.so",
 }
+PAYLOAD_ERRORS = (
+    ValueError,
+    OSError,
+    EOFError,
+    KeyError,
+    IndexError,
+    RuntimeError,
+    struct.error,
+    zipfile.BadZipFile,
+    lzma.LZMAError,
+    zlib.error,
+    *ZSTD_ERRORS,
+)
 
 
 def require(condition: object, message: str) -> None:
@@ -140,28 +162,9 @@ def fetch(
     cache.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="download-", dir=cache) as work:
         temporary = Path(work) / "input"
-        # Constrain redirects to HTTPS too; never load the caller's curlrc.
         try:
             subprocess.run(
-                [
-                    "curl",
-                    "--disable",
-                    "--fail",
-                    "--location",
-                    "--silent",
-                    "--show-error",
-                    "--proto",
-                    "=https",
-                    "--proto-redir",
-                    "=https",
-                    "--connect-timeout",
-                    "30",
-                    "--max-time",
-                    "300",
-                    "--output",
-                    str(temporary),
-                    url,
-                ],
+                [*snapshot.CURL_OPTIONS, "--output", str(temporary), url],
                 check=True,
             )
         except subprocess.CalledProcessError:
@@ -209,11 +212,29 @@ def paragraphs(text: str) -> list[dict[str, str]]:
                     raise ValueError("Invalid metadata continuation")
                 record[key] += "\n" + line
             else:
-                key, value = line.split(":", 1)
+                key, separator, value = line.partition(":")
+                require(key and separator, f"Invalid metadata field: {line}")
                 require(key not in record, f"Duplicate metadata field: {key}")
                 record[key] = value.strip()
-        records.append(record)
+        if record:
+            records.append(record)
     return records
+
+
+def required_fields(
+    record: dict[str, str], fields: tuple[str, ...], origin: str
+) -> None:
+    for field in fields:
+        require(
+            record.get(field, "").strip(), f"{origin} missing required field: {field}"
+        )
+
+
+def single_record(text: str, origin: str) -> dict[str, str]:
+    records = paragraphs(text)
+    if len(records) != 1:
+        raise ValueError(f"Expected one {origin} record")
+    return records[0]
 
 
 def _dependency_atom(token: str, expression: str) -> tuple[str, str | None, str | None]:
@@ -226,11 +247,6 @@ def _dependency_atom(token: str, expression: str) -> tuple[str, str | None, str 
     operator = str(op_raw) if op_raw is not None else None
     version = str(ver_raw) if ver_raw is not None else None
     return dep, operator, version
-
-
-def dependency(expression: str) -> tuple[str, str | None, str | None]:
-    # Match the pinned generator: use the FIRST alternative, not a custom solver.
-    return _dependency_atom(expression.split("|")[0], expression)
 
 
 def dependency_alternatives(
@@ -250,6 +266,7 @@ def version_matches(actual: str, operator: str, expected: str) -> bool:
 def closure(records: list[dict[str, str]]) -> list[dict[str, str]]:
     packages: dict[str, dict[str, str]] = {}
     for record in records:
+        required_fields(record, ("Package", "Version", "Architecture"), "Package")
         name = record["Package"]
         require(name not in packages, f"Duplicate package: {name}")
         packages[name] = record
@@ -273,7 +290,8 @@ def closure(records: list[dict[str, str]]) -> list[dict[str, str]]:
         )
         depends_names: set[str] = set()
         for expression in filter(None, record.get("Depends", "").split(",")):
-            dep, operator, version = dependency(expression)
+            # Match the pinned generator: resolve only the first alternative.
+            dep, operator, version = dependency_alternatives(expression)[0]
             depends_names.add(dep)
             visit(dep)
             require(
@@ -321,7 +339,7 @@ def closure(records: list[dict[str, str]]) -> list[dict[str, str]]:
     for name in visited:
         for field in ("Conflicts", "Breaks"):
             for expression in filter(None, packages[name].get(field, "").split(",")):
-                other, operator, version = dependency(expression)
+                other, operator, version = dependency_alternatives(expression)[0]
                 if other in visited and other != name:
                     require(
                         bool(operator)
@@ -336,10 +354,12 @@ def closure(records: list[dict[str, str]]) -> list[dict[str, str]]:
 
 def refresh(args: argparse.Namespace) -> None:
     sources = source_files(args.cache)
-    release = args.metadata / "InRelease"
-    index = args.metadata / "Packages"
+    release_bytes = (args.metadata / "InRelease").read_bytes()
     with tempfile.TemporaryDirectory(dir=args.cache, prefix="authenticate-") as work:
         work = Path(work)
+        release = work / "InRelease"
+        release.write_bytes(release_bytes)
+        release.chmod(0o400)
         result = subprocess.run(
             [
                 "gpgv",
@@ -360,25 +380,40 @@ def refresh(args: argparse.Namespace) -> None:
             "Unexpected repository signer",
         )
         # gpgv verifies a clear signature but does not extract its plaintext.
-        body = (
-            release.read_text()
-            .split("\n\n", 1)[1]
-            .split("\n-----BEGIN PGP SIGNATURE-----", 1)[0]
+        envelope = release_bytes.decode().replace("\r\n", "\n")
+        armor, separator, message = envelope.partition("\n\n")
+        body, signature, _ = message.partition("\n-----BEGIN PGP SIGNATURE-----\n")
+        require(
+            armor.startswith("-----BEGIN PGP SIGNED MESSAGE-----\n")
+            and separator
+            and signature,
+            "Invalid InRelease clear-signature envelope",
         )
         text = "\n".join(line.removeprefix("- ") for line in body.splitlines())
-        signed = paragraphs(text)[0]
+        signed = single_record(text, "InRelease")
+        required_fields(signed, ("SHA256", "Date"), "InRelease")
         entries = [
             line.split() for line in signed["SHA256"].splitlines() if line.strip()
         ]
-        expected = [row for row in entries if row[2] == "main/binary-aarch64/Packages"]
+        expected = []
+        for row in entries:
+            if (
+                len(row) != 3
+                or not SHA256_RE.fullmatch(row[0])
+                or not re.fullmatch(r"[0-9]+", row[1])
+            ):
+                raise ValueError("Invalid InRelease SHA256 row")
+            if row[2] == "main/binary-aarch64/Packages":
+                expected.append((row[0], int(row[1])))
+        index_bytes = (args.metadata / "Packages").read_bytes()
+        index_digest = hashlib.sha256(index_bytes).hexdigest()
         require(
-            len(expected) == 1
-            and sha(index) == expected[0][0]
-            and index.stat().st_size == int(expected[0][1]),
+            expected == [(index_digest, len(index_bytes))],
             "Unauthenticated Packages index",
         )
         latest = {}
-        for record in paragraphs(index.read_text()):
+        for record in paragraphs(index_bytes.decode()):
+            required_fields(record, REQUIRED_PACKAGE_FIELDS, "Packages index")
             name = record["Package"]
             if name not in latest or version_matches(
                 record["Version"], ">>", latest[name]["Version"]
@@ -392,8 +427,8 @@ def refresh(args: argparse.Namespace) -> None:
                 "repository": PROFILE["repository"],
                 "date": signed["Date"],
                 "signer": PROFILE["signer"],
-                "inrelease_sha256": sha(release),
-                "index_sha256": sha(index),
+                "inrelease_sha256": hashlib.sha256(release_bytes).hexdigest(),
+                "index_sha256": index_digest,
             },
             "packages": [
                 {key: record[key] for key in FIELDS if key in record}
@@ -401,7 +436,7 @@ def refresh(args: argparse.Namespace) -> None:
             ],
         }
         atomic_write(args.lock, (json.dumps(lock, indent=2) + "\n").encode())
-        atomic_write(args.lock.with_suffix(".InRelease"), release.read_bytes())
+        atomic_write(args.lock.with_suffix(".InRelease"), release_bytes)
         print(
             f"Authenticated and locked {len(packages)} packages from {signed['Date']}"
         )
@@ -432,7 +467,7 @@ def load_lock(path: Path) -> LockData:
         and isinstance(date, str)
         and bool(date.strip())
         and isinstance(signer, str)
-        and bool(signer.strip())
+        and signer == PROFILE["signer"]
         and isinstance(inrelease_sha256, str)
         and SHA256_RE.fullmatch(inrelease_sha256)
         and isinstance(index_sha256, str)
@@ -452,12 +487,7 @@ def load_lock(path: Path) -> LockData:
             ),
             "Lock package entry must be a string mapping",
         )
-        for field in REQUIRED_PACKAGE_FIELDS:
-            value = entry.get(field)
-            require(
-                isinstance(value, str) and bool(value.strip()),
-                f"Lock package missing required field: {field}",
-            )
+        required_fields(entry, REQUIRED_PACKAGE_FIELDS, "Lock package")
         require(
             re.fullmatch(r"[0-9]+", entry["Size"]) and int(entry["Size"]) > 0,
             f"Invalid package size: {entry['Package']}",
@@ -497,31 +527,77 @@ def load_lock(path: Path) -> LockData:
 
 
 def delivered_packages(lock: LockData) -> list[dict[str, str]]:
-    records: list[dict[str, str]] = []
-    for record in lock["packages"]:
-        if record["Package"] == "lsof":
-            require(
-                record["Version"] == LSOF_BACKPORT["base_version"]
-                and record["SHA256"] == LSOF_BACKPORT["base_sha256"],
-                "Review the lsof backport against the refreshed official package",
-            )
-            record = {
-                **record,
-                "Version": LSOF_BACKPORT["version"],
-                "Filename": LSOF_BACKPORT["filename"],
-                "Size": LSOF_BACKPORT["size"],
-                "SHA256": LSOF_BACKPORT["sha256"],
-            }
-        records.append(record)
+    records = snapshot.package_inputs(lock["packages"], LSOF_BACKPORT)
     require(
         closure(records) == records, "Delivered package closure differs from the lock"
     )
     return records
 
 
+def relative_path(name: str) -> bool:
+    path = PurePosixPath(name)
+    return (
+        name not in ("", ".")
+        and "\0" not in name
+        and not path.is_absolute()
+        and ".." not in path.parts
+        and str(path) == name
+    )
+
+
+def symlink_resolver(links: dict[str, str]) -> Callable[[str], str]:
+    resolved: dict[str, list[str]] = {}
+    active: set[str] = set()
+
+    def walk(target: str, parent: list[str], origin: str) -> list[str]:
+        parts = parent.copy()
+        for component in target.split("/"):
+            if component in ("", "."):
+                continue
+            if component == "..":
+                require(parts, f"Symlink outside prefix: {origin}")
+                parts.pop()
+                continue
+            parts.append(component)
+            name = "/".join(parts)
+            if name in links:
+                # Resolve intermediate symlinks before processing any following "..".
+                parts = follow(name).copy()
+        return parts
+
+    def follow(name: str) -> list[str]:
+        if name in resolved:
+            return resolved[name]
+        require(name not in active, f"Symlink cycle: {name}")
+        active.add(name)
+        target = links[name]
+        require(target and "\0" not in target, f"Invalid symlink target: {name}")
+        if target.startswith("/"):
+            require(
+                target == PREFIX_ROOT or target.startswith(PREFIX),
+                f"Symlink outside prefix: {name} -> {target}",
+            )
+            parent = []
+            target = target[len(PREFIX) :]
+        else:
+            parent = name.split("/")[:-1]
+        resolved[name] = walk(target, parent, name)
+        active.remove(name)
+        return resolved[name]
+
+    for name in links:
+        follow(name)
+    return lambda name: "/".join(walk(name, [], name))
+
+
+def has_link_parent(name: str, links: dict[str, str]) -> bool:
+    return any(str(parent) in links for parent in PurePosixPath(name).parents)
+
+
 def check_debs(packages: list[dict[str, str]], files: list[Path]) -> list[str]:
     """Check extraction paths before upstream tar runs; no target code is executed."""
     paths: set[str] = set()
+    hardlinks: list[tuple[str, str]] = []
     links: dict[str, str] = {}
     for record, deb in zip(packages, files, strict=True):
         with subprocess.Popen(
@@ -558,8 +634,16 @@ def check_debs(packages: list[dict[str, str]], files: list[Path]) -> list[str]:
                         )
             require(process.wait() == 0, "dpkg-deb control inspection failed")
         metadata = subprocess.check_output(["dpkg-deb", "--field", str(deb)], text=True)
-        actual = paragraphs(metadata)[0]
-        for field in ("Package", "Version", "Architecture", "Depends", "Pre-Depends"):
+        actual = single_record(metadata, "package control")
+        for field in (
+            "Package",
+            "Version",
+            "Architecture",
+            "Depends",
+            "Pre-Depends",
+            "Conflicts",
+            "Breaks",
+        ):
             require(
                 actual.get(field) == record.get(field),
                 f"Package metadata mismatch: {record['Package']} {field}",
@@ -573,14 +657,16 @@ def check_debs(packages: list[dict[str, str]], files: list[Path]) -> list[str]:
                     if name in ("", ".") and member.isdir():
                         continue
                     require(
-                        not name.startswith("/")
-                        and ".." not in PurePosixPath(name).parts,
+                        relative_path(name),
                         f"Unsafe package path: {name}",
                     )
+                    path = "/" + name
                     require(
-                        PREFIX.strip("/").startswith(name + "/")
-                        or name == PREFIX.strip("/")
-                        or name.startswith(PREFIX.lstrip("/")),
+                        path.startswith(PREFIX)
+                        or (
+                            member.isdir()
+                            and (path == PREFIX_ROOT or path in PREFIX_ANCESTORS)
+                        ),
                         f"Package writes outside prefix: {name}",
                     )
                     require(
@@ -591,27 +677,42 @@ def check_debs(packages: list[dict[str, str]], files: list[Path]) -> list[str]:
                         f"Unsupported package entry: {name}",
                     )
                     if member.issym():
-                        links[name] = member.linkname
+                        # Do not let a later entry hide an earlier link's target.
+                        relative = path.removeprefix(PREFIX)
+                        require(
+                            links.setdefault(relative, member.linkname)
+                            == member.linkname,
+                            f"Conflicting symlinks: {name}",
+                        )
                     if member.islnk():
                         target = member.linkname.removeprefix("./")
                         require(
                             target.startswith(PREFIX.lstrip("/"))
-                            and ".." not in PurePosixPath(target).parts,
+                            and relative_path(target),
                             f"Unsafe hardlink: {name}",
                         )
-                    paths.add(name)
+                        hardlinks.append((name, ("/" + target).removeprefix(PREFIX)))
+                    if path.startswith(PREFIX):
+                        paths.add(path.removeprefix(PREFIX))
             require(process.wait() == 0, "dpkg-deb tar inspection failed")
     for name in paths:
         require(
-            not any(str(parent) in links for parent in PurePosixPath(name).parents),
+            not has_link_parent(name, links),
             f"Package extraction would traverse a symlink: {name}",
         )
+    for name, target in hardlinks:
+        require(
+            not has_link_parent(target, links),
+            f"Hardlink target would traverse a symlink: {name} -> {target}",
+        )
+    symlink_resolver(links)
     # Preserve the package's case-sensitive names even on macOS, where e.g. a
     # man page named "window" overwrites a distinct "WINDOW" symlink during tar extraction.
-    return [
-        target + "←./" + name.removeprefix(PREFIX.lstrip("/"))
-        for name, target in links.items()
-    ]
+    return [f"{target}←./{name}" for name, target in links.items()]
+
+
+def manifest(lines: list[str] | set[str]) -> bytes:
+    return "".join(line + "\n" for line in sorted(lines)).encode()
 
 
 def canonicalize(source: Path, output: Path, links: list[str]) -> None:
@@ -630,16 +731,20 @@ def canonicalize(source: Path, output: Path, links: list[str]) -> None:
             and entry.filename != "SYMLINKS.txt"
             and (entry.external_attr >> 16) & 0o111
         }
-        for name in sorted([*archive.namelist(), "EXECUTABLES.txt"]):
-            data = (
-                ("\n".join(sorted(executables)) + "\n").encode()
-                if name == "EXECUTABLES.txt"
-                else archive.read(name)
-            )
-            if name == "SYMLINKS.txt":
-                data = ("\n".join(sorted(links)) + "\n").encode()
-            elif name.startswith("var/lib/dpkg/info/") and name.endswith(".md5sums"):
-                data = ("\n".join(sorted(data.decode().splitlines())) + "\n").encode()
+        names = archive.namelist()
+        if "SYMLINKS.txt" not in names:
+            names.append("SYMLINKS.txt")
+        for name in sorted([*names, "EXECUTABLES.txt"]):
+            if name == "EXECUTABLES.txt":
+                data = manifest(executables)
+            elif name == "SYMLINKS.txt":
+                data = manifest(links)
+            else:
+                data = archive.read(name)
+                if name.startswith("var/lib/dpkg/info/") and name.endswith(".md5sums"):
+                    data = (
+                        "\n".join(sorted(data.decode().splitlines())) + "\n"
+                    ).encode()
             info = zipfile.ZipInfo(name, (1980, 1, 1, 0, 0, 0))
             info.create_system = 3
             mode = (
@@ -653,6 +758,7 @@ def canonicalize(source: Path, output: Path, links: list[str]) -> None:
 
 
 def elf_contract(data: bytes, name: str) -> tuple[list[str], list[int]]:
+    require(len(data) >= 64, f"Truncated ELF header: {name}")
     require(
         data[:6] == b"\x7fELF\x02\x01" and struct.unpack_from("<H", data, 18)[0] == 183,
         f"Not little-endian ARM64 ELF: {name}",
@@ -660,7 +766,7 @@ def elf_contract(data: bytes, name: str) -> tuple[list[str], list[int]]:
     header = struct.unpack_from("<HHIQQQIHHHHHH", data, 16)
     offset, size, count = header[5], header[10], header[11]
     require(
-        count > 0 and size == 64 and offset + size * count <= len(data),
+        count > 0 and size == 64 and 64 <= offset <= len(data) - size * count,
         f"Missing/invalid ELF section table: {name}",
     )
     sections = [
@@ -671,21 +777,42 @@ def elf_contract(data: bytes, name: str) -> tuple[list[str], list[int]]:
     for section in sections:
         kind, start, length = section[1], section[4], section[5]
         if kind == 6:  # SHT_DYNAMIC; sh_link identifies its string table.
+            require(
+                start + length <= len(data) and length % 16 == 0,
+                f"Invalid ELF dynamic section: {name}",
+            )
+            require(section[6] < count, f"Invalid ELF dynamic sh_link: {name}")
             strings = sections[section[6]]
+            string_start, string_size = strings[4], strings[5]
+            string_end = string_start + string_size
+            require(
+                strings[1] == 3 and string_end <= len(data),  # SHT_STRTAB
+                f"Invalid ELF dynamic string table: {name}",
+            )
             for pos in range(start, start + length, 16):
                 tag, value = struct.unpack_from("<qQ", data, pos)
                 if tag == 1:
-                    begin = strings[4] + value
-                    needed.append(data[begin : data.index(b"\0", begin)].decode())
+                    begin = string_start + value
+                    end = data.find(b"\0", begin, string_end)
+                    require(
+                        begin < string_end and end > begin,
+                        f"Invalid ELF DT_NEEDED string: {name}",
+                    )
+                    needed.append(data[begin:end].decode())
         if kind == 7:  # SHT_NOTE: Android ABI note, when supplied by the compiler.
+            end = start + length
+            require(end <= len(data), f"Invalid ELF note section: {name}")
             pos = start
-            while pos < start + length:
+            while pos < end:
+                require(pos + 12 <= end, f"Truncated ELF note header: {name}")
                 namesz, descsz, tag = struct.unpack_from("<III", data, pos)
-                note_name = data[pos + 12 : pos + 12 + namesz].rstrip(b"\0")
                 desc = pos + 12 + ((namesz + 3) & ~3)
+                next_pos = desc + ((descsz + 3) & ~3)
+                require(next_pos <= end, f"Truncated ELF note data: {name}")
+                note_name = data[pos + 12 : pos + 12 + namesz].rstrip(b"\0")
                 if note_name == b"Android" and tag == 1 and descsz >= 4:
                     apis.append(struct.unpack_from("<I", data, desc)[0])
-                pos = desc + ((descsz + 3) & ~3)
+                pos = next_pos
     return needed, apis
 
 
@@ -697,24 +824,116 @@ def verify(archive_path: Path, lock: LockData) -> None:
     verify_payload(archive_path, lock)
 
 
+def archive_text(archive: zipfile.ZipFile, files: set[str], name: str) -> str:
+    require(name in files, f"Missing ZIP file: {name}")
+    return archive.read(name).decode()
+
+
+def verify_dpkg_files(
+    archive: zipfile.ZipFile,
+    files: set[str],
+    dirs: set[str],
+    links: dict[str, str],
+    packages: list[dict[str, str]],
+) -> None:
+    generated = {
+        "EXECUTABLES.txt",
+        "SYMLINKS.txt",
+        "etc/profile.d/01-termux-bootstrap-second-stage-fallback.sh",
+        "etc/termux/termux-bootstrap/second-stage/termux-bootstrap-second-stage.sh",
+        "var/lib/dpkg/available",
+        "var/lib/dpkg/status",
+    }
+    owned: set[str] = set()
+    for record in packages:
+        info = f"var/lib/dpkg/info/{record['Package']}"
+        generated.update(
+            f"{info}.{suffix}"
+            for suffix in (
+                "list",
+                "md5sums",
+                "conffiles",
+                "preinst",
+                "postinst",
+                "prerm",
+                "postrm",
+            )
+        )
+        package_files: set[str] = set()
+        for path in archive_text(archive, files, info + ".list").splitlines():
+            # The pinned generator records tar's root "./" as "/.".
+            if path in ("/", "/."):
+                continue
+            normalized = path.removesuffix("/")
+            if normalized != "/" and (
+                normalized == PREFIX_ROOT or normalized in PREFIX_ANCESTORS
+            ):
+                continue
+            relative = normalized.removeprefix(PREFIX)
+            require(
+                normalized.startswith(PREFIX) and relative_path(relative),
+                f"Invalid dpkg file-list path: {path}",
+            )
+            if path.endswith("/"):
+                require(relative in dirs, f"Missing package-owned directory: {path}")
+            else:
+                require(
+                    relative in files or relative in dirs or relative in links,
+                    f"Missing package-owned path: {path}",
+                )
+                if relative in files:
+                    package_files.add(relative)
+                elif relative in links:
+                    owned.add(relative)
+        checksummed: set[str] = set()
+        for line in archive_text(archive, files, info + ".md5sums").splitlines():
+            if not line.strip():
+                continue
+            fields = line.split(None, 1)
+            if len(fields) != 2 or not re.fullmatch(r"[0-9a-fA-F]{32}", fields[0]):
+                raise ValueError(f"Invalid dpkg checksum row: {line}")
+            digest, path = fields
+            relative = path.removeprefix(PREFIX.lstrip("/"))
+            require(
+                path.startswith(PREFIX.lstrip("/")) and relative in package_files,
+                f"Invalid dpkg checksum path: {path}",
+            )
+            require(
+                hashlib.md5(archive.read(relative), usedforsecurity=False).hexdigest()
+                == digest.lower(),
+                f"dpkg checksum mismatch: {relative}",
+            )
+            checksummed.add(relative)
+        # The generator hashes every extracted regular file, including conffiles.
+        uncovered = package_files - checksummed
+        require(not uncovered, f"Missing dpkg checksum: {min(uncovered, default='')}")
+        owned.update(package_files)
+    unowned = (files | links.keys()) - generated - owned
+    require(not unowned, f"Unowned payload file: {min(unowned, default='')}")
+
+
 def verify_payload(archive_path: Path, lock: LockData) -> None:
     packages = delivered_packages(lock)
     with zipfile.ZipFile(archive_path) as archive:
         names = archive.namelist()
         require(len(names) == len(set(names)), "Duplicate ZIP entries")
+        files = {name for name in names if not name.endswith("/")}
+        dirs = {name.removesuffix("/") for name in names if name.endswith("/")}
+        require(files.isdisjoint(dirs), "ZIP file/directory collision")
         for name in names:
-            require(
-                not name.startswith("/") and ".." not in PurePosixPath(name).parts,
-                f"Unsafe ZIP path: {name}",
-            )
-        executable_lines = archive.read("EXECUTABLES.txt").decode().splitlines()
+            require(relative_path(name.removesuffix("/")), f"Unsafe ZIP path: {name}")
+        executable_lines = [
+            line
+            for line in archive_text(archive, files, "EXECUTABLES.txt").splitlines()
+            if line.strip()
+        ]
         executables = set(executable_lines)
         require(
             executable_lines == sorted(executables),
             "Invalid executable manifest order/duplicates",
         )
         require(
-            all(name in names and not name.endswith("/") for name in executables),
+            executables <= files,
             "Missing executable file",
         )
         for entry in archive.infolist():
@@ -724,44 +943,39 @@ def verify_payload(archive_path: Path, lock: LockData) -> None:
                     == (entry.filename in executables),
                     f"Executable metadata mismatch: {entry.filename}",
                 )
-        links = {}
-        for line in archive.read("SYMLINKS.txt").decode().splitlines():
-            target, name = line.split("←")
+        links: dict[str, str] = {}
+        for line in archive_text(archive, files, "SYMLINKS.txt").splitlines():
+            if not line.strip():
+                continue
+            target, separator, name = line.partition("←")
+            require(separator and "←" not in name, f"Invalid symlink row: {line}")
             name = name.removeprefix("./")
             require(
                 name not in links
-                and name not in names
-                and not name.startswith("/")
-                and ".." not in PurePosixPath(name).parts,
+                and name not in files
+                and name not in dirs
+                and relative_path(name),
                 f"Unsafe/duplicate symlink: {name}",
             )
             links[name] = target
-
-        def resolve(name: str) -> str:
-            seen: set[str] = set()
-            while name in links:
-                require(name not in seen, f"Symlink cycle: {name}")
-                seen.add(name)
-                target = links[name]
-                name = (
-                    target[len(PREFIX) :]
-                    if target.startswith(PREFIX)
-                    else posixpath.normpath(
-                        posixpath.join(posixpath.dirname(name), target)
-                    )
-                )
-                require(
-                    not name.startswith(("/", "../")), f"Symlink outside prefix: {name}"
-                )
-            return name
-
-        for command in [*PROFILE["commands"], "lsof"]:
-            require(resolve(f"bin/{command}") in names, f"Missing command: {command}")
+        for name in files | dirs | links.keys():
             require(
-                resolve(f"bin/{command}") in executables,
+                not has_link_parent(name, links),
+                f"Nested path under symlink: {name}",
+            )
+        resolve = symlink_resolver(links)
+        for command in [*PROFILE["commands"], "lsof"]:
+            target = resolve(f"bin/{command}")
+            require(target in files, f"Missing command: {command}")
+            require(
+                target in executables,
                 f"Command not executable: {command}",
             )
-        status = paragraphs(archive.read("var/lib/dpkg/status").decode())
+        status = paragraphs(archive_text(archive, files, "var/lib/dpkg/status"))
+        for record in status:
+            required_fields(
+                record, ("Package", "Version", "Architecture", "Status"), "dpkg status"
+            )
         require(
             len(status) == len(packages)
             and {
@@ -774,11 +988,6 @@ def verify_payload(archive_path: Path, lock: LockData) -> None:
             },
             "Installed package database differs from delivery manifest",
         )
-        for record in packages:
-            require(
-                f"var/lib/dpkg/info/{record['Package']}.list" in names,
-                f"Missing dpkg file list: {record['Package']}",
-            )
         elf_count, fixtures = 0, []
         for name in names:
             data = archive.read(name)
@@ -788,7 +997,7 @@ def verify_payload(archive_path: Path, lock: LockData) -> None:
                 missing = [
                     lib
                     for lib in needed
-                    if lib not in SYSTEM_LIBS and resolve(f"lib/{lib}") not in names
+                    if lib not in SYSTEM_LIBS and resolve(f"lib/{lib}") not in files
                 ]
                 if name.startswith("libexec/installed-tests/"):
                     fixtures.append(name)
@@ -802,32 +1011,7 @@ def verify_payload(archive_path: Path, lock: LockData) -> None:
                         f"ELF requires Android >24: {name}",
                     )
                     require(not missing, f"Missing shared library: {name} -> {missing}")
-        for record in packages:
-            info = f"var/lib/dpkg/info/{record['Package']}"
-            for path in archive.read(info + ".list").decode().splitlines():
-                if path.startswith(PREFIX):
-                    relative = path[len(PREFIX) :].rstrip("/")
-                    require(
-                        not relative
-                        or relative in names
-                        or relative + "/" in names
-                        or relative in links,
-                        f"Missing package-owned path: {path}",
-                    )
-            for line in archive.read(info + ".md5sums").decode().splitlines():
-                digest, path = line.split(None, 1)
-                require(
-                    path.startswith(PREFIX.lstrip("/")),
-                    f"Invalid dpkg checksum path: {path}",
-                )
-                relative = path[len(PREFIX.lstrip("/")) :]
-                require(
-                    hashlib.md5(
-                        archive.read(relative), usedforsecurity=False
-                    ).hexdigest()
-                    == digest,
-                    f"dpkg checksum mismatch: {relative}",
-                )
+        verify_dpkg_files(archive, files, dirs, links, packages)
         for service in ("sshd", "ssh-agent"):
             require(
                 f"var/service/{service}/down" in names,
@@ -851,7 +1035,7 @@ def build(args: argparse.Namespace) -> None:
             verify(args.output, lock)
             print(f"Reused verified bootstrap sha256={sha(args.output)}")
             return
-        except (ValueError, OSError, zipfile.BadZipFile) as error:
+        except PAYLOAD_ERRORS as error:
             print(
                 f"Existing bootstrap failed verification ({error}); rebuilding",
                 file=sys.stderr,
@@ -996,11 +1180,5 @@ def main() -> None:
 if __name__ == "__main__":
     try:
         main()
-    except (
-        ValueError,
-        OSError,
-        subprocess.SubprocessError,
-        tarfile.TarError,
-        zipfile.BadZipFile,
-    ) as error:
+    except (*PAYLOAD_ERRORS, subprocess.SubprocessError, tarfile.TarError) as error:
         sys.exit(f"bootstrap: {error}")

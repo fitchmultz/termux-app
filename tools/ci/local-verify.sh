@@ -53,14 +53,17 @@ cleanup() {
   done
 }
 trap cleanup EXIT
+trap 'cleanup; trap - EXIT; exit 129' HUP
 trap 'cleanup; trap - EXIT; exit 130' INT
 trap 'cleanup; trap - EXIT; exit 143' TERM
 
 run_tracked() {
+  local rc=0
   "$@" &
   CHILD_PID=$!
-  wait "$CHILD_PID"
+  wait "$CHILD_PID" || rc=$?
   CHILD_PID=""
+  return "$rc"
 }
 
 require_cmd() {
@@ -96,7 +99,12 @@ verify_gradle_wrapper() {
   local props="gradle/wrapper/gradle-wrapper.properties"
   local jar="gradle/wrapper/gradle-wrapper.jar"
   local dist_url gradle_ver cache_dir cache_file expected actual tmp_file
-  dist_url="$(awk -F= '$1 == "distributionUrl" {print substr($0, index($0, "=") + 1); exit}' "$props" | sed 's/\\:/:/g')"
+  dist_url="$(awk '/^[[:space:]]*distributionUrl[[:space:]]*=/ {
+    sub(/^[^=]*=[[:space:]]*/, "")
+    sub(/[[:space:]]+$/, "")
+    print
+    exit
+  }' "$props" | sed 's/\\:/:/g')"
   if [[ ! "$dist_url" =~ ^https://services\.gradle\.org/distributions/gradle-([0-9A-Za-z._-]+)-(bin|all)\.zip$ ]]; then
     echo "Unexpected Gradle distributionUrl in $props: $dist_url" >&2
     return 1
@@ -109,10 +117,16 @@ verify_gradle_wrapper() {
     tmp_file="$(mktemp "$cache_dir/gradle-${gradle_ver}-wrapper.jar.sha256.XXXXXXXX")"
     TMP_FILES+=("$tmp_file")
     run_tracked curl --disable --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --retry 3 \
+      --connect-timeout 15 --max-time 60 \
       "https://services.gradle.org/distributions/gradle-${gradle_ver}-wrapper.jar.sha256" --output "$tmp_file"
+    expected="$(<"$tmp_file")"
+    if [[ ! "$expected" =~ ^[0-9a-fA-F]{64}$ ]]; then
+      echo "Invalid downloaded Gradle wrapper checksum for $gradle_ver" >&2
+      return 1
+    fi
     mv -- "$tmp_file" "$cache_file"
   fi
-  expected="$(tr -d '[:space:]' < "$cache_file")"
+  expected="$(tr 'A-F' 'a-f' < "$cache_file")"
   if [[ ! "$expected" =~ ^[0-9a-f]{64}$ ]]; then
     rm -f -- "$cache_file"
     echo "Invalid official Gradle wrapper checksum for $gradle_ver" >&2
@@ -147,26 +161,36 @@ require_version() {
   fi
 }
 
-require_version ruff 0.17.8 "$(ruff --version | awk 'NR == 1 {print $2}')"
-require_version ty 1.5.0 "$(ty --version | awk 'NR == 1 {print $2}')"
-require_version actionlint 1.7.12 "$(actionlint --version | awk 'NR == 1 {print $1}')"
-require_version shellcheck 0.12.0 "$(shellcheck --version | awk '$1 == "version:" {print $2}')"
+check_tool_version() {
+  local name="$1" minimum="$2" output actual
+  if ! output="$("$name" --version)"; then
+    echo "$name --version failed." >&2
+    exit 1
+  fi
+  case "$name" in
+    ruff|ty) actual="$(awk 'NR == 1 {print $2}' <<<"$output")" ;;
+    actionlint) actual="$(awk 'NR == 1 {print $1}' <<<"$output")" ;;
+    shellcheck) actual="$(awk '$1 == "version:" {print $2}' <<<"$output")" ;;
+    node) actual="${output#v}" ;;
+  esac
+  require_version "$name" "$minimum" "$actual"
+}
 
-NODE_MAJOR="$(node -p 'process.versions.node.split(".")[0]')"
-if [ -z "$NODE_MAJOR" ] || [ "$NODE_MAJOR" -lt 26 ]; then
-  echo "Node.js >= 26 is required for tools/ci quality checks (found $(node --version))." >&2
-  exit 1
-fi
+check_tool_version ruff 0.17.8
+check_tool_version ty 1.5.0
+check_tool_version actionlint 1.7.12
+check_tool_version shellcheck 0.12.0
+check_tool_version node 26.0.0
 
 CLANG_FORMAT_BIN=""
-for candidate in clang-format-23 clang-format-22 clang-format-21 clang-format-20 clang-format; do
+for candidate in clang-format-22 clang-format-23 clang-format-21 clang-format-20 clang-format; do
   if command -v "$candidate" >/dev/null 2>&1; then
     CLANG_FORMAT_BIN="$candidate"
     break
   fi
 done
 if [ -z "$CLANG_FORMAT_BIN" ]; then
-  echo "Required tool not found on PATH: clang-format-23/22/21/20 or clang-format" >&2
+  echo "Required tool not found on PATH: clang-format-22/23/21/20 or clang-format" >&2
   exit 1
 fi
 
@@ -174,6 +198,7 @@ ruff check .
 ruff format --check .
 ty check --error-on-warning --output-format concise
 shellcheck \
+  .github/actions/prepare-fold-container/prepare.sh \
   tools/ci/check-static-profile.sh \
   tools/ci/local-verify.sh \
   tools/ci/restore-robolectric-seed.sh \
@@ -206,6 +231,7 @@ fi
 
 echo "==> Static profile and bootstrap runner checks"
 PROFILE_ENV="$(bash tools/ci/check-static-profile.sh --print-env)"
+FOLD_CI_HOST_ONLY="$HOST_ONLY" python3 -B -m unittest discover -s tools/ci -p 'test_*.py'
 profile_val() {
   awk -F= -v key="$1" '$1 == key {print substr($0, index($0, "=") + 1); exit}' <<<"$PROFILE_ENV"
 }
@@ -244,6 +270,29 @@ fi
 echo "==> Running Gradle: ${TASKS[*]}"
 ./gradlew "${EXTRA_GRADLE_FLAGS[@]}" "${TASKS[@]}" ${GRADLE_ARGS[@]+"${GRADLE_ARGS[@]}"}
 
+embedded_bootstrap_enabled() {
+  local value="${ORG_GRADLE_PROJECT_foldEmbedBootstrap:-false}" property
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      -P|--project-prop)
+        shift
+        [ "$#" -gt 0 ] || break
+        property="$1"
+        ;;
+      -P*) property="${1#-P}" ;;
+      --project-prop=*) property="${1#--project-prop=}" ;;
+      *) shift; continue ;;
+    esac
+    case "$property" in
+      foldEmbedBootstrap=*) value="${property#*=}" ;;
+      foldEmbedBootstrap) value="" ;;
+    esac
+    shift
+  done
+  # Match Groovy's String.toBoolean(), used by app/build.gradle.
+  [[ "$value" =~ ^[[:space:]]*([Tt][Rr][Uu][Ee]|[Yy]|1)[[:space:]]*$ ]]
+}
+
 if [ "$BUILD_RELEASE_APK" -eq 1 ]; then
   echo "==> Verifying unsigned release APK"
   release_apks="$(find app/build/outputs/apk/release -type f -name '*.apk' | sort)"
@@ -253,10 +302,8 @@ if [ "$BUILD_RELEASE_APK" -eq 1 ]; then
     exit 1
   fi
   verify_args=("$release_apks" "$FOLD_VERSION_NAME" "$FOLD_VERSION_CODE")
-  for arg in ${GRADLE_ARGS[@]+"${GRADLE_ARGS[@]}"}; do
-    if [ "$arg" = "-PfoldEmbedBootstrap=true" ]; then
-      verify_args=(--embedded-bootstrap "${verify_args[@]}")
-    fi
-  done
+  if embedded_bootstrap_enabled ${GRADLE_ARGS[@]+"${GRADLE_ARGS[@]}"}; then
+    verify_args=(--embedded-bootstrap "${verify_args[@]}")
+  fi
   bash tools/ci/verify-release-apk.sh "${verify_args[@]}"
 fi

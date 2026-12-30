@@ -9,14 +9,15 @@ fi
 
 source_archive="$(realpath "$1")"
 official_deb="$(realpath "$2")"
-output="$(realpath -m "$3")"
-here="$(cd -- "$(dirname -- "$0")" && pwd)"
+output="$(realpath -m -- "$(dirname -- "$3")")/$(basename -- "$3")"
+here="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
 [[ "${PREFIX-}" == /data/data/com.termux/files/usr && "$(uname -m)" == aarch64 ]]
-[[ ! -e "$output" ]]
+[[ ! -e "$output" && ! -L "$output" ]]
 printf '%s  %s\n' 4a10391aab0b8ce1f539e82a1966693b2a6cf225972a6504ebb7ec4fa71675de "$source_archive" | sha256sum -c -
 printf '%s  %s\n' 6067a81467f8f2e63379fd3d1fc1c6eb6e115f9661d3802192b365a6ceb2fb72 "$official_deb" | sha256sum -c -
 
 work="$(mktemp -d "${TMPDIR:-$PREFIX/tmp}/fold-lsof.XXXXXXXX")"
+work="$(CDPATH='' cd -- "$work" && pwd -P)"
 staged_output=""
 child_pid=""
 cleanup() {
@@ -100,6 +101,7 @@ printf '%s\n' \
 chmod 600 "$payload/share/doc/lsof/FOLD-BACKPORT"
 (cd "$package" && find data -type f -print0 | sort -z | xargs -0 md5sum > DEBIAN/md5sums)
 run_tracked dpkg-deb --root-owner-group --build "$package" "$staged_output"
-mv -- "$staged_output" "$output"
+ln -T -- "$staged_output" "$output"
+rm -- "$staged_output"
 printf 'Built %s\n' "$output"
 sha256sum "$output"

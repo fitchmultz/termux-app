@@ -5,7 +5,7 @@
 Each split pane owns an independent `TerminalView`, PTY size, scroll offset, selection, and font scale without requiring `tmux`:
 - Single-pane mode displays a compact title header with permanent **Sessions** and (when a paired split is collapsed/maximized) **Restore split** buttons; dual-pane mode hides the global header in favor of per-pane headers (teal border + filled marker on the focused pane).
 - Open splits via **Sessions → Split → Split with a new session** or long-press a drawer row → **Open beside current**. **Split** supports side-by-side, top/bottom, swap, 25%–75% divider drag/slider resize, maximize/restore, and keep-active-only (none of which kill the background session; only confirmed **Exit session** terminates it).
-- Auto-collapses to the active pane when window width drops below `600dp` (cover screen) or per-pane stacked height drops below `48dp` header + `96dp` terminal space, restoring automatically when unfolded/height returns.
+- Auto-collapses to the active pane below `600dp` of window width (cover screen) or when stacked panes no longer fit, restoring automatically when room returns. An even stack needs `312dp` of height: `48dp` header + `96dp` terminal + `4dp` borders per pane, plus a `16dp` divider. Uneven splits need more height to fit the smaller pane.
 
 ## Adaptive Extra Keys & Control Editor
 
