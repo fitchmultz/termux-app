@@ -548,37 +548,43 @@ public class TextSelectionHardeningTest {
         endHandle.onTouchEvent(down);
         down.recycle();
 
-        // Pointer 0 moves slightly (+fontWidth), while pointer 1 appears far away (+200px).
+        // Pointer 0 drags across multiple columns (+5 * fontWidth) without rendering, while pointer 1 is far away (+200px).
         float fontWidth = view.mRenderer.getFontWidth();
+        float p0DraggedX = p0X + 5f * fontWidth;
         float p1X = p0X + 200f;
         float p1Y = p0Y;
         MotionEvent moveWithTwo = twoPointerEvent(downTime, MotionEvent.ACTION_MOVE,
-            0, p0X + fontWidth, p0Y,
+            0, p0DraggedX, p0Y,
             1, p1X, p1Y);
         endHandle.onTouchEvent(moveWithTwo);
         moveWithTwo.recycle();
-        controller.render();
 
         int colBeforeHandoff = selectors(controller)[3];
-        assertTrue("Expected pointer 0 movement near col 5-6, got " + colBeforeHandoff,
-            colBeforeHandoff >= 4 && colBeforeHandoff <= 7);
+        assertTrue("Expected multi-column drag before handoff, got " + colBeforeHandoff,
+            colBeforeHandoff >= 8);
 
-        // Pointer 0 lifts (ACTION_POINTER_UP at index 0), handing off to pointer 1 at p1X (+200px away).
+        // Pointer 0 lifts (ACTION_POINTER_UP at index 0) BEFORE controller.render() updates mPointX/mPointY.
         MotionEvent pointerUp = twoPointerEvent(downTime,
             MotionEvent.ACTION_POINTER_UP | (0 << MotionEvent.ACTION_POINTER_INDEX_SHIFT),
-            0, p0X + fontWidth, p0Y,
+            0, p0DraggedX, p0Y,
             1, p1X, p1Y);
         endHandle.onTouchEvent(pointerUp);
         pointerUp.recycle();
 
-        // Pointer 1 moves +1px; handle must NOT teleport +200px!
-        MotionEvent moveAfterHandoff = singlePointerEvent(downTime, MotionEvent.ACTION_MOVE, 1, p1X + 1f, p1Y);
-        endHandle.onTouchEvent(moveAfterHandoff);
-        moveAfterHandoff.recycle();
+        // A stationary replacement pointer must preserve the exact unsnapped drag position (0-column jump).
+        MotionEvent stationaryMove = singlePointerEvent(downTime, MotionEvent.ACTION_MOVE, 1, p1X, p1Y);
+        endHandle.onTouchEvent(stationaryMove);
+        stationaryMove.recycle();
+        assertEquals("Stationary replacement pointer must preserve selection column without snapping back",
+            colBeforeHandoff, selectors(controller)[3]);
 
-        int colAfterHandoff = selectors(controller)[3];
-        assertTrue("Handle jumped across screen on pointer handoff: before=" + colBeforeHandoff + ", after=" + colAfterHandoff,
-            Math.abs(colAfterHandoff - colBeforeHandoff) <= 1);
+        // Moving replacement pointer at non-zero pointer index continues dragging smoothly.
+        MotionEvent indexedMove = twoPointerEvent(downTime, MotionEvent.ACTION_MOVE,
+            2, p1X - 150f, p1Y,
+            1, p1X + 2f * fontWidth, p1Y);
+        endHandle.onTouchEvent(indexedMove);
+        indexedMove.recycle();
+        assertEquals(colBeforeHandoff + 2, selectors(controller)[3]);
 
         // hide() resets active pointer id.
         endHandle.hide();

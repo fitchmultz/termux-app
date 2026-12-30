@@ -307,8 +307,8 @@ public class TextSelectionHandleView extends View {
             case MotionEvent.ACTION_DOWN: {
                 mForceOrientationCheck = false;
                 mActivePointerId = event.getPointerId(0);
-                final float rawX = event.getRawX(0);
-                final float rawY = event.getRawY(0);
+                final float rawX = getPointerRawX(event, 0);
+                final float rawY = getPointerRawY(event, 0);
                 mTouchToWindowOffsetX = rawX - mPointX;
                 mTouchToWindowOffsetY = rawY - mPointY;
                 final int[] coords = mTempCoords;
@@ -323,8 +323,8 @@ public class TextSelectionHandleView extends View {
                 if (!mIsDragging) break;
                 final int pointerIndex = event.findPointerIndex(mActivePointerId);
                 if (pointerIndex < 0) break;
-                final float rawX = event.getRawX(pointerIndex);
-                final float rawY = event.getRawY(pointerIndex);
+                final float rawX = getPointerRawX(event, pointerIndex);
+                final float rawY = getPointerRawY(event, pointerIndex);
 
                 final float newPosX = rawX - mTouchToWindowOffsetX + mHotspotX;
                 final float newPosY = rawY - mTouchToWindowOffsetY + mHotspotY + mTouchOffsetY;
@@ -339,13 +339,13 @@ public class TextSelectionHandleView extends View {
                 if (event.getPointerId(actionIndex) == mActivePointerId) {
                     final int newPointerIndex = actionIndex == 0 ? 1 : 0;
                     if (newPointerIndex < event.getPointerCount()) {
+                        final float outgoingRawX = getPointerRawX(event, actionIndex);
+                        final float outgoingRawY = getPointerRawY(event, actionIndex);
+                        final float incomingRawX = getPointerRawX(event, newPointerIndex);
+                        final float incomingRawY = getPointerRawY(event, newPointerIndex);
                         mActivePointerId = event.getPointerId(newPointerIndex);
-                        mTouchToWindowOffsetX = event.getRawX(newPointerIndex) - mPointX;
-                        mTouchToWindowOffsetY = event.getRawY(newPointerIndex) - mPointY;
-                        final int[] coords = mTempCoords;
-                        terminalView.getLocationInWindow(coords);
-                        mLastParentX = coords[0];
-                        mLastParentY = coords[1];
+                        mTouchToWindowOffsetX += incomingRawX - outgoingRawX;
+                        mTouchToWindowOffsetY += incomingRawY - outgoingRawY;
                     } else {
                         mIsDragging = false;
                         mActivePointerId = MotionEvent.INVALID_POINTER_ID;
@@ -375,6 +375,14 @@ public class TextSelectionHandleView extends View {
             }
         }
         return true;
+    }
+
+    private static float getPointerRawX(MotionEvent event, int pointerIndex) {
+        return pointerIndex == 0 ? event.getRawX() : event.getRawX() + (event.getX(pointerIndex) - event.getX(0));
+    }
+
+    private static float getPointerRawY(MotionEvent event, int pointerIndex) {
+        return pointerIndex == 0 ? event.getRawY() : event.getRawY() + (event.getY(pointerIndex) - event.getY(0));
     }
 
     boolean hasPendingOrientationCheck() {
