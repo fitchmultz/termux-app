@@ -1,5 +1,6 @@
 package com.termux.api.apis;
 
+import android.content.ActivityNotFoundException;
 import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
@@ -22,6 +23,7 @@ import java.io.File;
 import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.PrintWriter;
+import java.util.Locale;
 
 public class ShareAPI {
 
@@ -52,6 +54,7 @@ public class ShareAPI {
                     break;
                 default:
                     Logger.logError(LOG_TAG, "Invalid action '" + actionExtra + "', using 'view'");
+                    intentAction = Intent.ACTION_VIEW;
                     break;
             }
         }
@@ -75,7 +78,12 @@ public class ShareAPI {
                     if (titleExtra != null) sendIntent.putExtra(Intent.EXTRA_SUBJECT, titleExtra);
                     sendIntent.setType(contentTypeExtra == null ? "text/plain" : contentTypeExtra);
 
-                    context.startActivity(Intent.createChooser(sendIntent, context.getResources().getText(R.string.share_file_chooser_title)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                    try {
+                        context.startActivity(Intent.createChooser(sendIntent, context.getResources().getText(R.string.share_file_chooser_title)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                    } catch (ActivityNotFoundException e) {
+                        Logger.logStackTraceWithMessage(LOG_TAG, "No activity found to handle share intent", e);
+                        out.println("ERROR: No activity found to handle share intent");
+                    }
 
                 }
             });
@@ -95,14 +103,16 @@ public class ShareAPI {
                 Uri uriToShare = UriUtils.getContentUri(TermuxAPIConstants.TERMUX_API_FILE_SHARE_URI_AUTHORITY, fileToShare.getAbsolutePath());
                 sendIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION);
 
-                String contentTypeToUse;
+                String contentTypeToUse = null;
                 if (contentTypeExtra == null) {
                     String fileName = fileToShare.getName();
                     int lastDotIndex = fileName.lastIndexOf('.');
-                    String fileExtension = fileName.substring(lastDotIndex + 1);
-                    MimeTypeMap mimeTypes = MimeTypeMap.getSingleton();
-                    // Lower casing makes it work with e.g. "JPG":
-                    contentTypeToUse = mimeTypes.getMimeTypeFromExtension(fileExtension.toLowerCase());
+                    if (lastDotIndex >= 0 && lastDotIndex < fileName.length() - 1) {
+                        String fileExtension = fileName.substring(lastDotIndex + 1);
+                        MimeTypeMap mimeTypes = MimeTypeMap.getSingleton();
+                        // Lower casing makes it work with e.g. "JPG":
+                        contentTypeToUse = mimeTypes.getMimeTypeFromExtension(fileExtension.toLowerCase(Locale.ROOT));
+                    }
                     if (contentTypeToUse == null) contentTypeToUse = "application/octet-stream";
                 } else {
                     contentTypeToUse = contentTypeExtra;
@@ -120,7 +130,12 @@ public class ShareAPI {
                 if (!defaultReceiverExtra) {
                     sendIntent = Intent.createChooser(sendIntent, context.getResources().getText(R.string.share_file_chooser_title)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                 }
-                context.startActivity(sendIntent);
+                try {
+                    context.startActivity(sendIntent);
+                } catch (ActivityNotFoundException e) {
+                    Logger.logStackTraceWithMessage(LOG_TAG, "No activity found to handle share intent", e);
+                    out.println("ERROR: No activity found to handle share intent");
+                }
             });
         }
     }
@@ -136,8 +151,10 @@ public class ShareAPI {
 
         @Override
         public Cursor query(Uri uri, String[] projection, String selection, String[] selectionArgs, String sortOrder) {
+            if (uri == null || uri.getPath() == null) {
+                return null;
+            }
             File file = new File(uri.getPath());
-            String fileName = file.getName();
 
             if (projection == null) {
                 projection = new String[]{
@@ -150,13 +167,17 @@ public class ShareAPI {
             Object[] row = new Object[projection.length];
             for (int i = 0; i < projection.length; i++) {
                 String column = projection[i];
+                if (column == null) {
+                    row[i] = null;
+                    continue;
+                }
                 Object value;
                 switch (column) {
                     case MediaStore.MediaColumns.DISPLAY_NAME:
                         value = file.getName();
                         break;
                     case MediaStore.MediaColumns.SIZE:
-                        value = (int) file.length();
+                        value = file.length();
                         break;
                     case MediaStore.MediaColumns._ID:
                         value = 1;
@@ -194,6 +215,9 @@ public class ShareAPI {
 
         @Override
         public ParcelFileDescriptor openFile(Uri uri, String mode) throws FileNotFoundException {
+            if (uri == null || uri.getPath() == null) {
+                throw new FileNotFoundException("Invalid URI: " + uri);
+            }
             File file = new File(uri.getPath());
 
             try {

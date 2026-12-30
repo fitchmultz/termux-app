@@ -10,6 +10,7 @@ import android.os.FileUtils;
 import android.provider.DocumentsContract;
 import android.util.JsonWriter;
 
+import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.documentfile.provider.DocumentFile;
@@ -30,6 +31,8 @@ public class SAFAPI {
 
     public static class SAFActivity extends AppCompatActivity {
 
+        private static final String STATE_RESULT_RETURNED = "result_returned";
+
         private boolean resultReturned = false;
 
         private static final String LOG_TAG = "SAFActivity";
@@ -39,8 +42,18 @@ public class SAFAPI {
             Logger.logDebug(LOG_TAG, "onCreate");
 
             super.onCreate(savedInstanceState);
-            Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
-            startActivityForResult(i, 0);
+            if (savedInstanceState != null) {
+                resultReturned = savedInstanceState.getBoolean(STATE_RESULT_RETURNED, false);
+            } else {
+                Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+                startActivityForResult(i, 0);
+            }
+        }
+
+        @Override
+        protected void onSaveInstanceState(@NonNull Bundle outState) {
+            super.onSaveInstanceState(outState);
+            outState.putBoolean(STATE_RESULT_RETURNED, resultReturned);
         }
 
         @Override
@@ -48,8 +61,8 @@ public class SAFAPI {
             Logger.logDebug(LOG_TAG, "onDestroy");
 
             super.onDestroy();
-            finishAndRemoveTask();
-            if (! resultReturned) {
+            if (isFinishing() && !isChangingConfigurations() && !resultReturned) {
+                finishAndRemoveTask();
                 ResultReturner.returnData(this, getIntent(), out -> out.write(""));
                 resultReturned = true;
             }
@@ -60,10 +73,14 @@ public class SAFAPI {
             Logger.logVerbose(LOG_TAG, "onActivityResult: requestCode: " + requestCode + ", resultCode: "  + resultCode + ", data: "  + IntentUtils.getIntentString(data));
 
             super.onActivityResult(requestCode, resultCode, data);
-            if (data != null) {
+            if (resultCode == RESULT_OK && data != null) {
                 Uri uri = data.getData();
                 if (uri != null) {
-                    getContentResolver().takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+                    int persistableFlags = data.getFlags()
+                        & (Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+                    if (persistableFlags != 0) {
+                        getContentResolver().takePersistableUriPermission(uri, persistableFlags);
+                    }
                     resultReturned = true;
                     ResultReturner.returnData(this, getIntent(), out -> out.println(data.getDataString()));
                 }
@@ -72,12 +89,17 @@ public class SAFAPI {
         }
     }
 
+    private static void returnError(TermuxApiReceiver apiReceiver, Intent intent, String message) {
+        Logger.logError(LOG_TAG, message);
+        ResultReturner.returnData(apiReceiver, intent, out -> out.println("ERROR: " + message));
+    }
+
     public static void onReceive(TermuxApiReceiver apiReceiver, Context context, Intent intent) {
         Logger.logDebug(LOG_TAG, "onReceive");
 
         String method = intent.getStringExtra("safmethod");
         if (method == null) {
-            Logger.logError(LOG_TAG, "safmethod extra null");
+            returnError(apiReceiver, intent, "safmethod extra null");
             return;
         }
         try {
@@ -107,10 +129,14 @@ public class SAFAPI {
                     statURI(apiReceiver, context, intent);
                     break;
                 default:
-                    Logger.logError(LOG_TAG, "Unrecognized safmethod: " + "'" + method + "'");
+                    returnError(apiReceiver, intent, "Unrecognized safmethod: '" + method + "'");
             }
         } catch (Exception e) {
             Logger.logStackTraceWithMessage(LOG_TAG, "Error in SAFAPI", e);
+            String message = e.getMessage() != null && !e.getMessage().isEmpty()
+                ? e.getMessage()
+                : e.getClass().getSimpleName();
+            ResultReturner.returnData(apiReceiver, intent, out -> out.println("ERROR: " + message));
         }
     }
 
@@ -138,11 +164,12 @@ public class SAFAPI {
     private static void writeDocument(TermuxApiReceiver apiReceiver, Context context, Intent intent) {
         String uri = intent.getStringExtra("uri");
         if (uri == null) {
-            Logger.logError(LOG_TAG, "uri extra null");
+            returnError(apiReceiver, intent, "uri extra null");
             return;
         }
         DocumentFile f = DocumentFile.fromSingleUri(context, Uri.parse(uri));
         if (f == null) {
+            returnError(apiReceiver, intent, "Invalid URI: " + uri);
             return;
         }
         writeDocumentFile(apiReceiver, context, intent, f);
@@ -151,12 +178,12 @@ public class SAFAPI {
     private static void createDocument(TermuxApiReceiver apiReceiver, Context context, Intent intent) {
         String treeURIString = intent.getStringExtra("treeuri");
         if (treeURIString == null) {
-            Logger.logError(LOG_TAG, "treeuri extra null");
+            returnError(apiReceiver, intent, "treeuri extra null");
             return;
         }
         String name = intent.getStringExtra("filename");
         if (name == null) {
-            Logger.logError(LOG_TAG, "filename extra null");
+            returnError(apiReceiver, intent, "filename extra null");
             return;
         }
         String mime = intent.getStringExtra("mimetype");
@@ -166,23 +193,35 @@ public class SAFAPI {
         Uri treeURI = Uri.parse(treeURIString);
         String id = DocumentsContract.getTreeDocumentId(treeURI);
         try {
-            id = DocumentsContract.getDocumentId(Uri.parse(treeURIString));
+            id = DocumentsContract.getDocumentId(treeURI);
         } catch (IllegalArgumentException ignored) {}
         final String finalMime = mime;
         final String finalId = id;
-        ResultReturner.returnData(apiReceiver, intent, out ->
-                out.println(DocumentsContract.createDocument(context.getContentResolver(), DocumentsContract.buildDocumentUriUsingTree(treeURI, finalId), finalMime, name).toString())
-        );
+        ResultReturner.returnData(apiReceiver, intent, out -> {
+            Uri createdUri = DocumentsContract.createDocument(
+                context.getContentResolver(),
+                DocumentsContract.buildDocumentUriUsingTree(treeURI, finalId),
+                finalMime,
+                name
+            );
+            if (createdUri == null) {
+                Logger.logError(LOG_TAG, "Failed to create document: " + name);
+                out.println("ERROR: Failed to create document");
+                return;
+            }
+            out.println(createdUri.toString());
+        });
     }
 
     private static void readDocument(TermuxApiReceiver apiReceiver, Context context, Intent intent) {
         String uri = intent.getStringExtra("uri");
         if (uri == null) {
-            Logger.logError(LOG_TAG, "uri extra null");
+            returnError(apiReceiver, intent, "uri extra null");
             return;
         }
         DocumentFile f = DocumentFile.fromSingleUri(context, Uri.parse(uri));
         if (f == null) {
+            returnError(apiReceiver, intent, "Invalid URI: " + uri);
             return;
         }
         returnDocumentFile(apiReceiver, context, intent, f);
@@ -191,25 +230,28 @@ public class SAFAPI {
     private static void listDirectory(TermuxApiReceiver apiReceiver, Context context, Intent intent) {
         String treeURIString = intent.getStringExtra("treeuri");
         if (treeURIString == null) {
-            Logger.logError(LOG_TAG, "treeuri extra null");
+            returnError(apiReceiver, intent, "treeuri extra null");
             return;
         }
         Uri treeURI = Uri.parse(treeURIString);
+        String id = DocumentsContract.getTreeDocumentId(treeURI);
+        try {
+            id = DocumentsContract.getDocumentId(treeURI);
+        } catch (IllegalArgumentException ignored) {}
+        Uri childDocumentsUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeURI, id);
         ResultReturner.returnData(apiReceiver, intent, new ResultReturner.ResultJsonWriter()
         {
             @Override
             public void writeJson(JsonWriter out) throws Exception {
                 out.beginArray();
-                String id = DocumentsContract.getTreeDocumentId(treeURI);
-                try {
-                    id = DocumentsContract.getDocumentId(Uri.parse(treeURIString));
-                } catch (IllegalArgumentException ignored) {}
-                try (Cursor c = context.getContentResolver().query(DocumentsContract.buildChildDocumentsUriUsingTree(Uri.parse(treeURIString), id), new String[] {
+                try (Cursor c = context.getContentResolver().query(childDocumentsUri, new String[] {
                         DocumentsContract.Document.COLUMN_DOCUMENT_ID }, null, null, null)) {
-                    while (c.moveToNext()) {
-                        String documentId = c.getString(0);
-                        Uri documentUri = DocumentsContract.buildDocumentUriUsingTree(treeURI, documentId);
-                        statDocument(out, context, documentUri);
+                    if (c != null) {
+                        while (c.moveToNext()) {
+                            String documentId = c.getString(0);
+                            Uri documentUri = DocumentsContract.buildDocumentUriUsingTree(treeURI, documentId);
+                            statDocument(out, context, documentUri);
+                        }
                     }
                 } catch (UnsupportedOperationException ignored) { }
                 out.endArray();
@@ -220,7 +262,7 @@ public class SAFAPI {
     private static void statURI(TermuxApiReceiver apiReceiver, Context context, Intent intent) {
         String uriString = intent.getStringExtra("uri");
         if (uriString == null) {
-            Logger.logError(LOG_TAG, "uri extra null");
+            returnError(apiReceiver, intent, "uri extra null");
             return;
         }
         Uri docUri = treeUriToDocumentUri(Uri.parse(uriString));
@@ -228,7 +270,7 @@ public class SAFAPI {
         {
             @Override
             public void writeJson(JsonWriter out) throws Exception {
-                statDocument(out, context, Uri.parse(docUri.toString()));
+                statDocument(out, context, docUri);
             }
         });
     }
@@ -237,7 +279,7 @@ public class SAFAPI {
     private static void removeDocument(TermuxApiReceiver apiReceiver, Context context, Intent intent) {
         String uri = intent.getStringExtra("uri");
         if (uri == null) {
-            Logger.logError(LOG_TAG, "uri extra null");
+            returnError(apiReceiver, intent, "uri extra null");
             return;
         }
         ResultReturner.returnData(apiReceiver, intent, out -> {
@@ -264,12 +306,11 @@ public class SAFAPI {
 
     private static void statDocument(JsonWriter out, Context context, Uri uri) throws Exception {
         try (Cursor c = context.getContentResolver().query(uri, null, null, null, null)) {
-            if (c == null || c.getCount() == 0) {
+            if (c == null || !c.moveToFirst()) {
                 return;
             }
             int index;
             String mime = null;
-            c.moveToNext();
             out.beginObject();
 
             index = c.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME);
@@ -289,16 +330,16 @@ public class SAFAPI {
             out.value(uri.toString());
 
             index = c.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED);
-            if (index >= 0) {
+            if (index >= 0 && !c.isNull(index)) {
                 out.name("last_modified");
                 out.value(c.getLong(index));
             }
 
             if (mime != null && !DocumentsContract.Document.MIME_TYPE_DIR.equals(mime)) {
                 index = c.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE);
-                if (index >= 0) {
+                if (index >= 0 && !c.isNull(index)) {
                     out.name("length");
-                    out.value(c.getInt(index));
+                    out.value(c.getLong(index));
                 }
             }
 
@@ -312,6 +353,10 @@ public class SAFAPI {
             @Override
             public void writeResult(OutputStream out) throws Exception {
                 try (InputStream in = context.getContentResolver().openInputStream(f.getUri())) {
+                    if (in == null) {
+                        Logger.logError(LOG_TAG, "Failed to open input stream for URI: " + f.getUri());
+                        throw new FileNotFoundException("Failed to open input stream for URI: " + f.getUri());
+                    }
                     FileUtils.copy(in, out);
                 }
             }
@@ -322,9 +367,14 @@ public class SAFAPI {
         ResultReturner.returnData(apiReceiver, intent, new ResultReturner.WithInput()
         {
             @Override
-            public void writeResult(PrintWriter unused) throws Exception {
-                try (OutputStream out = context.getContentResolver().openOutputStream(f.getUri(), "rwt")) {
-                    FileUtils.copy(in, out);
+            public void writeResult(PrintWriter out) throws Exception {
+                try (OutputStream fileOut = context.getContentResolver().openOutputStream(f.getUri(), "rwt")) {
+                    if (fileOut == null) {
+                        Logger.logError(LOG_TAG, "Failed to open output stream for URI: " + f.getUri());
+                        out.println("ERROR: Failed to open output stream for URI: " + f.getUri());
+                        return;
+                    }
+                    FileUtils.copy(in, fileOut);
                 }
             }
         });
