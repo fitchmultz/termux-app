@@ -500,24 +500,27 @@ public class TermuxCrashUtils implements CrashHandler.CrashHandlerClient {
 
     /**
      * Derive a bounded plain-text summary from a crash report body when the caller does not
-     * provide explicit notification text.
+     * provide explicit notification text. In preserved multi-crash logs, summarizes the latest
+     * crash entry rather than the oldest one.
      */
     @NonNull
     static String deriveNotificationSummary(@Nullable String message, @Nullable CharSequence fallbackTitle) {
         if (message != null && !message.trim().isEmpty()) {
             String[] lines = message.split("\\r?\\n");
-            String crashMessageLine = extractSectionFirstLine(lines, "Crash Message");
+            int startIndex = findLatestCrashStartLine(lines);
+
+            String crashMessageLine = extractSectionFirstLine(lines, startIndex, "Crash Message");
             if (crashMessageLine != null) {
                 return boundSummary(crashMessageLine);
             }
-            String stacktraceLine = extractSectionFirstLine(lines, "Stacktrace");
+            String stacktraceLine = extractSectionFirstLine(lines, startIndex, "Stacktrace");
             if (stacktraceLine != null) {
                 return boundSummary(stacktraceLine);
             }
 
             String firstHeading = null;
-            for (String rawLine : lines) {
-                String trimmed = rawLine.trim();
+            for (int i = startIndex; i < lines.length; i++) {
+                String trimmed = lines[i].trim();
                 if (trimmed.isEmpty() || isMarkdownDecorationLine(trimmed)) continue;
                 if (trimmed.startsWith("#")) {
                     if (firstHeading == null) {
@@ -539,11 +542,36 @@ public class TermuxCrashUtils implements CrashHandler.CrashHandlerClient {
         return fallback.isEmpty() ? TermuxConstants.TERMUX_APP_NAME + " Crash Report" : boundSummary(fallback);
     }
 
+    private static int findLatestCrashStartLine(String[] lines) {
+        int lastCrashDetailsHeading = -1;
+        int lastHorizontalRule = -1;
+        for (int i = 0; i < lines.length; i++) {
+            String trimmed = lines[i].trim();
+            if (trimmed.startsWith("#") && "Crash Details".equalsIgnoreCase(cleanMarkdownLine(trimmed))) {
+                lastCrashDetailsHeading = i;
+            } else if (trimmed.matches("^[-*_]{3,}$")) {
+                lastHorizontalRule = i;
+            }
+        }
+        if (lastCrashDetailsHeading >= 0) {
+            return lastCrashDetailsHeading;
+        }
+        if (lastHorizontalRule >= 0) {
+            for (int i = lastHorizontalRule + 1; i < lines.length; i++) {
+                String trimmed = lines[i].trim();
+                if (!trimmed.isEmpty() && !isMarkdownDecorationLine(trimmed)) {
+                    return lastHorizontalRule + 1;
+                }
+            }
+        }
+        return 0;
+    }
+
     @Nullable
-    private static String extractSectionFirstLine(String[] lines, String sectionHeader) {
+    private static String extractSectionFirstLine(String[] lines, int startIndex, String sectionHeader) {
         boolean inSection = false;
-        for (String rawLine : lines) {
-            String trimmed = rawLine.trim();
+        for (int i = startIndex; i < lines.length; i++) {
+            String trimmed = lines[i].trim();
             if (trimmed.startsWith("#")) {
                 String heading = cleanMarkdownLine(trimmed);
                 if (inSection) return null;
@@ -551,6 +579,24 @@ public class TermuxCrashUtils implements CrashHandler.CrashHandlerClient {
                     inSection = true;
                 }
                 continue;
+            }
+            if (trimmed.startsWith("**")) {
+                int labelEnd = trimmed.indexOf("**:", 2);
+                if (labelEnd > 2) {
+                    if (inSection) return null;
+                    String label = trimmed.substring(2, labelEnd).trim();
+                    if (sectionHeader.equalsIgnoreCase(label)) {
+                        String remainder = cleanMarkdownLine(trimmed.substring(labelEnd + 3));
+                        if ("-".equals(remainder)) {
+                            return null;
+                        }
+                        if (!remainder.isEmpty()) {
+                            return remainder;
+                        }
+                        inSection = true;
+                    }
+                    continue;
+                }
             }
             if (!inSection) continue;
             if (trimmed.isEmpty() || isMarkdownDecorationLine(trimmed)) continue;

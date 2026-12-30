@@ -105,30 +105,40 @@ public class TermuxUrlUtils {
     }
 
     private static String trimTrailingPunctuation(String url) {
-        int limit = url.length();
-        while (true) {
-            int openParentheses = 0;
-            int end = 0;
-            for (int i = 0; i < limit; i++) {
-                char c = url.charAt(i);
-                if (c == '(') {
-                    openParentheses++;
-                } else if (c == ')') {
-                    if (openParentheses == 0) continue;
+        int len = url.length();
+        int openParentheses = 0;
+        boolean[] unmatchedCloseParen = null;
+        for (int i = 0; i < len; i++) {
+            char c = url.charAt(i);
+            if (c == '(') {
+                openParentheses++;
+            } else if (c == ')') {
+                if (openParentheses == 0) {
+                    if (unmatchedCloseParen == null) unmatchedCloseParen = new boolean[len];
+                    unmatchedCloseParen[i] = true;
+                } else {
                     openParentheses--;
-                } else if (".,;:!?*".indexOf(c) >= 0) {
-                    continue;
                 }
-                // Skipped characters are still part of the URL if more content follows.
-                end = i + 1;
             }
-
-            int trimmedEnd = stripUnmatchedTrailingUnderscores(url, end);
-            if (trimmedEnd == end) {
-                return url.substring(0, end);
-            }
-            limit = trimmedEnd;
         }
+
+        int end = len;
+        while (end > 0) {
+            char c = url.charAt(end - 1);
+            if (".,;:!?*".indexOf(c) >= 0) {
+                end--;
+            } else if (c == ')' && unmatchedCloseParen != null && unmatchedCloseParen[end - 1]) {
+                end--;
+            } else if (c == '_') {
+                end = stripUnmatchedTrailingUnderscores(url, end);
+                if (end > 0 && url.charAt(end - 1) == '_') {
+                    break;
+                }
+            } else {
+                break;
+            }
+        }
+        return url.substring(0, end);
     }
 
     private static int stripUnmatchedTrailingUnderscores(String url, int end) {
@@ -141,7 +151,8 @@ public class TermuxUrlUtils {
             trailingUnderscores++;
         }
 
-        // Preserve symmetric dunder/emphasis pairs within a single identifier token (e.g., __init__ or _foo_).
+        // Preserve symmetric dunder pairs (e.g., __init__ or foo__bar__) and boundary-delimited
+        // single-underscore pairs (e.g., /_private_), while stripping unmatched trailing underscores.
         int tokenStart = p;
         while (tokenStart > 0) {
             char c = url.charAt(tokenStart - 1);
@@ -160,7 +171,9 @@ public class TermuxUrlUtils {
                 q--;
                 openingUnderscores++;
             }
-            if (openingUnderscores > 0 && (q == 0 || !Character.isLetterOrDigit(url.charAt(q - 1)))) {
+            boolean validOpening = openingUnderscores >= 2
+                || (openingUnderscores == 1 && (q == 0 || !Character.isLetterOrDigit(url.charAt(q - 1))));
+            if (validOpening) {
                 matched = Math.min(openingUnderscores, trailingUnderscores);
             }
         }

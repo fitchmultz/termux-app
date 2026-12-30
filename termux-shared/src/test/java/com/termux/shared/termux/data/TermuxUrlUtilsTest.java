@@ -98,9 +98,25 @@ public class TermuxUrlUtilsTest {
         assertUrlsAre("_https://example.com/foo_bar_ (_https://en.wikipedia.org/wiki/Foo_(bar)_).",
             "https://example.com/foo_bar", "https://en.wikipedia.org/wiki/Foo_(bar)");
         assertUrlsAre("**_https://example.com/baz_**", "https://example.com/baz");
-        assertUrlsAre("https://example.com/a*b/c_d https://docs.python.org/3/reference/datamodel.html#object.__init__ https://example.com/_private_",
+        assertUrlsAre("https://example.com/a*b/c_d https://docs.python.org/3/reference/datamodel.html#object.__init__ https://example.com/_private_ https://example.com/foo__bar__",
             "https://example.com/a*b/c_d",
             "https://docs.python.org/3/reference/datamodel.html#object.__init__",
-            "https://example.com/_private_");
+            "https://example.com/_private_",
+            "https://example.com/foo__bar__");
+        assertUrlsAre("https://example.com/foo_ _https://example.com/foo__bar___",
+            "https://example.com/foo",
+            "https://example.com/foo__bar__");
+    }
+
+    @Test
+    public void trimTrailingPunctuationIsLinearOnAlternatingUnderscoresAndDots() {
+        StringBuilder hostile = new StringBuilder("http://a/x");
+        for (int i = 0; i < 20_000; i++) hostile.append("_.");
+        hostile.append('_');
+
+        long startNanos = System.nanoTime();
+        assertUrlsAre(hostile.toString(), "http://a/x");
+        long elapsedMs = (System.nanoTime() - startNanos) / 1_000_000L;
+        assertTrue("Expected O(n) trailing punctuation trimming, took " + elapsedMs + "ms", elapsedMs < 500L);
     }
 }

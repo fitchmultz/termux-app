@@ -157,4 +157,41 @@ public class TermuxCrashUtilsTest {
         assertTrue("Expected derived summary in EXTRA_BIG_TEXT, got: " + bigText,
             bigText.toString().contains("Terminal buffer overflow"));
     }
+
+    @Test
+    public void deriveNotificationSummaryUsesLatestCrashAndMatchesBoldCrashMessageFormat() throws Exception {
+        File crashLog = new File(tempFolder.getRoot(), "multi_crash_log.md");
+        File backupLog = new File(tempFolder.getRoot(), "multi_crash_log_backup.md");
+        Context context = termuxContext();
+
+        // Generate two real CrashHandler reports (which use **Crash Message**: bold inline format).
+        TermuxCrashUtils client1 = new TermuxCrashUtils(
+            TermuxCrashUtils.TYPE.UNCAUGHT_EXCEPTION, crashLog.getAbsolutePath(), backupLog.getAbsolutePath());
+        CrashHandler.logCrash(context, client1, Thread.currentThread(), new IllegalStateException("CRASH_A_OLDEST_MESSAGE"));
+
+        TermuxCrashUtils client2 = new TermuxCrashUtils(
+            TermuxCrashUtils.TYPE.UNCAUGHT_EXCEPTION, crashLog.getAbsolutePath(), backupLog.getAbsolutePath());
+        CrashHandler.logCrash(context, client2, Thread.currentThread(), new RuntimeException("CRASH_B_LATEST_MESSAGE"));
+
+        String combinedReport = Files.readString(crashLog.toPath(), StandardCharsets.UTF_8);
+        assertTrue(combinedReport.contains("**Crash Message**:"));
+        assertTrue(combinedReport.contains("CRASH_A_OLDEST_MESSAGE"));
+        assertTrue(combinedReport.contains("CRASH_B_LATEST_MESSAGE"));
+
+        String summary = TermuxCrashUtils.deriveNotificationSummary(combinedReport, "Termux Crash Report");
+        assertEquals("CRASH_B_LATEST_MESSAGE", summary);
+
+        // When the latest crash has a null message (**Crash Message**: -), fall back to the latest
+        // crash's Stacktrace (not the older crash's message or stacktrace).
+        TermuxCrashUtils client3 = new TermuxCrashUtils(
+            TermuxCrashUtils.TYPE.UNCAUGHT_EXCEPTION, crashLog.getAbsolutePath(), backupLog.getAbsolutePath());
+        CrashHandler.logCrash(context, client3, Thread.currentThread(), new NullPointerException());
+
+        String threeCrashReport = Files.readString(crashLog.toPath(), StandardCharsets.UTF_8);
+        String nullMsgSummary = TermuxCrashUtils.deriveNotificationSummary(threeCrashReport, "Termux Crash Report");
+        assertTrue("Expected latest crash stacktrace summary, got: " + nullMsgSummary,
+            nullMsgSummary.contains("NullPointerException"));
+        assertFalse("Must not report older crash message, got: " + nullMsgSummary,
+            nullMsgSummary.contains("CRASH_B_LATEST_MESSAGE"));
+    }
 }
