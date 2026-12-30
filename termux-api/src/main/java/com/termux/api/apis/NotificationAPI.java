@@ -39,6 +39,7 @@ public class NotificationAPI {
     private static final String CHANNEL_ID = "termux-notification";
     private static final String CHANNEL_TITLE = "Termux API notification channel";
     private static final String KEY_TEXT_REPLY = "TERMUX_TEXT_REPLY";
+    private static final String EXTRA_REPLY_ACTION = "reply_action";
 
     /**
      * Show a notification. Driven by the termux-show-notification script.
@@ -55,7 +56,10 @@ public class NotificationAPI {
                 NotificationManager manager = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
 
                 if (!TextUtils.isEmpty(inputString)) {
-                    if (inputString.contains("\n")) {
+                    Notification.Style currentStyle = notification.getStyle();
+                    if (inputString.contains("\n")
+                            && !(currentStyle instanceof Notification.BigPictureStyle)
+                            && !(currentStyle instanceof Notification.MediaStyle)) {
                         notification.setStyle(new Notification.BigTextStyle().bigText(inputString));
                     } else {
                         notification.setContentText(inputString);
@@ -341,12 +345,14 @@ public class NotificationAPI {
                 .setLabel(buttonText)
                 .build();
 
+        Intent replyIntent = getMessageReplyIntent((Intent) intent.clone(), buttonNum, buttonText, buttonAction, notificationId);
+
         // Build a PendingIntent for the reply action to trigger.
         PendingIntent replyPendingIntent =
                 PendingIntent.getBroadcast(context,
                         buttonNum,
-                        getMessageReplyIntent((Intent)intent.clone(), buttonText, buttonAction, notificationId),
-                        PendingIntent.FLAG_UPDATE_CURRENT);
+                        replyIntent,
+                        PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_MUTABLE);
 
         // Create the reply action and add the remote input.
         return actionBuilder(R.drawable.ic_event_note_black_24dp, buttonText, replyPendingIntent)
@@ -354,14 +360,15 @@ public class NotificationAPI {
                         .build();
     }
 
-    private static Intent getMessageReplyIntent(Intent oldIntent,
+    private static Intent getMessageReplyIntent(Intent oldIntent, int buttonNum,
                                                 String buttonText, String buttonAction,
                                                 String notificationId) {
         return oldIntent.
                 setClassName(TermuxConstants.TERMUX_API_PACKAGE_NAME, TermuxAPIConstants.TERMUX_API_RECEIVER_NAME).
+                setIdentifier(notificationId + ":" + buttonNum).
                 putExtra("api_method", "NotificationReply").
                 putExtra("id", notificationId).
-                putExtra("action", buttonAction);
+                putExtra(EXTRA_REPLY_ACTION, buttonAction);
     }
 
 
@@ -374,7 +381,12 @@ public class NotificationAPI {
     }
 
     static CharSequence shellEscape(CharSequence input) {
-        return "\"" + input.toString().replace("\"", "\\\"") + "\"";
+        String escaped = input.toString()
+                .replace("\\", "\\\\")
+                .replace("\"", "\\\"")
+                .replace("$", "\\$")
+                .replace("`", "\\`");
+        return "\"" + escaped + "\"";
     }
 
     public static void onReceiveReplyToNotification(TermuxApiReceiver termuxApiReceiver,
@@ -383,7 +395,10 @@ public class NotificationAPI {
 
         CharSequence reply = getMessageText(intent);
 
-        String action = intent.getStringExtra("action");
+        String action = intent.getStringExtra(EXTRA_REPLY_ACTION);
+        if (action == null) {
+            action = intent.getStringExtra("action");
+        }
 
         if (action != null && reply != null)
             action = action.replace("$REPLY", shellEscape(reply));

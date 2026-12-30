@@ -10,6 +10,7 @@ import android.view.View;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import com.termux.api.TermuxApiReceiver;
 import com.termux.api.util.ResultReturner;
 import com.termux.shared.logger.Logger;
 
@@ -20,6 +21,10 @@ public class ToastAPI {
     private static final String LOG_TAG = "ToastAPI";
 
     public static void onReceive(final Context context, Intent intent) {
+        onReceive(null, context, intent);
+    }
+
+    public static void onReceive(TermuxApiReceiver apiReceiver, final Context context, Intent intent) {
         Logger.logDebug(LOG_TAG, "onReceive");
 
         final int durationExtra = intent.getBooleanExtra("short", false) ? Toast.LENGTH_SHORT : Toast.LENGTH_LONG;
@@ -29,7 +34,7 @@ public class ToastAPI {
 
         final Handler handler = new Handler();
 
-        ResultReturner.returnData(context, intent, new ResultReturner.WithStringInput() {
+        ResultReturner.returnData(apiReceiver != null ? apiReceiver : context, intent, new ResultReturner.WithStringInput() {
             @Override
             public void writeResult(PrintWriter out) {
                 handler.post(() -> {

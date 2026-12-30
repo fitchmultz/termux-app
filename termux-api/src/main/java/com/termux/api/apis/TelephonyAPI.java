@@ -57,16 +57,26 @@ public class TelephonyAPI {
             @Override
             public void writeJson(JsonWriter out) throws Exception {
                 TelephonyManager manager = (TelephonyManager) context.getSystemService(Context.TELEPHONY_SERVICE);
-                out.beginArray();
+                if (manager == null) {
+                    out.beginObject()
+                            .name("API_ERROR").value("TelephonyManager not available")
+                            .endObject();
+                    return;
+                }
 
-                List<CellInfo> cellInfoData = null;
-
+                List<CellInfo> cellInfoData;
                 try {
                     cellInfoData = manager.getAllCellInfo();
                 } catch (SecurityException e) {
-                    // Direct call of getAllCellInfo() doesn't work on Android 10 (Q).
-                    // https://developer.android.com/reference/android/telephony/TelephonyManager#getAllCellInfo().
+                    Logger.logStackTraceWithMessage(LOG_TAG, "Failed to get cell info", e);
+                    String detail = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
+                    out.beginObject()
+                            .name("API_ERROR").value("Failed to get cell info: " + detail)
+                            .endObject();
+                    return;
                 }
+
+                out.beginArray();
 
                 if (cellInfoData != null) {
                     for (CellInfo cellInfo : cellInfoData) {

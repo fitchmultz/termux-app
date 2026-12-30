@@ -1,0 +1,311 @@
+package com.termux.api.apis;
+
+import android.app.Application;
+import android.app.Notification;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.app.RemoteInput;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
+import android.content.Intent;
+import android.graphics.Bitmap;
+import android.os.Bundle;
+import android.service.notification.StatusBarNotification;
+import android.util.JsonWriter;
+
+import com.termux.api.TermuxApiReceiver;
+import com.termux.api.util.ResultReturner;
+import com.termux.shared.termux.TermuxConstants.TERMUX_APP.TERMUX_SERVICE;
+
+import org.json.JSONObject;
+import org.junit.After;
+import org.junit.Before;
+import org.junit.Rule;
+import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
+import org.junit.runner.RunWith;
+import org.robolectric.RobolectricTestRunner;
+import org.robolectric.RuntimeEnvironment;
+import org.robolectric.annotation.Config;
+import org.robolectric.annotation.GraphicsMode;
+import org.robolectric.annotation.Implementation;
+import org.robolectric.annotation.Implements;
+import org.robolectric.shadows.ShadowClipboardManager;
+
+import java.io.ByteArrayInputStream;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.PrintWriter;
+import java.io.StringWriter;
+import java.nio.charset.StandardCharsets;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import static org.junit.Assert.*;
+import static org.robolectric.Shadows.shadowOf;
+
+@RunWith(RobolectricTestRunner.class)
+@Config(
+    sdk = 37,
+    application = Application.class,
+    shadows = {
+        NotificationAndClipboardHardeningTest.SyncCommandIO.class,
+        NotificationAndClipboardHardeningTest.CountingClipboardShadow.class
+    }
+)
+public class NotificationAndClipboardHardeningTest {
+
+    @Rule
+    public final TemporaryFolder tempFolder = new TemporaryFolder();
+
+    private final Application app = RuntimeEnvironment.getApplication();
+
+    @Implements(value = ResultReturner.class, isInAndroidSdk = false)
+    public static class SyncCommandIO {
+        static String stdin = "";
+        static String stdout;
+
+        @Implementation
+        protected static void returnData(Object context, Intent intent,
+                ResultReturner.ResultWriter writer) throws Exception {
+            if (writer instanceof ResultReturner.WithInput input) {
+                input.setInput(new ByteArrayInputStream(stdin.getBytes(StandardCharsets.UTF_8)));
+            }
+            StringWriter output = new StringWriter();
+            if (writer != null) {
+                writer.writeResult(new PrintWriter(output));
+            }
+            stdout = output.toString();
+        }
+    }
+
+    @Implements(ClipboardManager.class)
+    public static class CountingClipboardShadow extends ShadowClipboardManager {
+        static final AtomicInteger getPrimaryClipCalls = new AtomicInteger();
+
+        @Implementation
+        @Override
+        protected ClipData getPrimaryClip() {
+            getPrimaryClipCalls.incrementAndGet();
+            return super.getPrimaryClip();
+        }
+    }
+
+    @Before
+    public void setUp() {
+        SyncCommandIO.stdin = "";
+        SyncCommandIO.stdout = null;
+        CountingClipboardShadow.getPrimaryClipCalls.set(0);
+    }
+
+    @After
+    public void tearDown() {
+        NotificationListAPI.NotificationService._this = null;
+    }
+
+    // S23-1: shellEscape must escape \, ", $, and ` inside double quotes
+    @Test
+    public void shellEscapeNeutralizesShellMetacharacters() {
+        assertEquals("\"\\$(id)\"", NotificationAPI.shellEscape("$(id)").toString());
+        assertEquals("\"\\`id\\`\"", NotificationAPI.shellEscape("`id`").toString());
+        assertEquals("\"hello \\\"world\\\"\"", NotificationAPI.shellEscape("hello \"world\"").toString());
+        assertEquals("\"trailing\\\\\"", NotificationAPI.shellEscape("trailing\\").toString());
+        assertEquals("\"\\\\\\$HOME \\`uname\\` \\\"q\\\"\"",
+            NotificationAPI.shellEscape("\\$HOME `uname` \"q\"").toString());
+    }
+
+    @Test
+    public void notificationReplyEscapesCommandSubstitutionBeforeExecution() {
+        Intent options = new Intent()
+            .putExtra("id", "escape-test")
+            .putExtra("button_text_1", "Reply")
+            .putExtra("button_action_1", "say $REPLY");
+
+        Notification notification = NotificationAPI.buildNotification(app, options).first.build();
+        Notification.Action replyAction = notification.actions[0];
+        Intent replyIntent = new Intent(shadowOf(replyAction.actionIntent).getSavedIntent());
+
+        Bundle results = new Bundle();
+        results.putCharSequence(replyAction.getRemoteInputs()[0].getResultKey(), "$(id) `whoami` \\\"");
+        RemoteInput.addResultsToIntent(replyAction.getRemoteInputs(), replyIntent, results);
+
+        NotificationAPI.onReceiveReplyToNotification(new TermuxApiReceiver(), app, replyIntent);
+
+        Intent started = shadowOf(app).getNextStartedService();
+        assertNotNull(started);
+        assertArrayEquals(
+            new String[]{"-c", "say \"\\$(id) \\`whoami\\` \\\\\\\"\""},
+            started.getStringArrayExtra(TERMUX_SERVICE.EXTRA_ARGUMENTS)
+        );
+    }
+
+    // S23-2: Each notification reply button gets a unique PendingIntent identity + explicit FLAG_MUTABLE
+    @Test
+    public void replyButtonsAcrossNotificationsHaveUniqueMutablePendingIntents() {
+        Intent notifA = new Intent()
+            .putExtra("id", "notif-a")
+            .putExtra("button_text_1", "Reply A")
+            .putExtra("button_action_1", "reply-a $REPLY");
+        Intent notifB = new Intent()
+            .putExtra("id", "notif-b")
+            .putExtra("button_text_1", "Reply B")
+            .putExtra("button_action_1", "reply-b $REPLY");
+
+        Notification builtA = NotificationAPI.buildNotification(app, notifA).first.build();
+        Notification builtB = NotificationAPI.buildNotification(app, notifB).first.build();
+
+        PendingIntent piA = builtA.actions[0].actionIntent;
+        PendingIntent piB = builtB.actions[0].actionIntent;
+
+        assertNotEquals("Different notifications must not share a reply PendingIntent", piA, piB);
+        assertFalse("Reply PendingIntent must be mutable for RemoteInput", piA.isImmutable());
+        assertFalse("Reply PendingIntent must be mutable for RemoteInput", piB.isImmutable());
+
+        int expectedFlags = PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_MUTABLE;
+        assertEquals(expectedFlags, shadowOf(piA).getFlags() & expectedFlags);
+        assertEquals(expectedFlags, shadowOf(piB).getFlags() & expectedFlags);
+
+        Intent savedA = shadowOf(piA).getSavedIntent();
+        Intent savedB = shadowOf(piB).getSavedIntent();
+        assertEquals("notif-a:1", savedA.getIdentifier());
+        assertEquals("notif-b:1", savedB.getIdentifier());
+        assertEquals("notif-a", savedA.getStringExtra("id"));
+        assertEquals("notif-b", savedB.getStringExtra("id"));
+    }
+
+    // S23-6: Reply action extra does not overwrite ongoing notification's content tap "action"
+    @Test
+    public void ongoingNotificationReplyPreservesContentTapAction() {
+        NotificationManager manager = app.getSystemService(NotificationManager.class);
+        Intent options = new Intent()
+            .putExtra("id", "ongoing-chat")
+            .putExtra("ongoing", true)
+            .putExtra("action", "open-chat")
+            .putExtra("button_text_1", "Reply")
+            .putExtra("button_action_1", "send-msg $REPLY");
+
+        SyncCommandIO.stdin = "New message";
+        NotificationAPI.onReceiveShowNotification(new TermuxApiReceiver(), app, options);
+
+        Notification initial = manager.getActiveNotifications()[0].getNotification();
+        Notification.Action replyAction = initial.actions[0];
+        Intent savedReply = shadowOf(replyAction.actionIntent).getSavedIntent();
+        assertEquals("send-msg $REPLY", savedReply.getStringExtra("reply_action"));
+        assertEquals("open-chat", savedReply.getStringExtra("action"));
+
+        Intent replyBroadcast = new Intent(savedReply);
+        Bundle results = new Bundle();
+        results.putCharSequence(replyAction.getRemoteInputs()[0].getResultKey(), "On my way");
+        RemoteInput.addResultsToIntent(replyAction.getRemoteInputs(), replyBroadcast, results);
+
+        NotificationAPI.onReceiveReplyToNotification(new TermuxApiReceiver(), app, replyBroadcast);
+
+        Intent executed = shadowOf(app).getNextStartedService();
+        assertNotNull(executed);
+        assertArrayEquals(
+            new String[]{"-c", "send-msg \"On my way\""},
+            executed.getStringArrayExtra(TERMUX_SERVICE.EXTRA_ARGUMENTS)
+        );
+
+        Notification reissued = manager.getActiveNotifications()[0].getNotification();
+        assertNotNull("Re-issued ongoing notification must retain contentIntent", reissued.contentIntent);
+        assertArrayEquals(
+            new String[]{"-c", "open-chat"},
+            shadowOf(reissued.contentIntent).getSavedIntent().getStringArrayExtra(TERMUX_SERVICE.EXTRA_ARGUMENTS)
+        );
+    }
+
+    // S23-7: Multiline stdin must not overwrite BigPictureStyle or MediaStyle
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    public void multilineContentPreservesBigPictureStyle() throws Exception {
+        File image = tempFolder.newFile("photo.png");
+        Bitmap bitmap = Bitmap.createBitmap(6, 6, Bitmap.Config.ARGB_8888);
+        try (FileOutputStream out = new FileOutputStream(image)) {
+            bitmap.eraseColor(0xff1188cc);
+            assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, out));
+        }
+
+        SyncCommandIO.stdin = "Caption line 1\nCaption line 2";
+        NotificationAPI.onReceiveShowNotification(
+            new TermuxApiReceiver(),
+            app,
+            new Intent().putExtra("id", "pic-1").putExtra("image-path", image.getAbsolutePath())
+        );
+
+        NotificationManager manager = app.getSystemService(NotificationManager.class);
+        Notification shown = manager.getActiveNotifications()[0].getNotification();
+        assertEquals(
+            Notification.BigPictureStyle.class.getName(),
+            shown.extras.getString(Notification.EXTRA_TEMPLATE)
+        );
+        assertEquals("Caption line 1\nCaption line 2", shown.extras.getString(Notification.EXTRA_TEXT));
+    }
+
+    @Test
+    public void multilineContentPreservesMediaStyle() {
+        SyncCommandIO.stdin = "Track Title\nArtist Name";
+        Intent mediaIntent = new Intent()
+            .putExtra("id", "media-1")
+            .putExtra("type", "media")
+            .putExtra("media-previous", "prev")
+            .putExtra("media-pause", "pause")
+            .putExtra("media-play", "play")
+            .putExtra("media-next", "next");
+
+        NotificationAPI.onReceiveShowNotification(new TermuxApiReceiver(), app, mediaIntent);
+
+        NotificationManager manager = app.getSystemService(NotificationManager.class);
+        Notification shown = manager.getActiveNotifications()[0].getNotification();
+        assertEquals(
+            Notification.MediaStyle.class.getName(),
+            shown.extras.getString(Notification.EXTRA_TEMPLATE)
+        );
+        assertArrayEquals(new int[]{0, 1, 3}, shown.extras.getIntArray(Notification.EXTRA_COMPACT_ACTIONS));
+        assertEquals("Track Title\nArtist Name", shown.extras.getString(Notification.EXTRA_TEXT));
+    }
+
+    // S23-5: NotificationListAPI returns immediately after writing API_ERROR object
+    @Test
+    public void notificationListReturnsCleanApiErrorObjectWithoutFallingThroughToBeginArray() throws Exception {
+        NotificationListAPI.NotificationService._this = new NotificationListAPI.NotificationService() {
+            @Override
+            public StatusBarNotification[] getActiveNotifications() {
+                throw new SecurityException("missing notification listener permission");
+            }
+        };
+
+        StringWriter sw = new StringWriter();
+        JsonWriter writer = new JsonWriter(sw);
+        NotificationListAPI.listNotifications(app, writer);
+        writer.flush();
+
+        JSONObject parsed = new JSONObject(sw.toString());
+        assertTrue(parsed.has("API_ERROR"));
+        assertTrue(parsed.getString("API_ERROR").contains("missing notification listener permission"));
+    }
+
+    // S23-8: ClipboardAPI does not call getPrimaryClip() on set operations
+    @Test
+    public void clipboardSetDoesNotReadPrimaryClip() {
+        TermuxApiReceiver receiver = new TermuxApiReceiver();
+
+        SyncCommandIO.stdin = "copied-v2";
+        ClipboardAPI.onReceive(receiver, app, new Intent()
+            .putExtra("api_version", "2")
+            .putExtra("set", true));
+        assertEquals("v2 set must not call getPrimaryClip()", 0,
+            CountingClipboardShadow.getPrimaryClipCalls.get());
+
+        ClipboardAPI.onReceive(receiver, app, new Intent().putExtra("text", "copied-v1"));
+        assertEquals("v1 set must not call getPrimaryClip()", 0,
+            CountingClipboardShadow.getPrimaryClipCalls.get());
+
+        ClipboardAPI.onReceive(receiver, app, new Intent()
+            .putExtra("api_version", "2")
+            .putExtra("set", false));
+        assertEquals("v2 get must call getPrimaryClip() once", 1,
+            CountingClipboardShadow.getPrimaryClipCalls.get());
+        assertEquals("copied-v1", SyncCommandIO.stdout);
+    }
+}

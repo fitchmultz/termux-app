@@ -90,13 +90,9 @@ public class SmsInboxAPI {
 
         final boolean messageReturnNoOrderReverse = intent.getBooleanExtra("message-return-no-order-reverse", false);
 
-        Uri contentURI;
-        if (conversationList) {
-            contentURI = typeToContentURI(TextBasedSmsColumns.MESSAGE_TYPE_ALL);
-        } else {
-            contentURI = typeToContentURI(messageAddress == null ?
-                    messageTypeColumn : TextBasedSmsColumns.MESSAGE_TYPE_ALL);
-        }
+        Uri contentURI = typeToContentURI(conversationList
+                ? TextBasedSmsColumns.MESSAGE_TYPE_ALL
+                : messageTypeColumn);
 
         ResultReturner.returnData(apiReceiver, intent, new ResultJsonWriter() {
             @Override
@@ -145,82 +141,88 @@ public class SmsInboxAPI {
         conversationSortOrder = getSortOrder(conversationSortOrder, conversationOffset, conversationLimit);
         messageSortOrder = getSortOrder(messageSortOrder, messageOffset, messageLimit);
 
+        final String baseMessageSelection = (messageSelection == null || messageSelection.isEmpty())
+                ? null : messageSelection;
+        final String threadMessageSelection = baseMessageSelection == null
+                ? THREAD_ID + " = ?"
+                : "(" + baseMessageSelection + ") AND " + THREAD_ID + " = ?";
+
         int index;
         try (Cursor conversationCursor = cr.query(Conversations.CONTENT_URI,
-                null, conversationSelection, null , conversationSortOrder)) {
-            int conversationCount = conversationCursor.getCount();
-            if (conversationReturnNoOrderReverse) {
-                conversationCursor.moveToFirst();
-            } else {
-                conversationCursor.moveToLast();
-            }
-
-            Map<String, String> nameCache = new HashMap<>();
-
+                null, conversationSelection, null, conversationSortOrder)) {
             if (conversationReturnNestedView) {
                 out.beginObject();
             } else {
                 out.beginArray();
             }
-            for (int i = 0; i < conversationCount; i++) {
-                index = conversationCursor.getColumnIndex(THREAD_ID);
-                if (index < 0) {
-                    conversationCursor.moveToPrevious();
-                    continue;
-                }
-
-                int id = conversationCursor.getInt(index);
-
-                if (conversationReturnNestedView) {
-                    out.name(String.valueOf(id));
-                    out.beginArray();
-                }
-
-                String[] messageSelectionArgs = null;
-                if (messageSelection == null || messageSelection.isEmpty()) {
-                    messageSelection = "";
+            if (conversationCursor != null) {
+                int conversationCount = conversationCursor.getCount();
+                if (conversationReturnNoOrderReverse) {
+                    conversationCursor.moveToFirst();
                 } else {
-                    messageSelection += " ";
+                    conversationCursor.moveToLast();
                 }
 
-                Cursor messageCursor = cr.query(Sms.CONTENT_URI, null,
-                        messageSelection + THREAD_ID + " == '" + id +"'", messageSelectionArgs,
-                        messageSortOrder);
+                Map<String, String> nameCache = new HashMap<>();
 
-                int messageCount = messageCursor.getCount();
-                if (messageCount > 0) {
-                    if (conversationReturnMultipleMessages) {
-                        if (messageReturnNoOrderReverse) {
-                            messageCursor.moveToFirst();
+                for (int i = 0; i < conversationCount; i++) {
+                    index = conversationCursor.getColumnIndex(THREAD_ID);
+                    if (index < 0) {
+                        if (conversationReturnNoOrderReverse) {
+                            conversationCursor.moveToNext();
                         } else {
-                            messageCursor.moveToLast();
+                            conversationCursor.moveToPrevious();
                         }
+                        continue;
+                    }
 
-                        for (int j = 0; j < messageCount; j++) {
-                            writeElement(messageCursor, out, nameCache, context);
+                    int id = conversationCursor.getInt(index);
 
-                            if (messageReturnNoOrderReverse) {
-                                messageCursor.moveToNext();
-                            } else {
-                                messageCursor.moveToPrevious();
+                    if (conversationReturnNestedView) {
+                        out.name(String.valueOf(id));
+                        out.beginArray();
+                    }
+
+                    String[] messageSelectionArgs = new String[]{String.valueOf(id)};
+                    try (Cursor messageCursor = cr.query(Sms.CONTENT_URI, null,
+                            threadMessageSelection, messageSelectionArgs,
+                            messageSortOrder)) {
+                        if (messageCursor != null) {
+                            int messageCount = messageCursor.getCount();
+                            if (messageCount > 0) {
+                                if (conversationReturnMultipleMessages) {
+                                    if (messageReturnNoOrderReverse) {
+                                        messageCursor.moveToFirst();
+                                    } else {
+                                        messageCursor.moveToLast();
+                                    }
+
+                                    for (int j = 0; j < messageCount; j++) {
+                                        writeElement(messageCursor, out, nameCache, context);
+
+                                        if (messageReturnNoOrderReverse) {
+                                            messageCursor.moveToNext();
+                                        } else {
+                                            messageCursor.moveToPrevious();
+                                        }
+                                    }
+                                } else {
+                                    messageCursor.moveToFirst();
+                                    writeElement(messageCursor, out, nameCache, context);
+                                }
                             }
                         }
-                    } else {
-                        messageCursor.moveToFirst();
-                        writeElement(messageCursor, out, nameCache, context);
                     }
-                }
 
-                messageCursor.close();
+                    if (conversationReturnNestedView) {
+                        out.endArray();
+                    }
 
-                if (conversationReturnNestedView) {
-                    out.endArray();
-                }
-
-                if (conversationReturnNoOrderReverse) {
-                    conversationCursor.moveToNext();
-                } else {
-                    conversationCursor.moveToPrevious();
+                    if (conversationReturnNoOrderReverse) {
+                        conversationCursor.moveToNext();
+                    } else {
+                        conversationCursor.moveToPrevious();
+                    }
                 }
             }
             if (conversationReturnNestedView) {
@@ -290,11 +292,13 @@ public class SmsInboxAPI {
         ContentResolver cr = context.getContentResolver();
 
         String[] messageSelectionArgs = null;
-        if (messageSelection == null || messageSelection.isEmpty()) {
-            if (messageAddress != null && !messageAddress.isEmpty()) {
+        if (messageAddress != null && !messageAddress.isEmpty()) {
+            if (messageSelection == null || messageSelection.isEmpty()) {
                 messageSelection = ADDRESS + " LIKE ?";
-                messageSelectionArgs = new String[]{messageAddress};
+            } else {
+                messageSelection = "(" + messageSelection + ") AND " + ADDRESS + " LIKE ?";
             }
+            messageSelectionArgs = new String[]{messageAddress};
         }
 
         messageSortOrder = getSortOrder(messageSortOrder, messageOffset, messageLimit);
@@ -302,24 +306,25 @@ public class SmsInboxAPI {
         try (Cursor messageCursor = cr.query(contentURI, null,
                 messageSelection, messageSelectionArgs,
                 messageSortOrder)) {
-            int messageCount = messageCursor.getCount();
-            if (messageReturnNoOrderReverse) {
-                messageCursor.moveToFirst();
-            } else {
-                messageCursor.moveToLast();
-            }
-
-            new SimpleDateFormat("yyyy-MM-dd HH:mm:ss");
-            Map<String, String> nameCache = new HashMap<>();
-
             out.beginArray();
-            for (int i = 0; i < messageCount; i++) {
-                writeElement(messageCursor, out, nameCache, context);
-
+            if (messageCursor != null) {
+                int messageCount = messageCursor.getCount();
                 if (messageReturnNoOrderReverse) {
-                    messageCursor.moveToNext();
+                    messageCursor.moveToFirst();
                 } else {
-                    messageCursor.moveToPrevious();
+                    messageCursor.moveToLast();
+                }
+
+                Map<String, String> nameCache = new HashMap<>();
+
+                for (int i = 0; i < messageCount; i++) {
+                    writeElement(messageCursor, out, nameCache, context);
+
+                    if (messageReturnNoOrderReverse) {
+                        messageCursor.moveToNext();
+                    } else {
+                        messageCursor.moveToPrevious();
+                    }
                 }
             }
             out.endArray();
@@ -327,6 +332,9 @@ public class SmsInboxAPI {
     }
 
     private static String getContactNameFromNumber(Map<String, String> cache, Context context, String number) {
+        if (number == null) {
+            return null;
+        }
         if (cache.containsKey(number)) {
             return cache.get(number);
         }
@@ -335,7 +343,7 @@ public class SmsInboxAPI {
         Uri contactUri = Uri.withAppendedPath(PhoneLookup.CONTENT_FILTER_URI, Uri.encode(number));
         try (Cursor c = context.getContentResolver().query(contactUri, DISPLAY_NAME_PROJECTION, null, null, null)) {
             String name = null;
-            if (c.moveToFirst()) {
+            if (c != null && c.moveToFirst()) {
                 index = c.getColumnIndex(PhoneLookup.DISPLAY_NAME);
                 if (index >= 0) {
                     name = c.getString(index);
@@ -382,15 +390,17 @@ public class SmsInboxAPI {
     }
 
     @Nullable
-    private static String getSortOrder(String sortOrder, int offset, int limit) {
+    static String getSortOrder(String sortOrder, int offset, int limit) {
         if (sortOrder == null) {
             sortOrder = "";
         }
         if (limit >= 0) {
             sortOrder += " LIMIT " + limit;
-        }
-        if (offset >= 0) {
-            sortOrder += " OFFSET " + offset;
+            if (offset >= 0) {
+                sortOrder += " OFFSET " + offset;
+            }
+        } else if (offset >= 0) {
+            sortOrder += " LIMIT -1 OFFSET " + offset;
         }
         if (sortOrder.isEmpty()) {
             sortOrder = null;

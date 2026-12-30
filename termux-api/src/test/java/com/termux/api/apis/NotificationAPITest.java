@@ -70,7 +70,8 @@ public class NotificationAPITest {
         assertFalse(reply.actionIntent.isImmutable());
         Intent replyIntent = shadowOf(reply.actionIntent).getSavedIntent();
         assertEquals("NotificationReply", replyIntent.getStringExtra("api_method"));
-        assertEquals("reply $REPLY", replyIntent.getStringExtra("action"));
+        assertEquals("reply $REPLY", replyIntent.getStringExtra("reply_action"));
+        assertEquals("open job", replyIntent.getStringExtra("action"));
         assertEquals("task-1", replyIntent.getStringExtra("id"));
     }
 
