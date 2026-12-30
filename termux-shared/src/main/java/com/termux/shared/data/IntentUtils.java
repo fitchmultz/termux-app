@@ -7,10 +7,12 @@ import android.os.Parcelable;
 import androidx.annotation.NonNull;
 
 import java.util.Arrays;
+import java.util.IdentityHashMap;
 
 public class IntentUtils {
 
-    private static final String LOG_TAG = "IntentUtils";
+    private static final int MAX_BUNDLE_DEPTH = 16;
+    private static final String UNAVAILABLE = "<unavailable>";
 
 
     /**
@@ -39,14 +41,13 @@ public class IntentUtils {
      * @return Returns the {@link String} extra if set, otherwise {@code null}.
      */
     public static String getStringExtraIfSet(@NonNull Intent intent, String key, String def) {
-        String value = intent.getStringExtra(key);
-        if (value == null || value.isEmpty()) {
-            if (def != null && !def.isEmpty())
-                return def;
-            else
-                return null;
+        try {
+            String value = intent.getStringExtra(key);
+            if (value != null && !value.isEmpty()) return value;
+        } catch (RuntimeException ignored) {
+            // Unparceling malformed or unknown values can fail even for a String lookup.
         }
-        return value;
+        return def != null && !def.isEmpty() ? def : null;
     }
 
     /**
@@ -100,67 +101,74 @@ public class IntentUtils {
      * @return Returns the {@link String[]} extra if set, otherwise {@code null}.
      */
     public static String[] getStringArrayExtraIfSet(Intent intent, String key, String[] def) {
-        String[] value = intent.getStringArrayExtra(key);
-        if (value == null || value.length == 0) {
-            if (def != null && def.length != 0)
-                return def;
-            else
-                return null;
+        if (intent != null) {
+            try {
+                String[] value = intent.getStringArrayExtra(key);
+                if (value != null && value.length != 0) return value;
+            } catch (RuntimeException ignored) {
+                // Treat malformed extras as unset.
+            }
         }
-        return value;
+        return def != null && def.length != 0 ? def : null;
     }
 
     public static String getIntentString(Intent intent) {
         if (intent == null) return null;
 
-        return intent.toString() + "\n" + getBundleString(intent.getExtras());
+        String description;
+        try {
+            description = intent.toString();
+        } catch (RuntimeException | StackOverflowError | AssertionError ignored) {
+            description = "Intent[" + UNAVAILABLE + "]";
+        }
+        try {
+            return description + "\n" + getBundleString(intent.getExtras());
+        } catch (RuntimeException | StackOverflowError ignored) {
+            return description + "\nBundle[" + UNAVAILABLE + "]";
+        }
     }
 
     public static String getBundleString(Bundle bundle) {
-        if (bundle == null || bundle.size() == 0) return "Bundle[]";
-
-        StringBuilder bundleString = new StringBuilder("Bundle[\n");
-        boolean first = true;
-        for (String key : bundle.keySet()) {
-            if (!first)
-                bundleString.append("\n");
-
-            bundleString.append(key).append(": `");
-
-            Object value = bundle.get(key);
-            if (value instanceof int[]) {
-                bundleString.append(Arrays.toString((int[]) value));
-            } else if (value instanceof byte[]) {
-                bundleString.append(Arrays.toString((byte[]) value));
-            } else if (value instanceof boolean[]) {
-                bundleString.append(Arrays.toString((boolean[]) value));
-            } else if (value instanceof short[]) {
-                bundleString.append(Arrays.toString((short[]) value));
-            } else if (value instanceof long[]) {
-                bundleString.append(Arrays.toString((long[]) value));
-            } else if (value instanceof float[]) {
-                bundleString.append(Arrays.toString((float[]) value));
-            } else if (value instanceof double[]) {
-                bundleString.append(Arrays.toString((double[]) value));
-            } else if (value instanceof String[]) {
-                bundleString.append(Arrays.toString((String[]) value));
-            } else if (value instanceof CharSequence[]) {
-                bundleString.append(Arrays.toString((CharSequence[]) value));
-            } else if (value instanceof Parcelable[]) {
-                bundleString.append(Arrays.toString((Parcelable[]) value));
-            } else if (value instanceof Bundle) {
-                bundleString.append(getBundleString((Bundle) value));
-            } else {
-                bundleString.append(value);
-            }
-
-            bundleString.append("`");
-
-            first = false;
-        }
-
-        bundleString.append("\n]");
-        return bundleString.toString();
+        return getBundleString(bundle, new IdentityHashMap<>());
     }
 
+    private static String getBundleString(Bundle bundle, IdentityHashMap<Bundle, Boolean> activeBundles) {
+        if (bundle == null) return "Bundle[]";
+        if (activeBundles.containsKey(bundle)) return "Bundle[<cycle>]";
+        if (activeBundles.size() >= MAX_BUNDLE_DEPTH) return "Bundle[<depth limit>]";
+
+        activeBundles.put(bundle, true);
+        try {
+            StringBuilder result = new StringBuilder("Bundle[");
+            for (String key : bundle.keySet()) {
+                result.append("\n").append(key).append(": `");
+                try {
+                    result.append(switch (bundle.get(key)) {
+                        case null -> "null";
+                        case int[] values -> Arrays.toString(values);
+                        case byte[] values -> Arrays.toString(values);
+                        case boolean[] values -> Arrays.toString(values);
+                        case short[] values -> Arrays.toString(values);
+                        case long[] values -> Arrays.toString(values);
+                        case float[] values -> Arrays.toString(values);
+                        case double[] values -> Arrays.toString(values);
+                        case String[] values -> Arrays.toString(values);
+                        case CharSequence[] values -> Arrays.toString(values);
+                        case Parcelable[] values -> Arrays.toString(values);
+                        case Bundle nested -> getBundleString(nested, activeBundles);
+                        case Object value -> value.toString();
+                    });
+                } catch (RuntimeException | StackOverflowError | AssertionError ignored) {
+                    result.append(UNAVAILABLE);
+                }
+                result.append("`");
+            }
+            if (result.length() > "Bundle[".length()) result.append("\n");
+            return result.append("]").toString();
+        } catch (RuntimeException | StackOverflowError ignored) {
+            return "Bundle[" + UNAVAILABLE + "]";
+        } finally {
+            activeBundles.remove(bundle);
+        }
+    }
 }

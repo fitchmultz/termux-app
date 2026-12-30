@@ -105,10 +105,10 @@ public class DataUtils {
      * @param replace The sub string to replace with.
      */
     public static void replaceSubStringsInStringArrayItems(String[] array, String find, String replace) {
-        if(array == null || array.length == 0) return;
+        if (array == null || find == null || replace == null) return;
 
         for (int i = 0; i < array.length; i++) {
-            array[i] = array[i].replace(find, replace);
+            if (array[i] != null) array[i] = array[i].replace(find, replace);
         }
     }
 
@@ -124,9 +124,10 @@ public class DataUtils {
         if (value == null) return def;
 
         try {
-            return Float.parseFloat(value);
+            float parsed = Float.parseFloat(value);
+            return Float.isFinite(parsed) ? parsed : def;
         }
-        catch (Exception e) {
+        catch (NumberFormatException e) {
             return def;
         }
     }
@@ -205,7 +206,7 @@ public class DataUtils {
      * If value is not in the range [min, max], set it to default.
      */
     public static float rangedOrDefault(float value, float def, float min, float max) {
-        if (value < min || value > max)
+        if (!(value >= min && value <= max))
             return def;
         else
             return value;

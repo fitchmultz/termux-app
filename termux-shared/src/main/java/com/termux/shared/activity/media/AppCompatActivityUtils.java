@@ -60,10 +60,7 @@ public class AppCompatActivityUtils {
                                        String title, @StyleRes int titleAppearance) {
         Toolbar toolbar = activity.findViewById(id);
         if (toolbar != null) {
-            //toolbar.setTitle(title); // Does not work
-            final ActionBar actionBar = activity.getSupportActionBar();
-            if (actionBar != null)
-                actionBar.setTitle(title);
+            toolbar.setTitle(title);
 
             try {
                 if (titleAppearance != 0)
@@ -71,8 +68,6 @@ public class AppCompatActivityUtils {
             } catch (Exception e) {
                 Logger.logStackTraceWithMessage(LOG_TAG, "Failed to set toolbar title appearance to style resource id " + titleAppearance, e);
             }
-
-
         }
     }
 
