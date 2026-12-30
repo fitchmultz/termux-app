@@ -12,7 +12,6 @@ import android.widget.Button;
 import android.widget.TextView;
 
 import com.termux.shared.R;
-import com.termux.shared.logger.Logger;
 
 public class MessageDialogUtils {
 
@@ -52,6 +51,8 @@ public class MessageDialogUtils {
                                    final DialogInterface.OnClickListener onNegativeButton,
                                    final DialogInterface.OnDismissListener onDismiss) {
 
+        if (!(context instanceof Activity activity) || activity.isFinishing() || activity.isDestroyed()) return;
+
         AlertDialog.Builder builder = new AlertDialog.Builder(context, R.style.Theme_MessageDialog_DayNight);
 
         LayoutInflater inflater = LayoutInflater.from(builder.getContext());
@@ -80,10 +81,7 @@ public class MessageDialogUtils {
 
         AlertDialog dialog = builder.create();
 
-        dialog.setOnShowListener(dialogInterface -> {
-            Logger.logError("dialog");
-            applyDialogButtonTextColors(dialog);
-        });
+        dialog.setOnShowListener(dialogInterface -> applyDialogButtonTextColors(dialog));
 
         dialog.show();
         applyDialogButtonTextColors(dialog);

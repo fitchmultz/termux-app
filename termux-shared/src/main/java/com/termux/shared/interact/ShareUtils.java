@@ -144,12 +144,17 @@ public class ShareUtils {
         if (clipboardManager == null) return null;
 
         ClipData clipData = clipboardManager.getPrimaryClip();
-        if (clipData == null) return null;
+        if (clipData == null || clipData.getItemCount() == 0) return null;
 
         ClipData.Item clipItem = clipData.getItemAt(0);
         if (clipItem == null) return null;
 
-        return coerceToText ? clipItem.coerceToText(context) : clipItem.getText();
+        if (!coerceToText) return clipItem.getText();
+        try {
+            return clipItem.coerceToText(context);
+        } catch (SecurityException e) {
+            return null;
+        }
     }
 
 

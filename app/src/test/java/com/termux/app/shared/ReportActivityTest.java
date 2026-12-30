@@ -31,7 +31,7 @@ import org.robolectric.shadows.ShadowLog;
 
 import java.io.File;
 import java.io.IOException;
-import java.io.ObjectOutputStream;
+import java.io.ObjectInputStream;
 import java.nio.file.Files;
 import java.util.Arrays;
 
@@ -41,6 +41,7 @@ import static org.robolectric.Shadows.shadowOf;
 @RunWith(RobolectricTestRunner.class)
 @Config(application = Application.class)
 public class ReportActivityTest {
+    private static final String REPORT_PATH = ReportActivity.class.getCanonicalName() + ".EXTRA_REPORT_INFO_OBJECT_FILE_PATH";
 
     @Implements(Environment.class)
     public static class ExternalStorage extends ShadowEnvironment {
@@ -97,17 +98,10 @@ public class ReportActivityTest {
         File savedReport = new File(context.getCacheDir(), "saved-report.md");
         report.setReportSaveFileLabelAndPath("Report", savedReport.getAbsolutePath());
 
-        // Robolectric 4.17's ShadowLinux.lstat does not throw ENOENT for missing paths.
-        // Use real serialized data at an existing path for the Activity lifetime regression.
-        File backingFile = new File(context.getCacheDir(), "report_activity/report_info_" + report.reportTimestamp);
-        Files.createDirectories(backingFile.getParentFile().toPath());
-        try (ObjectOutputStream output = new ObjectOutputStream(Files.newOutputStream(backingFile.toPath()))) {
-            output.writeObject(report);
-        }
-
         ReportActivity.NewInstanceResult intents = ReportActivity.newInstance(context, report);
         assertNotNull("Report creation failed: " + ShadowLog.getLogs(), intents.contentIntent);
         assertNotNull("Large reports must use file transport", intents.deleteIntent);
+        File backingFile = new File(intents.contentIntent.getStringExtra(REPORT_PATH));
         assertTrue(backingFile.isFile());
 
         ActivityController<ReportActivity> controller =
@@ -130,6 +124,41 @@ public class ReportActivityTest {
         }
 
         assertFalse("Final dismissal must delete the backing file", backingFile.exists());
+    }
+
+    @Test
+    public void fileBackedReportsWithTheSameTimestampHaveIndependentContentsAndCleanup() throws Exception {
+        Context context = RuntimeEnvironment.getApplication();
+        ReportInfo report = new ReportInfo("test", "ReportActivityTest", "Same timestamp");
+        String body = "x".repeat(DataUtils.TRANSACTION_SIZE_LIMIT_IN_BYTES);
+        report.setReportString("first\n" + body);
+        ReportActivity.NewInstanceResult first = ReportActivity.newInstance(context, report);
+        report.setReportString("second\n" + body);
+        ReportActivity.NewInstanceResult second = ReportActivity.newInstance(context, report);
+        assertNotNull(first.contentIntent);
+        assertNotNull(second.contentIntent);
+        File firstFile = new File(first.contentIntent.getStringExtra(REPORT_PATH));
+        File secondFile = new File(second.contentIntent.getStringExtra(REPORT_PATH));
+        var receiver = new ReportActivity.ReportActivityBroadcastReceiver();
+        try {
+            assertNotEquals(firstFile, secondFile);
+            assertTrue(firstFile.getName().matches("[A-Za-z0-9._-]+"));
+            assertTrue(secondFile.getName().matches("[A-Za-z0-9._-]+"));
+            assertTrue(readBody(firstFile).startsWith("first\n"));
+            receiver.onReceive(context, first.deleteIntent);
+            assertFalse(firstFile.exists());
+            assertEquals("second\n" + body, readBody(secondFile));
+        } finally {
+            receiver.onReceive(context, second.deleteIntent);
+            Files.deleteIfExists(firstFile.toPath());
+            Files.deleteIfExists(secondFile.toPath());
+        }
+    }
+
+    private static String readBody(File file) throws IOException, ClassNotFoundException {
+        try (ObjectInputStream input = new ObjectInputStream(Files.newInputStream(file.toPath()))) {
+            return ((ReportInfo) input.readObject()).reportString;
+        }
     }
 
     private static void assertReportContents(ReportActivity activity, String contents, File savedReport)

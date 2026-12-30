@@ -23,7 +23,7 @@ public class Error implements Serializable {
     /** The error message. */
     private String message;
     /** The error exceptions. */
-    private List<Throwable> throwablesList = new ArrayList<>();
+    private List<Throwable> throwablesList;
 
     private static final String LOG_TAG = "Error";
 
@@ -81,56 +81,73 @@ public class Error implements Serializable {
 
         this.message = message;
 
-        if (throwablesList != null)
-            this.throwablesList = throwablesList;
+        this.throwablesList = copyThrowables(throwablesList);
     }
 
-    public Error setLabel(String label) {
+    private static List<Throwable> copyThrowables(List<Throwable> throwables) {
+        if (throwables == null || throwables.isEmpty()) return Collections.emptyList();
+        List<Throwable> copy = new ArrayList<>();
+        for (Throwable throwable : throwables)
+            if (throwable != null) copy.add(throwable);
+        return copy.isEmpty() ? Collections.emptyList() : Collections.unmodifiableList(copy);
+    }
+
+    public synchronized Error setLabel(String label) {
         this.label = label;
         return this;
     }
 
-    public String getLabel() {
+    public synchronized String getLabel() {
         return label;
     }
 
 
-    public String getType() {
+    public synchronized String getType() {
         return type;
     }
 
-    public Integer getCode() {
+    public synchronized Integer getCode() {
         return code;
     }
 
-    public String getMessage() {
+    public synchronized String getMessage() {
         return message;
     }
 
-    public void prependMessage(String message) {
+    public synchronized void prependMessage(String message) {
         if (message != null && isStateFailed())
             this.message = message + this.message;
     }
 
-    public void appendMessage(String message) {
+    public synchronized void appendMessage(String message) {
         if (message != null && isStateFailed())
             this.message = this.message + message;
     }
 
-    public List<Throwable> getThrowablesList() {
-        return Collections.unmodifiableList(throwablesList);
+    public synchronized List<Throwable> getThrowablesList() {
+        return throwablesList;
     }
 
 
-    public synchronized boolean setStateFailed(@NonNull Error error) {
-        return setStateFailed(error.getType(), error.getCode(), error.getMessage(), null);
+    public boolean setStateFailed(@NonNull Error error) {
+        return setStateFailed(error, (List<Throwable>) null);
     }
 
-    public synchronized boolean setStateFailed(@NonNull Error error, Throwable throwable) {
-        return setStateFailed(error.getType(), error.getCode(), error.getMessage(), Collections.singletonList(throwable));
+    public boolean setStateFailed(@NonNull Error error, Throwable throwable) {
+        return setStateFailed(error, Collections.singletonList(throwable));
     }
-    public synchronized boolean setStateFailed(@NonNull Error error, List<Throwable> throwablesList) {
-        return setStateFailed(error.getType(), error.getCode(), error.getMessage(), throwablesList);
+
+    public boolean setStateFailed(@NonNull Error error, List<Throwable> throwablesList) {
+        String type;
+        int code;
+        String message;
+        // Snapshot the source before taking the destination lock; two errors can copy each other.
+        synchronized (error) {
+            type = error.getType();
+            code = error.getCode();
+            message = error.getMessage();
+        }
+        return setStateFailed(type, code, message, throwablesList);
     }
 
     public synchronized boolean setStateFailed(int code, String message) {
@@ -146,8 +163,8 @@ public class Error implements Serializable {
     }
 
     public synchronized boolean setStateFailed(String type, int code, String message, List<Throwable> throwablesList) {
+        this.throwablesList = copyThrowables(throwablesList);
         this.message = message;
-        this.throwablesList = throwablesList;
 
         if (type != null && !type.isEmpty())
             this.type = type;
@@ -162,7 +179,7 @@ public class Error implements Serializable {
         }
     }
 
-    public boolean isStateFailed() {
+    public synchronized boolean isStateFailed() {
         return code > Errno.ERRNO_SUCCESS.getCode();
     }
 
@@ -204,12 +221,12 @@ public class Error implements Serializable {
         return error.getErrorLogString();
     }
 
-    public String getErrorLogString() {
+    public synchronized String getErrorLogString() {
         StringBuilder logString = new StringBuilder();
 
         logString.append(getCodeString());
         logString.append("\n").append(getTypeAndMessageLogString());
-        if (throwablesList != null && throwablesList.size() > 0)
+        if (!throwablesList.isEmpty())
             logString.append("\n").append(geStackTracesLogString());
 
         return logString.toString();
@@ -226,7 +243,7 @@ public class Error implements Serializable {
         return error.getMinimalErrorLogString();
     }
 
-    public String getMinimalErrorLogString() {
+    public synchronized String getMinimalErrorLogString() {
         StringBuilder logString = new StringBuilder();
 
         logString.append(getCodeString());
@@ -246,7 +263,7 @@ public class Error implements Serializable {
         return error.getMinimalErrorString();
     }
 
-    public String getMinimalErrorString() {
+    public synchronized String getMinimalErrorString() {
         StringBuilder logString = new StringBuilder();
 
         logString.append("(").append(getCode()).append(") ");
@@ -266,32 +283,32 @@ public class Error implements Serializable {
         return error.getErrorMarkdownString();
     }
 
-    public String getErrorMarkdownString() {
+    public synchronized String getErrorMarkdownString() {
         StringBuilder markdownString = new StringBuilder();
 
         markdownString.append(MarkdownUtils.getSingleLineMarkdownStringEntry("Error Code", getCode(), "-"));
         markdownString.append("\n").append(MarkdownUtils.getMultiLineMarkdownStringEntry(
             (Errno.TYPE.equals(getType()) ? "Error Message" : "Error Message (" + getType() + ")"), message, "-"));
-        if (throwablesList != null && throwablesList.size() > 0)
+        if (!throwablesList.isEmpty())
             markdownString.append("\n\n").append(geStackTracesMarkdownString());
 
         return markdownString.toString();
     }
 
 
-    public String getCodeString() {
+    public synchronized String getCodeString() {
         return Logger.getSingleLineLogStringEntry("Error Code", code, "-");
     }
 
-    public String getTypeAndMessageLogString() {
+    public synchronized String getTypeAndMessageLogString() {
         return Logger.getMultiLineLogStringEntry(Errno.TYPE.equals(type) ? "Error Message" : "Error Message (" + type + ")", message, "-");
     }
 
-    public String geStackTracesLogString() {
+    public synchronized String geStackTracesLogString() {
         return Logger.getStackTracesString("StackTraces:", Logger.getStackTracesStringArray(throwablesList));
     }
 
-    public String geStackTracesMarkdownString() {
+    public synchronized String geStackTracesMarkdownString() {
         return Logger.getStackTracesMarkdownString("StackTraces", Logger.getStackTracesStringArray(throwablesList));
     }
 
