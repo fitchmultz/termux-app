@@ -13,6 +13,8 @@ on:
       - 'build.gradle'
       - 'settings.gradle'
       - 'tools/ci/check-static-profile.sh'
+      - 'tools/ci/restore-robolectric-seed.sh'
+      - 'tools/ci/robolectric-seed.init.gradle'
       - '.github/workflows/termux_api_companion.yml'
       - '.github/actions/prepare-fold-container/**'
       - '.python-version'
@@ -30,6 +32,10 @@ permissions: {}
 defaults:
   run:
     shell: bash
+
+concurrency:
+  group: termux-api-companion-${{ github.repository }}-${{ github.event_name == 'workflow_dispatch' && 'dispatch' || github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 
 env:
   SHELL: /bin/bash
@@ -59,6 +65,7 @@ jobs:
     runs-on: ubuntu-26.04
     container: &ubuntu
       image: ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
+    timeout-minutes: 30
     permissions:
       contents: read
     outputs:
@@ -88,9 +95,13 @@ jobs:
           cmdline-tools-version: '17093898' # 24.0
           accept-android-sdk-licenses: false
           packages: 'platforms;android-37.2 build-tools;37.0.0 ndk;30.0.16248370'
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+      - name: Prepare optional verified Robolectric test seed
+        run: bash tools/ci/restore-robolectric-seed.sh
       - run: |
           set -euo pipefail
-          ./gradlew :termux-api:testDebugUnitTest :termux-api:assembleRelease
+          ./gradlew --no-daemon --build-cache --init-script tools/ci/robolectric-seed.init.gradle \
+            :termux-api:testDebugUnitTest :termux-api:assembleRelease
       - name: Verify unsigned companion and notification icons
         id: verify
         run: |
@@ -109,12 +120,14 @@ jobs:
           name: termux-api-unsigned
           path: termux-api/build/outputs/apk/release/termux-api-release-unsigned.apk
           if-no-files-found: error
+          retention-days: 1
 
   sign:
     needs: build
     if: github.event_name == 'workflow_dispatch' && inputs.sign_companion && github.ref == 'refs/heads/main' && github.repository == 'fitchmultz/termux-app'
     runs-on: ubuntu-26.04
     container: *ubuntu
+    timeout-minutes: 15
     environment: termux-fold-signing
     steps:
       - run: |
@@ -146,6 +159,9 @@ jobs:
           set -euo pipefail
           umask 077
           key="$(mktemp "$RUNNER_TEMP/api-key.XXXXXXXX")"
+          store_pass="$(mktemp "$RUNNER_TEMP/api-store-pass.XXXXXXXX")"
+          key_pass="$(mktemp "$RUNNER_TEMP/api-key-pass.XXXXXXXX")"
+          chmod 600 -- "$key" "$store_pass" "$key_pass"
           child_pid=""
           cleanup() {
             if [ -n "$child_pid" ]; then
@@ -153,15 +169,18 @@ jobs:
               wait "$child_pid" 2>/dev/null || true
               child_pid=""
             fi
-            rm -f -- "$key"
+            rm -f -- "$key" "$store_pass" "$key_pass"
           }
           trap cleanup EXIT
           trap 'cleanup; trap - EXIT; exit 130' INT
           trap 'cleanup; trap - EXIT; exit 143' TERM
-          printf %s "$KEYSTORE" | base64 -d > "$key"
-          echo "$SHA256  $key" | sha256sum -c -
+          printf '%s' "$KEYSTORE" | base64 -d > "$key"
+          printf '%s\n' "$PASSWORD" > "$store_pass"
+          printf '%s\n' "$PASSWORD" > "$key_pass"
+          printf '%s  %s\n' "$SHA256" "$key" | sha256sum -c -
+          unset KEYSTORE PASSWORD SHA256
           "$ANDROID_HOME/build-tools/37.0.0/apksigner" sign --ks "$key" --ks-type PKCS12 \
-            --ks-key-alias termux-fold-release --ks-pass env:PASSWORD --key-pass env:PASSWORD \
+            --ks-key-alias termux-fold-release --ks-pass "file:$store_pass" --key-pass "file:$key_pass" \
             --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true \
             --v4-signing-enabled false --out "$SIGNED_APK" termux-api-release-unsigned.apk &
           child_pid=$!
@@ -180,3 +199,8 @@ jobs:
           name: termux-api-signed
           path: ${{ env.SIGNED_APK }}
           if-no-files-found: error
+      - name: Always remove temporary signing credentials
+        if: always()
+        run: |
+          set -euo pipefail
+          rm -f -- "$RUNNER_TEMP"/api-key.* "$RUNNER_TEMP"/api-store-pass.* "$RUNNER_TEMP"/api-key-pass.*

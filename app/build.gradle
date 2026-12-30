@@ -13,7 +13,6 @@ java {
 }
 
 def profile = rootProject.ext.foldProfile
-ext.packageVariant = profile.packageVariant
 def embedBootstrap = providers.gradleProperty("foldEmbedBootstrap").get().toBoolean()
 def bootstrapLock = rootProject.layout.projectDirectory.file("tools/bootstrap/bootstrap.lock.json")
 def bootstrapSha256 = new JsonSlurper().parseText(providers.fileContents(bootstrapLock).asText.get()).archive_sha256
@@ -37,7 +36,6 @@ android {
         versionCode = profile.versionCode
         versionName = profile.versionName
         resValue "string", "application_name", profile.applicationLabel
-        buildConfigField "String", "TERMUX_PACKAGE_VARIANT", "\"${project.ext.packageVariant}\""
         buildConfigField "String", "FOLD_BOOTSTRAP_SHA256", "\"${bootstrapSha256}\""
 
         manifestPlaceholders.TERMUX_PACKAGE_NAME = "com.termux"
@@ -76,6 +74,7 @@ android {
     }
 
     androidResources {
+        localeFilters += ["en"]
         if (embedBootstrap) noCompress += "zip"
         else ignoreAssetsPatterns.add("bootstrap-aarch64.zip")
     }
@@ -117,28 +116,6 @@ dependencies {
 
     testImplementation "junit:junit:4.13.2"
     testImplementation "org.robolectric:robolectric:4.18.1"
-}
-
-def releaseVersionName = profile.versionName
-def releaseVersionCode = profile.versionCode
-def releaseApplicationLabel = profile.applicationLabel
-def releasePackageVariant = profile.packageVariant
-def releaseSupportedAbis = profile.supportedAbis.join(',')
-
-tasks.register("versionName") {
-    doLast {
-        print releaseVersionName
-    }
-}
-
-tasks.register("foldReleaseMetadata") {
-    doLast {
-        println "versionName=${releaseVersionName}"
-        println "versionCode=${releaseVersionCode}"
-        println "applicationLabel=${releaseApplicationLabel}"
-        println "packageVariant=${releasePackageVariant}"
-        println "supportedAbis=${releaseSupportedAbis}"
-    }
 }
 
 // Always revalidate cached inputs and the generated payload, including on incremental builds.

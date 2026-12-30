@@ -179,7 +179,8 @@ shellcheck \
   tools/ci/restore-robolectric-seed.sh \
   tools/ci/verify-release-apk.sh \
   tools/bootstrap/lsof/build.sh \
-  gradlew
+  gradlew \
+  termux-shared/src/main/res/raw/apt_info_script.sh
 actionlint -config-file .github/actionlint.yaml -shellcheck "$(command -v shellcheck)" .github/workflows/*.yml
 "$CLANG_FORMAT_BIN" --dry-run --Werror \
   tools/ci/jni_cleanup_harness.c \
