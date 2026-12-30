@@ -127,7 +127,7 @@ HSPLcom/termux/view/TerminalRenderer;->render(Lcom/termux/terminal/TerminalEmula
 HSPLcom/termux/view/TerminalRenderer;->render(Lcom/termux/terminal/TerminalEmulator;Landroid/graphics/Canvas;IIIIIZ)V
 HSPLcom/termux/view/TerminalRenderer;->drawRow(Landroid/graphics/Canvas;Lcom/termux/terminal/TerminalRow;Lcom/termux/terminal/TerminalBuffer;I[IIIIIIZ)V
 HSPLcom/termux/view/TerminalRenderer;->measureGlyph([CIIIZI)F
-HSPLcom/termux/view/TerminalRenderer;->drawRuns(Landroid/graphics/Canvas;[CII[II)V
+HSPLcom/termux/view/TerminalRenderer;->drawRuns(Landroid/graphics/Canvas;[CIIII)V
 HSPLcom/termux/view/TerminalRenderer;->drawTextRun(Landroid/graphics/Canvas;[CLcom/termux/view/TerminalRenderer$TextRun;FI)V
 Lcom/termux/view/TerminalView;
 HSPLcom/termux/view/TerminalView;-><init>(Landroid/content/Context;Landroid/util/AttributeSet;)V

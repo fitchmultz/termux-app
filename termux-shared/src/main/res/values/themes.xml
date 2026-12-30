@@ -76,7 +76,7 @@
      -->
     <style name="ThemeOverlay.BaseDialog.Light" parent="ThemeOverlay.MaterialComponents.MaterialAlertDialog">
         <!-- Primary brand color. -->
-        <item name="colorPrimary">@color/red_400</item>
+        <item name="colorPrimary">@color/red_800</item>
         <item name="colorPrimaryVariant">@color/red_800</item>
         <item name="colorOnPrimary">@color/white</item>
 
@@ -98,9 +98,6 @@
 
     <!-- BaseDialog DayNight theme. -->
     <style name="ThemeOverlay.BaseDialog.DayNight" parent="ThemeOverlay.BaseDialog.Light"/>
-
-    <!-- BaseDialog extended classes DayNight themes. -->
-    <style name="ThemeOverlay.MessageDialog.DayNight" parent="ThemeOverlay.BaseDialog.DayNight"/>
 
     <!-- Standalone platform AlertDialog DayNight theme with a night-aware floating surface. -->
     <style name="Theme.MessageDialog.DayNight" parent="Theme.AppCompat.DayNight.Dialog">

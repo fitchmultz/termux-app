@@ -1,12 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <EditText xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:tools="http://schemas.android.com/tools"
     android:id="@+id/terminal_toolbar_text_input"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
+    android:hint="@string/toolbar_text_input_hint"
     android:imeOptions="actionSend|flagNoFullscreen"
     android:maxLines="1"
-    android:inputType="text"
+    android:inputType="text|textNoSuggestions"
     android:importantForAutofill="no"
     android:background="@color/fold_chrome_surface"
     android:textColor="@color/fold_chrome_on_surface"
@@ -14,5 +14,4 @@
     android:textColorHighlight="@color/fold_chrome_divider"
     android:paddingTop="0dp"
     android:textCursorDrawable="@null"
-    android:paddingBottom="0dp"
-    tools:ignore="LabelFor" />
+    android:paddingBottom="0dp" />

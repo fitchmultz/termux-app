@@ -16,7 +16,7 @@
     <color name="grey_900">#212121</color>
 
     <color name="red_error">#DC143C</color>
-    <color name="red_error_link">#FC143C</color>
+    <color name="red_error_link">#C40035</color>
 
     <color name="blue_link_light">#0969DA</color>
     <color name="blue_link_dark">#58A6FF</color>
