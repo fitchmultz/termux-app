@@ -19,6 +19,9 @@ public class ITermImage {
      */
     public static final int MAX_ENCODED_IMAGE_SIZE = TerminalBitmap.MAX_BITMAP_SIZE;
 
+    /** Maximum decoded bytes achievable from {@link #MAX_ENCODED_IMAGE_SIZE} base64 characters. */
+    static final int MAX_DECODED_IMAGE_SIZE = (int) ((MAX_ENCODED_IMAGE_SIZE / 4L) * 3L);
+
 
     /** The {@link Enum} that defines {@link ITermImage} state. */
     public enum ImageState {
@@ -57,7 +60,6 @@ public class ITermImage {
 
     private byte[] mImageData;
     private int mEncodedLength, mImageLength, mBase64Bits, mBase64Accumulator, mBase64Padding;
-    private boolean mInvalidBase64;
     protected byte[] mDecodedImage;
 
     protected ImageState mCurrentState = ImageState.INIT;
@@ -121,7 +123,10 @@ public class ITermImage {
     private void clearImageData() {
         mImageData = null;
         mEncodedLength = mImageLength = mBase64Bits = mBase64Accumulator = mBase64Padding = 0;
-        mInvalidBase64 = false;
+    }
+
+    static int nextDecodedBufferCapacity(int currentLength) {
+        return (int) Math.min(MAX_DECODED_IMAGE_SIZE, Math.max(4096L, 2L * currentLength));
     }
 
     private static boolean canAppendEncodedImage(int currentLength, int additionalLength) {
@@ -298,20 +303,20 @@ public class ITermImage {
                     setStateFailed("Invalid base64 image character");
                     return false;
                 }
-                // Keep validation of padding/partial sextets at the transfer boundary.
-                if (mBase64Padding != 0) mInvalidBase64 = true;
-                if (mInvalidBase64) continue;
+                if (mBase64Padding != 0) {
+                    setStateFailed("Invalid base64 padding");
+                    return false;
+                }
                 mBase64Accumulator = (mBase64Accumulator << 6) | value;
                 mBase64Bits += 6;
                 if (mBase64Bits < 8) continue;
                 mBase64Bits -= 8;
-                if (mImageLength >= TerminalBitmap.MAX_IMAGE_DATA_SIZE) {
+                if (mImageLength >= MAX_DECODED_IMAGE_SIZE) {
                     setStateFailed("Decoded image exceeds size limit");
                     return false;
                 }
                 if (mImageData == null || mImageLength == mImageData.length) {
-                    int capacity = (int) Math.min(TerminalBitmap.MAX_IMAGE_DATA_SIZE,
-                        Math.max(4096L, 2L * mImageLength));
+                    int capacity = nextDecodedBufferCapacity(mImageLength);
                     mImageData = mImageData == null ? new byte[capacity] : Arrays.copyOf(mImageData, capacity);
                 }
                 mImageData[mImageLength++] = (byte) (mBase64Accumulator >>> mBase64Bits);
@@ -361,7 +366,7 @@ public class ITermImage {
     public synchronized boolean decodeImage() {
         if (!ensureState(ImageState.IMAGE_READ, "decodeImage")) return false;
         try {
-            if (mInvalidBase64 || mBase64Bits == 6 || (mBase64Padding != 0 &&
+            if (mBase64Bits == 6 || (mBase64Padding != 0 &&
                 (mBase64Padding > 2 || mBase64Bits != 2 * mBase64Padding))) {
                 setStateFailed("Failed to decode base64 image");
                 return false;
