@@ -32,7 +32,11 @@ public class FileReceiverActivityTest {
         @Override public void close() { closes++; }
     }
 
-    public static class ReceivingActivity extends FileReceiverActivity {
+    public static class InlineActivity extends FileReceiverActivity {
+        @Override java.util.concurrent.Executor receiveExecutor() { return Runnable::run; }
+    }
+
+    public static class ReceivingActivity extends InlineActivity {
         final List<ReceivedInput> opened = new ArrayList<>();
         @Override File receiveDirectory() { return new File(getCacheDir(), "received"); }
 
@@ -73,30 +77,30 @@ public class FileReceiverActivityTest {
     }
 
     @Test
-    public void receivedInputsCloseOnSaveValidationFailureAndReadFailure() {
+    public void receivedInputsCloseOnSaveValidationFailureAndReadFailure() throws IOException {
         try (var controller = Robolectric.buildActivity(ReceivingActivity.class).create()) {
             ReceivingActivity activity = controller.get();
             ReceivedInput invalid = new ReceivedInput();
-            Assert.assertNull(activity.saveStreamWithName(invalid, ""));
+            Assert.assertThrows(IOException.class, () -> activity.saveStreamWithName(invalid, ""));
             Assert.assertEquals(0, invalid.reads);
             Assert.assertEquals(1, invalid.closes);
 
             ReceivedInput saved = new ReceivedInput();
             File output = activity.saveStreamWithName(saved, "saved");
             Assert.assertEquals(1, saved.closes);
-            Assert.assertEquals(new File(activity.receiveDirectory(), "saved"), output);
+            Assert.assertEquals(new File(activity.receiveDirectory(), "saved").getCanonicalFile(), output);
             Assert.assertEquals(3, output.length());
 
             ReceivedInput failed = new ReceivedInput();
             failed.fail = true;
-            Assert.assertNull(activity.saveStreamWithName(failed, "failed"));
+            Assert.assertThrows(IOException.class, () -> activity.saveStreamWithName(failed, "failed"));
             Assert.assertEquals(1, failed.reads);
             Assert.assertEquals(1, failed.closes);
 
             for (String traversal : new String[]{"..", ".", "../escape", "sub/file", "sub\\file", "bad\0name"}) {
                 ReceivedInput rejected = new ReceivedInput();
-                Assert.assertNull("Expected rejection for " + traversal,
-                    activity.saveStreamWithName(rejected, traversal));
+                Assert.assertThrows("Expected rejection for " + traversal, IOException.class,
+                    () -> activity.saveStreamWithName(rejected, traversal));
                 Assert.assertEquals(0, rejected.reads);
                 Assert.assertEquals(1, rejected.closes);
             }
@@ -105,9 +109,32 @@ public class FileReceiverActivityTest {
     }
 
     @Test
+    public void aFailedCopyDoesNotModifyAnExistingDownload() throws IOException {
+        try (var controller = Robolectric.buildActivity(ReceivingActivity.class).create()) {
+            ReceivingActivity activity = controller.get();
+            java.nio.file.Path directory = activity.receiveDirectory().toPath();
+            java.nio.file.Files.createDirectories(directory);
+            java.nio.file.Path file = java.nio.file.Files.writeString(directory.resolve("existing"), "previous");
+            InputStream interrupted = new InputStream() {
+                private boolean read;
+                @Override public int read() { throw new AssertionError("Expected buffered copy"); }
+                @Override public int read(byte[] buffer, int offset, int length) throws IOException {
+                    if (read) throw new IOException("Interrupted provider stream");
+                    read = true;
+                    buffer[offset] = 42;
+                    return 1;
+                }
+            };
+            Assert.assertThrows(IOException.class, () -> activity.saveStreamWithName(interrupted, "existing"));
+            Assert.assertEquals("previous", java.nio.file.Files.readString(file));
+            Assert.assertArrayEquals(new String[]{"existing"}, activity.receiveDirectory().list());
+        }
+    }
+
+    @Test
     public void pendingInputsCloseOnceOnCancelDismissAndDestruction() {
         ReceivedInput cancelled = new ReceivedInput();
-        try (var controller = Robolectric.buildActivity(FileReceiverActivity.class).create()) {
+        try (var controller = Robolectric.buildActivity(InlineActivity.class).create()) {
             controller.get().promptNameAndSave(cancelled, "cancel");
             ShadowAlertDialog.getLatestAlertDialog().getButton(android.content.DialogInterface.BUTTON_NEGATIVE).performClick();
             Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
@@ -117,7 +144,7 @@ public class FileReceiverActivityTest {
 
         ReceivedInput destroyed = new ReceivedInput();
         android.app.AlertDialog dialog;
-        try (var controller = Robolectric.buildActivity(FileReceiverActivity.class).create()) {
+        try (var controller = Robolectric.buildActivity(InlineActivity.class).create()) {
             controller.get().promptNameAndSave(destroyed, "destroy");
             dialog = ShadowAlertDialog.getLatestAlertDialog();
         }

@@ -173,6 +173,54 @@ public class EvidenceStoreTest {
     }
 
     @Test
+    public void savingAfterFailedPublicationCannotLeaveARecoverableBatchMarkedPending() throws Exception {
+        Context context = RuntimeEnvironment.getApplication();
+        var preferences = context.getSharedPreferences("evidence-drafts", Context.MODE_PRIVATE);
+        var failNextEdit = new java.util.concurrent.atomic.AtomicBoolean();
+        var faultInjected = (android.content.SharedPreferences) java.lang.reflect.Proxy.newProxyInstance(
+            getClass().getClassLoader(), new Class<?>[]{android.content.SharedPreferences.class}, (proxy, method, args) -> {
+                if (method.getName().equals("edit") && failNextEdit.getAndSet(false)) {
+                    throw new IllegalStateException("Preference write could not start");
+                }
+                return method.invoke(preferences, args);
+            });
+        Context withWriteFailure = new android.content.ContextWrapper(context) {
+            @Override public android.content.SharedPreferences getSharedPreferences(String name, int mode) {
+                return faultInjected;
+            }
+        };
+        File directory = new File(context.getCacheDir(), "failed-publication");
+        var writes = new java.util.ArrayDeque<Runnable>();
+        EvidenceStore store = new EvidenceStore(withWriteFailure, directory, Runnable::run, writes::add);
+        Uri uri = Uri.parse("content://pictures/first");
+        org.robolectric.Shadows.shadowOf(context.getContentResolver())
+            .registerInputStream(uri, new ByteArrayInputStream(new byte[]{7}));
+        store.importEvidence("original", "Agent", "imported", new ArrayList<>(List.of(uri)));
+        writes.remove().run(); // Records the marker, copies, and queues main-thread publication.
+        var main = org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper());
+        main.idle();
+        failNextEdit.set(true);
+        writes.remove().run();
+        main.idle();
+        assertFalse(store.isImporting());
+        assertTrue(preferences.contains("import_pending"));
+        assertEquals(context.getString(com.termux.R.string.evidence_save_failed), store.takeNotice());
+
+        // Recover the live draft to a different session, as the dock permits after a save failure.
+        store.get("recovered").files.addAll(store.get("original").files);
+        store.get("recovered").text = "edited";
+        store.save("recovered");
+        writes.remove().run();
+
+        EvidenceStore restored = new EvidenceStore(context, directory, Runnable::run, Runnable::run);
+        assertEquals("edited", restored.get("recovered").text);
+        assertEquals(1, restored.get("recovered").files.size());
+        assertArrayEquals(new byte[]{7}, Files.readAllBytes(new File(restored.get("recovered").files.get(0)).toPath()));
+        assertEquals(restored.get("recovered").files, restored.get("original").files);
+        assertNull(restored.takeNotice());
+    }
+
+    @Test
     public void duplicateShareUrisAreNotImportedTwiceAndInterruptedWorkIsReported() {
         Uri uri = Uri.parse("content://pictures/photo");
         Intent intent = new Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_STREAM, uri);
