@@ -143,6 +143,66 @@ public class ResultSenderAndCommandHardeningTest {
         assertEquals("%2147483647s:hi", Files.readString(dir.resolve("escaped.txt")));
     }
 
+    @Test
+    public void resultFileFormatRejectsRepeatedArgumentExpansionWithoutOom() throws Exception {
+        Path dir = tempFolder.getRoot().toPath().toRealPath();
+        Application app = RuntimeEnvironment.getApplication();
+        String largePayload = "x".repeat(10_000);
+
+        // Formats fit well under 4096 chars with 0 padding width, yet repeat a 10KB arg 100x (~1MB > budget).
+        String[] outputAmplifiers = {
+            "%1$s".repeat(100),
+            "%1$s%<s".repeat(50)
+        };
+        for (String amp : outputAmplifiers) {
+            ResultConfig outCfg = new ResultConfig();
+            outCfg.resultDirectoryPath = dir.toString();
+            outCfg.resultSingleFile = true;
+            outCfg.resultFileBasename = "amp-out.txt";
+            outCfg.resultFileOutputFormat = amp;
+            ResultData okData = new ResultData();
+            okData.stdout.append(largePayload);
+            okData.exitCode = 0;
+
+            Error outErr = ResultSender.sendCommandResultDataToDirectory(app, "Test", "amp-out", outCfg, okData, false);
+            assertNotNull("Expected expansion budget error for output format", outErr);
+            assertEquals(ResultSenderErrno.ERROR_FORMAT_RESULT_OUTPUT_FAILED_WITH_EXCEPTION.getCode(),
+                outErr.getCode().intValue());
+        }
+
+        // Error format arg #2 is errmsg; repeating it 100x must also fail cleanly within budget.
+        String[] errorAmplifiers = {
+            "%2$s".repeat(100),
+            "%2$s%<s".repeat(50)
+        };
+        for (String amp : errorAmplifiers) {
+            ResultConfig errCfg = new ResultConfig();
+            errCfg.resultDirectoryPath = dir.toString();
+            errCfg.resultSingleFile = true;
+            errCfg.resultFileBasename = "amp-err.txt";
+            errCfg.resultFileErrorFormat = amp;
+            ResultData failData = new ResultData();
+            failData.setStateFailed(Errno.ERRNO_FAILED.getCode(), largePayload);
+
+            Error errErr = ResultSender.sendCommandResultDataToDirectory(app, "Test", "amp-err", errCfg, failData, false);
+            assertNotNull("Expected expansion budget error for error format", errErr);
+            assertEquals(ResultSenderErrno.ERROR_FORMAT_RESULT_ERROR_FAILED_WITH_EXCEPTION.getCode(),
+                errErr.getCode().intValue());
+        }
+
+        // Formatting a large payload once must still succeed cleanly.
+        ResultConfig validLargeCfg = new ResultConfig();
+        validLargeCfg.resultDirectoryPath = dir.toString();
+        validLargeCfg.resultSingleFile = true;
+        validLargeCfg.resultFileBasename = "valid-large.txt";
+        validLargeCfg.resultFileOutputFormat = "OUT:%1$s";
+        ResultData validData = new ResultData();
+        validData.stdout.append(largePayload);
+        validData.exitCode = 0;
+        assertNull(ResultSender.sendCommandResultDataToDirectory(app, "Test", "valid-large", validLargeCfg, validData, false));
+        assertEquals("OUT:" + largePayload, Files.readString(dir.resolve("valid-large.txt")));
+    }
+
     // --- S16-6: Combined UTF-16 Binder parcel byte budgeting without splitting surrogate pairs ---
 
     @Test

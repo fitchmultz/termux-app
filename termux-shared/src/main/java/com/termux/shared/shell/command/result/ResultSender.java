@@ -25,6 +25,7 @@ import java.nio.charset.Charset;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.util.Formatter;
 import java.util.Locale;
 import java.util.UUID;
 
@@ -258,8 +259,7 @@ public class ResultSender {
                             MarkdownUtils.getMarkdownCodeForString(resultDataStderr, true),
                             MarkdownUtils.getMarkdownCodeForString(resultDataExitCode, false));
                     } else {
-                        validateResultFileFormat(resultConfig.resultFileErrorFormat);
-                        error_or_output = String.format(Locale.ROOT, resultConfig.resultFileErrorFormat,
+                        error_or_output = formatResultFileString(resultConfig.resultFileErrorFormat,
                             resultData.getErrCode(), resultDataErrmsg, resultDataStdout, resultDataStderr, resultDataExitCode);
                     }
                 } catch (Exception e) {
@@ -281,8 +281,7 @@ public class ResultSender {
                                 MarkdownUtils.getMarkdownCodeForString(resultDataStderr, true),
                                 MarkdownUtils.getMarkdownCodeForString(resultDataExitCode, false));
                     } else {
-                        validateResultFileFormat(resultConfig.resultFileOutputFormat);
-                        error_or_output = String.format(Locale.ROOT, resultConfig.resultFileOutputFormat,
+                        error_or_output = formatResultFileString(resultConfig.resultFileOutputFormat,
                             resultDataStdout, resultDataStderr, resultDataExitCode);
                     }
                 } catch (Exception e) {
@@ -337,6 +336,76 @@ public class ResultSender {
                 start++;
             }
             return text.substring(start);
+        }
+    }
+
+    /**
+     * Format a caller-supplied result file template with {@link Locale#ROOT} into a bounded
+     * {@link Appendable} so neither huge width/precision specifiers nor repeated argument
+     * expansions (e.g. {@code "%1$s".repeat(1024)}) can multiply memory usage into an OOM.
+     */
+    private static String formatResultFileString(@NonNull String format, Object... args) {
+        validateResultFileFormat(format);
+        long budget = MAX_CUMULATIVE_FORMAT_WIDTH_AND_PRECISION;
+        for (Object arg : args) {
+            if (arg != null) {
+                budget += String.valueOf(arg).length();
+            }
+        }
+        int maxChars = (int) Math.min(budget, Integer.MAX_VALUE / 2);
+        BoundedStringBuilder out = new BoundedStringBuilder(maxChars);
+        try (Formatter formatter = new Formatter(out, Locale.ROOT)) {
+            formatter.format(format, args);
+            if (formatter.ioException() != null) {
+                throw new IllegalArgumentException(formatter.ioException());
+            }
+        }
+        return out.toString();
+    }
+
+    private static final class BoundedStringBuilder implements Appendable {
+        private final StringBuilder delegate = new StringBuilder();
+        private final int maxChars;
+
+        BoundedStringBuilder(int maxChars) {
+            this.maxChars = maxChars;
+        }
+
+        @Override
+        public Appendable append(CharSequence csq) {
+            CharSequence seq = csq != null ? csq : "null";
+            return append(seq, 0, seq.length());
+        }
+
+        @Override
+        public Appendable append(CharSequence csq, int start, int end) {
+            CharSequence seq = csq != null ? csq : "null";
+            int len = end - start;
+            if (len < 0 || start < 0 || end > seq.length()) {
+                throw new IndexOutOfBoundsException("start=" + start + ", end=" + end + ", length=" + seq.length());
+            }
+            checkRemaining(len);
+            delegate.append(seq, start, end);
+            return this;
+        }
+
+        @Override
+        public Appendable append(char c) {
+            checkRemaining(1);
+            delegate.append(c);
+            return this;
+        }
+
+        private void checkRemaining(int additional) {
+            if (additional > maxChars - delegate.length()) {
+                throw new IllegalArgumentException("Formatted result exceeds maximum allowed length of " + maxChars);
+            }
+        }
+
+        @NonNull
+        @Override
+        public String toString() {
+            return delegate.toString();
         }
     }
 

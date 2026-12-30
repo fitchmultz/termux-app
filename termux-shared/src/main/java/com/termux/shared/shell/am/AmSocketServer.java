@@ -61,9 +61,6 @@ public class AmSocketServer {
 
     public static final String LOG_TAG = "AmSocketServer";
 
-    /** Captures the exit code produced by {@link #runAmCommand} on the current {@link #processAmClient} thread. */
-    private static final ThreadLocal<int[]> CURRENT_AM_EXIT_CODE = new ThreadLocal<>();
-
     /**
      * Create the {@link AmSocketServer} {@link LocalServerSocket} and start listening for new {@link LocalClientSocket}.
      *
@@ -120,13 +117,8 @@ public class AmSocketServer {
         StringBuilder stdout = new StringBuilder();
         StringBuilder stderr = new StringBuilder();
         int[] exitCodeHolder = new int[]{0};
-        CURRENT_AM_EXIT_CODE.set(exitCodeHolder);
-        try {
-            error = runAmCommand(localSocketManager.getContext(), amCommandArray, stdout, stderr,
-                amSocketServerRunConfig.shouldCheckDisplayOverAppsPermission());
-        } finally {
-            CURRENT_AM_EXIT_CODE.remove();
-        }
+        error = runAmCommand(localSocketManager.getContext(), amCommandArray, stdout, stderr,
+            amSocketServerRunConfig.shouldCheckDisplayOverAppsPermission(), exitCodeHolder);
         if (error != null) {
             sendResultToClient(localSocketManager, clientSocket, 1, stdout.toString(),
                 !stderr.toString().isEmpty() ? stderr + "\n\n" + error : error.toString());
@@ -224,14 +216,14 @@ public class AmSocketServer {
                                      @NonNull StringBuilder stdout, @NonNull StringBuilder stderr,
                                      boolean checkDisplayOverAppsPermission) {
         return runAmCommand(context, amCommandArray, stdout, stderr,
-            checkDisplayOverAppsPermission, CURRENT_AM_EXIT_CODE.get());
+            checkDisplayOverAppsPermission, null);
     }
 
-    static Error runAmCommand(@NonNull Context context,
-                              String[] amCommandArray,
-                              @NonNull StringBuilder stdout, @NonNull StringBuilder stderr,
-                              boolean checkDisplayOverAppsPermission,
-                              @Nullable int[] exitCodeOut) {
+    public static Error runAmCommand(@NonNull Context context,
+                                     String[] amCommandArray,
+                                     @NonNull StringBuilder stdout, @NonNull StringBuilder stderr,
+                                     boolean checkDisplayOverAppsPermission,
+                                     @Nullable int[] exitCodeOut) {
         try (ByteArrayOutputStream stdoutByteStream = new ByteArrayOutputStream();
              PrintStream stdoutPrintStream = new PrintStream(stdoutByteStream, false, StandardCharsets.UTF_8);
              ByteArrayOutputStream stderrByteStream = new ByteArrayOutputStream();
