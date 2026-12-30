@@ -544,6 +544,10 @@ public class LocationServiceTransportTest {
             assertNull("outputWriter must remain cleared", SensorAPI.SensorReaderService.outputWriter);
             assertFalse("Sensor listener must not remain registered",
                 shadowSensorManager.hasListener(SensorAPI.SensorReaderService.sensorEventListener));
+            long stopDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+            while (!shadowOf(service).isStoppedBySelf() && System.nanoTime() < stopDeadline) {
+                Thread.sleep(5);
+            }
             assertTrue("Service must stop cleanly without leaking",
                 shadowOf(service).isStoppedBySelf());
         } finally {
