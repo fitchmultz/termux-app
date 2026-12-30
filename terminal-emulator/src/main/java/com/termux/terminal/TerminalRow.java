@@ -267,10 +267,11 @@ public final class TerminalRow {
         for (int col = start; col < end; col++) {
             int index = source.findStartOfColumn(col);
             char first = source.mText[index];
-            if (!source.hasNonSimpleChars() && !Character.isHighSurrogate(first)) continue;
+            boolean surrogate = Character.isSurrogate(first);
+            if (!source.hasNonSimpleChars() && !surrogate) continue;
             int target = dest + col - start;
             int point = Character.codePointAt(source.mText, index, source.mSpaceUsed);
-            if (Character.isHighSurrogate(first) && point == first) {
+            if (surrogate && point == first) {
                 setChar(target, TerminalEmulator.UNICODE_REPLACEMENT_CHAR, source.mStyle[col], source.getHyperlink(col));
                 continue;
             }

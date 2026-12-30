@@ -34,11 +34,15 @@ public final class TerminalColors {
         return mCurrentColors;
     }
 
-    private void setColor(int index, int color) {
+    private void preparePaletteWrite() {
         if (mShared) {
             mCurrentColors = mCurrentColors.clone();
             mShared = false;
         }
+    }
+
+    private void setColor(int index, int color) {
+        preparePaletteWrite();
         mCurrentColors[index] = color;
         mPaletteVersion++;
     }
@@ -58,6 +62,15 @@ public final class TerminalColors {
         }
         mPaletteVersion++;
         System.arraycopy(COLOR_SCHEME.mDefaultColors, 0, mAppliedDefaultColors, 0, TextStyle.NUM_INDEXED_COLORS);
+    }
+
+    /** Reset ANSI palette entries, preserving dynamic foreground, background, and cursor colors. */
+    public void resetPalette() {
+        preparePaletteWrite();
+        int paletteSize = TextStyle.COLOR_INDEX_FOREGROUND;
+        System.arraycopy(COLOR_SCHEME.mDefaultColors, 0, mCurrentColors, 0, paletteSize);
+        System.arraycopy(COLOR_SCHEME.mDefaultColors, 0, mAppliedDefaultColors, 0, paletteSize);
+        mPaletteVersion++;
     }
 
     /** Apply changed defaults without resetting application colors on unrelated activity recreation. */
@@ -125,10 +138,12 @@ public final class TerminalColors {
         return 0xFF << 24 | r << 16 | g << 8 | b;
     }
 
-    /** Try parse a color from a text parameter and into a specified index. */
-    public void tryParseColor(int intoIndex, String textParameter) {
+    /** Apply a valid color spec, returning true even if it matches the current color. */
+    public boolean tryParseColor(int intoIndex, String textParameter) {
         int c = parse(textParameter);
-        if (c != 0) setColor(intoIndex, c);
+        if (c == 0) return false;
+        if (mCurrentColors[intoIndex] != c) setColor(intoIndex, c);
+        return true;
     }
 
     /**

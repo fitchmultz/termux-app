@@ -400,7 +400,8 @@ public final class KeyHandler {
         keyMode &= ~(KEYMOD_NUM_LOCK | KEYMOD_CAPS_LOCK | KEYMOD_SUPER);
         switch (keyCode) {
             case KEYCODE_DPAD_CENTER:
-                return "\015";
+            case KEYCODE_ENTER:
+                return ((keyMode & KEYMOD_ALT) == 0) ? "\r" : "\033\r";
 
             case KEYCODE_DPAD_UP:
                 return (keyMode == 0) ? (cursorApp ? "\033OA" : "\033[A") : transformForModifiers("\033[1", keyMode, 'A');
@@ -462,7 +463,7 @@ public final class KeyHandler {
 
             case KEYCODE_ESCAPE:
             case KEYCODE_BACK:
-                return "\033";
+                return (keyMode & KEYMOD_ALT) == 0 ? "\033" : "\033\033";
 
             case KEYCODE_INSERT:
                 return transformForModifiers("\033[2", keyMode, '~');
@@ -487,11 +488,11 @@ public final class KeyHandler {
                 // If ctrl is not down, return null so that it goes through normal input processing (which may e.g. cause a
                 // combining accent to be written):
                 return ((keyMode & KEYMOD_CTRL) == 0) ? null : "\0";
-            case KEYCODE_TAB:
+            case KEYCODE_TAB: {
                 // This is back-tab when shifted:
-                return (keyMode & KEYMOD_SHIFT) == 0 ? "\011" : "\033[Z";
-            case KEYCODE_ENTER:
-                return ((keyMode & KEYMOD_ALT) == 0) ? "\r" : "\033\r";
+                String tab = (keyMode & KEYMOD_SHIFT) == 0 ? "\t" : "\033[Z";
+                return (keyMode & KEYMOD_ALT) == 0 ? tab : "\033" + tab;
+            }
 
             case KEYCODE_NUMPAD_ENTER:
                 return keypadApplication ? transformForModifiers("\033O", keyMode, 'M') : "\n";
