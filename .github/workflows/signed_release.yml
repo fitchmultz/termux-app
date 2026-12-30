@@ -302,7 +302,7 @@ jobs:
             printf 'Reused qualified unsigned APK from run %s (skipped Gradle/SDK/NDK/rebuilds).\n' "$build_run" >> "$GITHUB_STEP_SUMMARY"
           elif [ "$VERIFY_REPRODUCIBILITY" = 'true' ]; then
             ./gradlew --no-daemon clean
-            ./gradlew --no-daemon --init-script "$FOLD_CI_WORK/robolectric-helper/robolectric-seed.init.gradle" \
+            ./gradlew --no-daemon --no-build-cache --init-script "$FOLD_CI_WORK/robolectric-helper/robolectric-seed.init.gradle" \
               testDebugUnitTest :app:assembleRelease
             mapfile -t apks < <(find app/build/outputs/apk/release -type f -name '*.apk' | sort)
             test "${#apks[@]}" -eq 1
@@ -310,7 +310,7 @@ jobs:
             first_hash="$(sha256sum "$candidate/termux-fold-unsigned.apk" | cut -d' ' -f1)"
 
             ./gradlew --no-daemon clean
-            ./gradlew --no-daemon :app:assembleRelease
+            ./gradlew --no-daemon --no-build-cache :app:assembleRelease
             mapfile -t rebuilt < <(find app/build/outputs/apk/release -type f -name '*.apk' | sort)
             test "${#rebuilt[@]}" -eq 1
             second_hash="$(sha256sum "${rebuilt[0]}" | cut -d' ' -f1)"

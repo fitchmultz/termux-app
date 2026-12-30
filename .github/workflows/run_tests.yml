@@ -29,7 +29,7 @@ env:
 
 concurrency:
   group: fold-checks-${{ github.repository }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   android:
@@ -56,7 +56,7 @@ jobs:
         id: prepare
         uses: ./.github/actions/prepare-fold-container
         with:
-          packages: gnupg ca-certificates git curl unzip binutils dpkg gpgv gzip xz-utils zip jq make file libstdc++6 gcc g++ libc6-dev clang-22 clang-format-22 libclang-rt-22-dev
+          packages: gnupg ca-certificates git curl unzip binutils dpkg gpgv gzip xz-utils zip jq make file libstdc++6 libc6-dev clang-22 clang-format-22 libclang-rt-22-dev
 
       - name: Set up pinned Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -146,7 +146,8 @@ jobs:
             tools/ci/restore-robolectric-seed.sh \
             tools/ci/verify-release-apk.sh \
             tools/bootstrap/lsof/build.sh \
-            gradlew
+            gradlew \
+            termux-shared/src/main/res/raw/apt_info_script.sh
           actionlint -config-file .github/actionlint.yaml -shellcheck "$(command -v shellcheck)" .github/workflows/*.yml
           clang-format-22 --dry-run --Werror \
             tools/ci/jni_cleanup_harness.c \
