@@ -63,4 +63,31 @@ public class TerminalSessionReservationTest extends TerminalSessionWriteFixture 
         assertFalse(closing.writeRelease("U"));
         assertEquals(0, (int) ReflectionHelpers.<Integer>getField(session.mTerminalToProcessIOQueue, "mReservedBytes"));
     }
+
+    @Test public void droppingStaleCancelledOrSpentReservationOnRunningSessionDoesNotReportClosed() {
+        TerminalSession.InputReservation spent = session.tryWriteAndReserveRelease("A", 3);
+        assertNotNull(spent);
+        assertTrue(spent.writeRelease("U"));
+        assertFalse(spent.writeRelease("duplicate"));
+        assertTrue("Spent reservation on RUNNING session must not report CLOSED", client.rejected.isEmpty());
+
+        TerminalSession.InputReservation cancelled = session.tryWriteCodePointAndReserveRelease(false, 'B', 3);
+        assertNotNull(cancelled);
+        cancelled.cancel();
+        assertFalse(cancelled.writeRelease("after-cancel"));
+        assertTrue("Cancelled reservation on RUNNING session must not report CLOSED", client.rejected.isEmpty());
+
+        TerminalSession.InputReservation stale = session.tryWriteAndReserveRelease("C", 3);
+        assertNotNull(stale);
+        append(session, "\033[=3u");
+        assertFalse(stale.writeRelease("stale"));
+        assertTrue("Stale reservation on RUNNING session must not report CLOSED", client.rejected.isEmpty());
+
+        TerminalSession.InputReservation afterExit = session.tryWriteAndReserveRelease("D", 3);
+        assertNotNull(afterExit);
+        session.cleanupResources(0);
+        assertFalse(afterExit.writeRelease("after-exit"));
+        assertEquals(java.util.Collections.singletonList(TerminalSession.InputRejectionReason.CLOSED),
+            client.rejected);
+    }
 }
