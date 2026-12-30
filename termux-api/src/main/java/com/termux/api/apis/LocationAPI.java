@@ -8,7 +8,10 @@ import android.content.pm.PackageManager;
 import android.location.Location;
 import android.location.LocationListener;
 import android.location.LocationManager;
+import android.os.Build;
 import android.os.Bundle;
+import android.os.CancellationSignal;
+import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.IBinder;
 import android.os.SystemClock;
@@ -23,6 +26,9 @@ import com.termux.shared.logger.Logger;
 import com.termux.shared.termux.TermuxConstants;
 
 import java.io.IOException;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
@@ -51,6 +57,8 @@ public class LocationAPI {
         protected static final String LOG_TAG = "LocationService";
 
         private final Object stateLock = new Object();
+        private final Set<LocationMonitorStore> monitors = new HashSet<>();
+        private boolean destroyed;
         private int activeRequests = 0;
         private int latestStartId = -1;
 
@@ -63,7 +71,7 @@ public class LocationAPI {
                 if (activeRequests > 0) {
                     activeRequests--;
                 }
-                if (activeRequests == 0) {
+                if (activeRequests == 0 && !destroyed) {
                     if (latestStartId >= 0) {
                         stopSelfResult(latestStartId);
                     } else {
@@ -103,154 +111,169 @@ public class LocationAPI {
             }
 
             ResultReturner.returnData(this, intent, new ResultJsonWriter() {
-            @RequiresPermission(Manifest.permission.ACCESS_FINE_LOCATION)
-            @Override
-            public void writeJson(final JsonWriter out) throws Exception {
-                LocationManager manager = (LocationManager) LocationService.this.getSystemService(Context.LOCATION_SERVICE);
-
-                // Background location must be granted separately in Android Settings.
-                // - https://developer.android.com/reference/android/Manifest.permission#ACCESS_BACKGROUND_LOCATION
-                // - https://developer.android.com/develop/sensors-and-location/location/permissions/background
-                if (checkSelfPermission(Manifest.permission.ACCESS_BACKGROUND_LOCATION) != PackageManager.PERMISSION_GRANTED) {
-                    out.beginObject()
-                        .name("API_ERROR")
-                        .value("Background location permission not granted." +
-                                " Grant it manually from Android Settings -> Apps -> " + TermuxConstants.TERMUX_API_APP_NAME + " -> Permissions -> Location -> Allow all the time").endObject();
-                    return;
+                @Override
+                public void writeJson(JsonWriter out) throws Exception {
+                    writeLocationResult(out, intent);
                 }
-
-                String provider = intent.getStringExtra("provider");
-                if (provider == null)
-                    provider = LocationManager.GPS_PROVIDER;
-                if (!(provider.equals(LocationManager.GPS_PROVIDER) || provider.equals(LocationManager.NETWORK_PROVIDER) || provider
-                        .equals(LocationManager.PASSIVE_PROVIDER))) {
-                    out.beginObject()
-                            .name("API_ERROR")
-                            .value("Unsupported provider '" + provider + "' - only '" + LocationManager.GPS_PROVIDER + "', '"
-                                    + LocationManager.NETWORK_PROVIDER + "' and '" + LocationManager.PASSIVE_PROVIDER + "' supported").endObject();
-                    return;
-                }
-
-                String requestParam = intent.getStringExtra("request");
-                if (requestParam == null)
-                    requestParam = REQUEST_ONCE;
-
-                final String request = requestParam;
-                switch (request) {
-                    case REQUEST_LAST_KNOWN:
-                        Location lastKnownLocation = manager.getLastKnownLocation(provider);
-                        locationToJson(lastKnownLocation, out);
-                        break;
-                    case REQUEST_ONCE:
-                    case REQUEST_UPDATES:
-                        LocationMonitorStore locationMonitorStore = new LocationMonitorStore();
-
-                        CountDownLatch latch = new CountDownLatch(1);
-
-                        LocationListener locationListener = new LocationListener() {
-                            @Override
-                            public void onStatusChanged(String changedProvider, int status, Bundle extras) {}
-
-                            @Override
-                            public void onProviderEnabled(String changedProvider) {}
-
-                            @Override
-                            public void onProviderDisabled(String changedProvider) {}
-
-                            @Override
-                            public void onLocationChanged(Location location) {
-                                try {
-                                    synchronized (out) {
-                                        if (REQUEST_UPDATES.equals(request) && !locationMonitorStore.responseReceived) {
-                                            locationMonitorStore.responseReceived = true;
-                                            out.beginArray();
-                                        }
-
-                                        locationToJson(location, out);
-                                        out.flush();
-                                    }
-                                } catch (Exception e) {
-                                    Logger.logStackTraceWithMessage(LOG_TAG, "Writing json", e);
-                                } finally {
-                                    if (REQUEST_ONCE.equals(request)) {
-                                        // End wait.
-                                        latch.countDown();
-                                    }
-                                }
-                            }
-                        };
-                        locationMonitorStore.locationListener = locationListener;
-
-                        HandlerThread locationThread = createLocationThread();
-                        locationThread.start();
-
-                        try {
-                            try {
-                                if (REQUEST_ONCE.equals(request)) {
-                                    manager.requestSingleUpdate(provider, locationListener, locationThread.getLooper());
-                                } else {
-                                    manager.requestLocationUpdates(provider, 5000, 1.f, locationListener, locationThread.getLooper());
-                                }
-                            } catch (Throwable t) {
-                                out.beginObject().name("API_ERROR").value("Failed to request location:\n" + Logger.getStackTraceString(t)).endObject();
-                                return;
-                            }
-
-                            try {
-                                // Wait up to 30 seconds for `updates` request, or if `once` request
-                                // received a response and counted down from initial 1 to 0.
-                                latch.await(30, TimeUnit.SECONDS);
-                            } catch (InterruptedException e) {
-                                Thread.currentThread().interrupt();
-                            } finally {
-                                synchronized (out) {
-                                    if (REQUEST_UPDATES.equals(request) && locationMonitorStore.responseReceived) {
-                                        try {
-                                            out.endArray();
-                                        } catch (IOException e) {
-                                            Logger.logStackTraceWithMessage(LOG_TAG, "Failed to end output location updates array", e);
-                                        }
-                                    }
-
-                                    cleanUpLocationUpdates(manager, locationMonitorStore);
-                                }
-                            }
-                        } finally {
-                            try {
-                                locationThread.quitSafely();
-                            } catch (Throwable t) {
-                                Logger.logStackTraceWithMessage(LOG_TAG, "Failed to quit background location thread", t);
-                            }
-                        }
-
-                        break;
-                    default:
-                        out.beginObject()
-                            .name("API_ERROR")
-                            .value("Unsupported request '" + request + "' - only '" + REQUEST_LAST_KNOWN + "', '" + REQUEST_ONCE + "' and '" + REQUEST_UPDATES
-                                    + "' supported").endObject();
-                }
-            }
-        }, this::finishRequest);
-
+            }, this::finishRequest);
             return Service.START_NOT_STICKY;
         }
 
-        public class LocationMonitorStore {
-            public LocationListener locationListener;
-            public boolean responseReceived;
+        @RequiresPermission(Manifest.permission.ACCESS_FINE_LOCATION)
+        private void writeLocationResult(JsonWriter out, Intent intent) throws IOException {
+            LocationManager manager = (LocationManager) getSystemService(Context.LOCATION_SERVICE);
+            if (manager == null) {
+                writeError(out, "Location service unavailable");
+                return;
+            }
+
+            // Background location must be granted separately in Android Settings.
+            if (checkSelfPermission(Manifest.permission.ACCESS_BACKGROUND_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+                writeError(out, "Background location permission not granted." +
+                    " Grant it manually from Android Settings -> Apps -> " + TermuxConstants.TERMUX_API_APP_NAME + " -> Permissions -> Location -> Allow all the time");
+                return;
+            }
+
+            String provider = intent.getStringExtra("provider");
+            if (provider == null) {
+                provider = LocationManager.GPS_PROVIDER;
+            }
+            if (!provider.equals(LocationManager.GPS_PROVIDER) && !provider.equals(LocationManager.NETWORK_PROVIDER)
+                    && !provider.equals(LocationManager.PASSIVE_PROVIDER)) {
+                writeError(out, "Unsupported provider '" + provider + "' - only '" + LocationManager.GPS_PROVIDER + "', '"
+                    + LocationManager.NETWORK_PROVIDER + "' and '" + LocationManager.PASSIVE_PROVIDER + "' supported");
+                return;
+            }
+
+            String request = intent.getStringExtra("request");
+            if (request == null) {
+                request = REQUEST_ONCE;
+            }
+            switch (request) {
+                case REQUEST_LAST_KNOWN -> locationToJson(manager.getLastKnownLocation(provider), out);
+                case REQUEST_ONCE, REQUEST_UPDATES -> monitorLocation(out, manager, provider, request);
+                default -> writeError(out, "Unsupported request '" + request + "' - only '" + REQUEST_LAST_KNOWN
+                    + "', '" + REQUEST_ONCE + "' and '" + REQUEST_UPDATES + "' supported");
+            }
         }
 
-        protected void cleanUpLocationUpdates(LocationManager manager, LocationMonitorStore locationMonitorStore) {
-            synchronized (locationMonitorStore) {
-                try {
-                    if (locationMonitorStore.locationListener != null) {
-                        manager.removeUpdates(locationMonitorStore.locationListener);
+        protected long locationTimeoutMillis() {
+            return 30_000;
+        }
+
+        @RequiresPermission(Manifest.permission.ACCESS_FINE_LOCATION)
+        private void monitorLocation(JsonWriter out, LocationManager manager, String provider, String request) throws IOException {
+            LocationMonitorStore monitor = new LocationMonitorStore(createLocationThread(),
+                REQUEST_ONCE.equals(request) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R);
+            LocationListener listener = location -> {
+                synchronized (out) {
+                    if (monitor.finished || (REQUEST_ONCE.equals(request) && monitor.responseReceived)) {
+                        return;
                     }
-                } catch (Exception e) {
-                    Logger.logStackTraceWithMessage(LOG_TAG, "Failed to remove location updates", e);
+                    try {
+                        if (REQUEST_UPDATES.equals(request) && !monitor.responseReceived) {
+                            out.beginArray();
+                        }
+                        monitor.responseReceived = true;
+                        locationToJson(location, out);
+                        out.flush();
+                    } catch (IOException e) {
+                        Logger.logStackTraceWithMessage(LOG_TAG, "Writing location JSON", e);
+                    } finally {
+                        if (REQUEST_ONCE.equals(request)) {
+                            monitor.latch.countDown();
+                        }
+                    }
                 }
-                locationMonitorStore.locationListener = null;
+            };
+
+            Handler handler;
+            synchronized (stateLock) {
+                if (destroyed) {
+                    handler = null;
+                } else {
+                    monitor.thread.start();
+                    handler = new Handler(monitor.thread.getLooper());
+                    monitors.add(monitor);
+                }
+            }
+            if (handler == null) {
+                writeError(out, "Location service stopped");
+                return;
+            }
+
+            String requestError = null;
+            try {
+                try {
+                    if (monitor.signal != null) {
+                        manager.getCurrentLocation(provider, monitor.signal, handler::post, listener::onLocationChanged);
+                    } else if (REQUEST_ONCE.equals(request)) {
+                        manager.requestSingleUpdate(provider, listener, handler.getLooper());
+                    } else {
+                        manager.requestLocationUpdates(provider, 5000, 1.f, listener, handler.getLooper());
+                    }
+                } catch (RuntimeException e) {
+                    requestError = "Failed to request location:\n" + Logger.getStackTraceString(e);
+                }
+                if (requestError == null) {
+                    monitor.latch.await(locationTimeoutMillis(), TimeUnit.MILLISECONDS);
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            } finally {
+                try {
+                    synchronized (out) {
+                        monitor.finished = true;
+                        if (REQUEST_UPDATES.equals(request) && monitor.responseReceived) {
+                            out.endArray();
+                        } else if (!monitor.responseReceived) {
+                            if (requestError != null) {
+                                writeError(out, requestError);
+                            } else if (REQUEST_UPDATES.equals(request)) {
+                                out.beginArray().endArray();
+                            } else {
+                                writeError(out, "Timed out waiting for location");
+                            }
+                        }
+                    }
+                } finally {
+                    try {
+                        if (monitor.signal != null) {
+                            cancelCurrentLocation(monitor.signal);
+                        } else {
+                            manager.removeUpdates(listener);
+                        }
+                    } catch (RuntimeException e) {
+                        Logger.logStackTraceWithMessage(LOG_TAG, "Failed to remove location updates", e);
+                    } finally {
+                        monitor.thread.quitSafely();
+                        synchronized (stateLock) {
+                            monitors.remove(monitor);
+                        }
+                    }
+                }
+            }
+        }
+
+        private static class LocationMonitorStore {
+            final CountDownLatch latch = new CountDownLatch(1);
+            final HandlerThread thread;
+            final CancellationSignal signal;
+            // Guarded by the request's JsonWriter monitor.
+            boolean responseReceived;
+            boolean finished;
+
+            LocationMonitorStore(HandlerThread thread, boolean currentLocation) {
+                this.thread = thread;
+                signal = currentLocation ? new CancellationSignal() : null;
+            }
+        }
+
+        private static void cancelCurrentLocation(CancellationSignal signal) {
+            try {
+                signal.cancel();
+            } catch (RuntimeException e) {
+                Logger.logStackTraceWithMessage(LOG_TAG, "Failed to cancel current location", e);
             }
         }
 
@@ -258,24 +281,51 @@ public class LocationAPI {
         public void onDestroy() {
             Logger.logDebug(LOG_TAG, "onDestroy");
 
+            List<LocationMonitorStore> active;
+            synchronized (stateLock) {
+                destroyed = true;
+                active = List.copyOf(monitors);
+            }
+            for (LocationMonitorStore monitor : active) {
+                monitor.thread.quit();
+                monitor.latch.countDown();
+            }
+            for (LocationMonitorStore monitor : active) {
+                if (monitor.signal != null) {
+                    cancelCurrentLocation(monitor.signal);
+                }
+            }
             super.onDestroy();
         }
 
     }
 
+    private static void writeError(JsonWriter out, String message) throws IOException {
+        out.beginObject().name("API_ERROR").value(message).endObject();
+    }
+
+    private static void putFiniteDouble(JsonWriter out, String name, double value) throws IOException {
+        out.name(name);
+        if (Double.isFinite(value)) {
+            out.value(value);
+        } else {
+            out.nullValue();
+        }
+    }
+
     static void locationToJson(Location lastKnownLocation, JsonWriter out) throws IOException {
         if (lastKnownLocation == null) {
-            out.beginObject().name("API_ERROR").value("Failed to get location").endObject();
+            writeError(out, "Failed to get location");
             return;
         }
         out.beginObject();
-        out.name("latitude").value(lastKnownLocation.getLatitude());
-        out.name("longitude").value(lastKnownLocation.getLongitude());
-        out.name("altitude").value(lastKnownLocation.getAltitude());
-        out.name("accuracy").value(lastKnownLocation.getAccuracy());
-        out.name("vertical_accuracy").value(lastKnownLocation.getVerticalAccuracyMeters());
-        out.name("bearing").value(lastKnownLocation.getBearing());
-        out.name("speed").value(lastKnownLocation.getSpeed());
+        putFiniteDouble(out, "latitude", lastKnownLocation.getLatitude());
+        putFiniteDouble(out, "longitude", lastKnownLocation.getLongitude());
+        putFiniteDouble(out, "altitude", lastKnownLocation.getAltitude());
+        putFiniteDouble(out, "accuracy", lastKnownLocation.getAccuracy());
+        putFiniteDouble(out, "vertical_accuracy", lastKnownLocation.getVerticalAccuracyMeters());
+        putFiniteDouble(out, "bearing", lastKnownLocation.getBearing());
+        putFiniteDouble(out, "speed", lastKnownLocation.getSpeed());
         long elapsedMs = (SystemClock.elapsedRealtimeNanos() - lastKnownLocation.getElapsedRealtimeNanos()) / 1000000;
         out.name("elapsedMs").value(elapsedMs);
         out.name("provider").value(lastKnownLocation.getProvider());

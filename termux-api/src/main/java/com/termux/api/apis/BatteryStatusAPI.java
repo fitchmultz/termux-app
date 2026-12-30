@@ -51,6 +51,7 @@ public class BatteryStatusAPI {
                         batteryHealth = "OVER_VOLTAGE";
                         break;
                     case BatteryManager.BATTERY_HEALTH_UNKNOWN:
+                    case -1:
                         batteryHealth = "UNKNOWN";
                         break;
                     case BatteryManager.BATTERY_HEALTH_UNSPECIFIED_FAILURE:
@@ -81,15 +82,16 @@ public class BatteryStatusAPI {
                     case BatteryManager.BATTERY_PLUGGED_WIRELESS:
                         batteryPlugged = "PLUGGED_WIRELESS";
                         break;
+                    case -1:
+                        batteryPlugged = "UNKNOWN";
+                        break;
                     default:
                         batteryPlugged = "PLUGGED_" + pluggedInt;
                 }
 
                 // Android returns battery temperature as int in tenths of degrees Celsius, like 255, so convert it to a decimal like 25.5°C.
                 // - https://cs.android.com/android/platform/superproject/+/android-15.0.0_r1:hardware/interfaces/health/aidl/android/hardware/health/HealthInfo.aidl;l=77-80
-                double batteryTemperature = ((double) batteryStatus.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Integer.MIN_VALUE)) / 10f;
-                // Round the value to 1 decimal place.
-                batteryTemperature = (double) Math.round(batteryTemperature * 10.0f) / 10.0f;
+                int rawTemp = batteryStatus.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Integer.MIN_VALUE);
 
                 String batteryStatusString;
                 int status = batteryStatus.getIntExtra(BatteryManager.EXTRA_STATUS, -1);
@@ -117,7 +119,7 @@ public class BatteryStatusAPI {
                 // - https://stackoverflow.com/questions/24500795/android-battery-voltage-unit-discrepancies
                 int batteryVoltage = batteryStatus.getIntExtra(BatteryManager.EXTRA_VOLTAGE, -1);
                 // If in V, convert to mV.
-                if (batteryVoltage < 100) {
+                if (batteryVoltage > 0 && batteryVoltage < 100) {
                     Logger.logVerbose(LOG_TAG, "Fixing voltage from " + batteryVoltage + " to " + (batteryVoltage * 1000));
                     batteryVoltage = batteryVoltage * 1000;
                 }
@@ -135,25 +137,29 @@ public class BatteryStatusAPI {
                 // - https://issuetracker.google.com/issues/37131318
                 Integer batteryCurrentNow = getIntProperty(batteryManager, BatteryManager.BATTERY_PROPERTY_CURRENT_NOW);
 
-                // - https://stackoverflow.com/questions/64532112/batterymanagers-battery-property-current-now-returning-0-or-incorrect-current-v
-                if (batteryCurrentNow != null && Math.abs(batteryCurrentNow / 1000) < 1.0) {
-                    Logger.logVerbose(LOG_TAG, "Fixing current_now from " + batteryCurrentNow + " to " + (batteryCurrentNow * 1000));
-                    batteryCurrentNow = batteryCurrentNow * 1000;
-                }
-
                 out.beginObject();
-                putBooleanValueIfSet(out, "present", batteryStatus.getBooleanExtra(BatteryManager.EXTRA_PRESENT, false));
+                if (batteryStatus.hasExtra(BatteryManager.EXTRA_PRESENT)) {
+                    putBooleanValueIfSet(out, "present", batteryStatus.getBooleanExtra(BatteryManager.EXTRA_PRESENT, false));
+                }
                 putStringIfSet(out, "technology", batteryStatus.getStringExtra(BatteryManager.EXTRA_TECHNOLOGY));
                 putStringIfSet(out, "health", batteryHealth);
                 putStringIfSet(out, "plugged", batteryPlugged);
                 putStringIfSet(out, "status", batteryStatusString);
-                putDoubleIfSet(out, "temperature", batteryTemperature);
-                putIntegerIfSet(out, "voltage", batteryVoltage);
+                if (rawTemp != Integer.MIN_VALUE) {
+                    putDoubleIfSet(out, "temperature", rawTemp / 10.0);
+                }
+                if (batteryVoltage > 0) {
+                    putIntegerIfSet(out, "voltage", batteryVoltage);
+                }
                 putIntegerIfSet(out, "current", batteryCurrentNow);
                 putIntegerIfSet(out, "current_average", getIntProperty(batteryManager, BatteryManager.BATTERY_PROPERTY_CURRENT_AVERAGE));
                 putIntegerIfSet(out, "percentage", getIntProperty(batteryManager, BatteryManager.BATTERY_PROPERTY_CAPACITY));
-                putIntegerIfSet(out, "level", batteryLevel);
-                putIntegerIfSet(out, "scale", batteryScale);
+                if (batteryLevel >= 0) {
+                    putIntegerIfSet(out, "level", batteryLevel);
+                }
+                if (batteryScale >= 0) {
+                    putIntegerIfSet(out, "scale", batteryScale);
+                }
                 putIntegerIfSet(out, "charge_counter", getIntProperty(batteryManager, BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER));
                 putLongIfSet(out, "energy", getLongProperty(batteryManager, BatteryManager.BATTERY_PROPERTY_ENERGY_COUNTER));
                 int batteryCycle = batteryStatus.getIntExtra(BatteryManager.EXTRA_CYCLE_COUNT, -1);

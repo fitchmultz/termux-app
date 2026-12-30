@@ -2,6 +2,7 @@ package com.termux.api.apis;
 
 import android.content.Context;
 import android.content.Intent;
+import android.media.AudioDeviceInfo;
 import android.media.AudioManager;
 import android.media.AudioTrack;
 import android.util.JsonWriter;
@@ -10,6 +11,8 @@ import com.termux.api.TermuxApiReceiver;
 import com.termux.api.util.ResultReturner;
 import com.termux.shared.logger.Logger;
 
+import java.io.IOException;
+
 public class AudioAPI {
 
     private static final String LOG_TAG = "AudioAPI";
@@ -17,57 +20,74 @@ public class AudioAPI {
     public static void onReceive(TermuxApiReceiver apiReceiver, final Context context, Intent intent) {
         Logger.logDebug(LOG_TAG, "onReceive");
 
-        AudioManager am = (AudioManager) context.getSystemService(Context.AUDIO_SERVICE);
-        final String SampleRate = am.getProperty(AudioManager.PROPERTY_OUTPUT_SAMPLE_RATE);
-        final String framesPerBuffer = am.getProperty(AudioManager.PROPERTY_OUTPUT_FRAMES_PER_BUFFER);
-        final boolean bluetootha2dp = am.isBluetoothA2dpOn();
-        final boolean wiredhs = am.isWiredHeadsetOn();
-
-        final int sr, bs, sr_ll, bs_ll, sr_ps, bs_ps;
-        AudioTrack at;
-        at = new AudioTrack.Builder()
-            .setBufferSizeInBytes(4) // one 16bit 2ch frame
-            .build();
-        sr = at.getSampleRate();
-        bs = at.getBufferSizeInFrames();
-        at.release();
-
-        at = new AudioTrack.Builder()
-            .setBufferSizeInBytes(4) // one 16bit 2ch frame
-            .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
-            .build();
-        sr_ll = at.getSampleRate();
-        bs_ll = at.getBufferSizeInFrames();
-        at.release();
-
-        at = new AudioTrack.Builder()
-            .setBufferSizeInBytes(4) // one 16bit 2ch frame
-            .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_POWER_SAVING)
-            .build();
-        sr_ps = at.getSampleRate();
-        bs_ps = at.getBufferSizeInFrames();
-        at.release();
-
         ResultReturner.returnData(apiReceiver, intent, new ResultReturner.ResultJsonWriter() {
+            @Override
             public void writeJson(JsonWriter out) throws Exception {
+                AudioManager am = (AudioManager) context.getSystemService(Context.AUDIO_SERVICE);
+                if (am == null) {
+                    out.beginObject().name("API_ERROR").value("Audio service unavailable").endObject();
+                    return;
+                }
+
+                boolean bluetooth = false;
+                boolean wired = false;
+                for (AudioDeviceInfo device : am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)) {
+                    switch (device.getType()) {
+                        case AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+                             AudioDeviceInfo.TYPE_BLE_HEADSET,
+                             AudioDeviceInfo.TYPE_BLE_SPEAKER -> bluetooth = true;
+                        case AudioDeviceInfo.TYPE_WIRED_HEADSET,
+                             AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+                             AudioDeviceInfo.TYPE_USB_HEADSET,
+                             AudioDeviceInfo.TYPE_USB_DEVICE -> wired = true;
+                    }
+                }
+
+                TrackInfo baseline = probeTrack(AudioTrack.PERFORMANCE_MODE_NONE);
+                TrackInfo lowLatency = probeTrack(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY);
+                TrackInfo powerSaving = probeTrack(AudioTrack.PERFORMANCE_MODE_POWER_SAVING);
+
                 out.beginObject();
-                out.name("PROPERTY_OUTPUT_SAMPLE_RATE").value(SampleRate);
-                out.name("PROPERTY_OUTPUT_FRAMES_PER_BUFFER").value(framesPerBuffer);
-                out.name("AUDIOTRACK_SAMPLE_RATE").value(sr);
-                out.name("AUDIOTRACK_BUFFER_SIZE_IN_FRAMES").value(bs);
-                if (sr_ll != sr || bs_ll != bs) { // all or nothing
-                    out.name("AUDIOTRACK_SAMPLE_RATE_LOW_LATENCY").value(sr_ll);
-                    out.name("AUDIOTRACK_BUFFER_SIZE_IN_FRAMES_LOW_LATENCY").value(bs_ll);
+                out.name("PROPERTY_OUTPUT_SAMPLE_RATE").value(am.getProperty(AudioManager.PROPERTY_OUTPUT_SAMPLE_RATE));
+                out.name("PROPERTY_OUTPUT_FRAMES_PER_BUFFER").value(am.getProperty(AudioManager.PROPERTY_OUTPUT_FRAMES_PER_BUFFER));
+                writeTrack(out, "", baseline);
+                if (lowLatency != null && !lowLatency.equals(baseline)) {
+                    writeTrack(out, "_LOW_LATENCY", lowLatency);
                 }
-                if (sr_ps != sr || bs_ps != bs) { // all or nothing
-                    out.name("AUDIOTRACK_SAMPLE_RATE_POWER_SAVING").value(sr_ps);
-                    out.name("AUDIOTRACK_BUFFER_SIZE_IN_FRAMES_POWER_SAVING").value(bs_ps);
+                if (powerSaving != null && !powerSaving.equals(baseline)) {
+                    writeTrack(out, "_POWER_SAVING", powerSaving);
                 }
-                out.name("BLUETOOTH_A2DP_IS_ON").value(bluetootha2dp);
-                out.name("WIREDHEADSET_IS_CONNECTED").value(wiredhs);
+                out.name("BLUETOOTH_A2DP_IS_ON").value(bluetooth);
+                out.name("WIREDHEADSET_IS_CONNECTED").value(wired);
                 out.endObject();
             }
         });
+    }
+
+    private record TrackInfo(int sampleRate, int bufferSizeInFrames) {}
+
+    private static TrackInfo probeTrack(int mode) {
+        try {
+            AudioTrack at = new AudioTrack.Builder()
+                .setBufferSizeInBytes(4) // One 16-bit stereo frame.
+                .setPerformanceMode(mode)
+                .build();
+            try {
+                return new TrackInfo(at.getSampleRate(), at.getBufferSizeInFrames());
+            } finally {
+                at.release();
+            }
+        } catch (UnsupportedOperationException | IllegalArgumentException | IllegalStateException e) {
+            Logger.logStackTraceWithMessage(LOG_TAG, "Cannot probe audio track mode " + mode, e);
+            return null;
+        }
+    }
+
+    private static void writeTrack(JsonWriter out, String suffix, TrackInfo track) throws IOException {
+        if (track != null) {
+            out.name("AUDIOTRACK_SAMPLE_RATE" + suffix).value(track.sampleRate());
+            out.name("AUDIOTRACK_BUFFER_SIZE_IN_FRAMES" + suffix).value(track.bufferSizeInFrames());
+        }
     }
 
 }

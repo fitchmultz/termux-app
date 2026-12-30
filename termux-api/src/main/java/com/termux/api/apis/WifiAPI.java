@@ -4,6 +4,7 @@ import android.annotation.SuppressLint;
 import android.content.Context;
 import android.content.Intent;
 import android.location.LocationManager;
+import android.net.wifi.SupplicantState;
 import android.net.wifi.ScanResult;
 import android.net.wifi.WifiInfo;
 import android.net.wifi.WifiManager;
@@ -29,9 +30,11 @@ public class WifiAPI {
             @Override
             public void writeJson(JsonWriter out) throws Exception {
                 WifiManager manager = (WifiManager) context.getApplicationContext().getSystemService(Context.WIFI_SERVICE);
-                WifiInfo info = manager.getConnectionInfo();
                 out.beginObject();
-                if (info == null) {
+                WifiInfo info = manager == null ? null : manager.getConnectionInfo();
+                if (manager == null) {
+                    out.name("API_ERROR").value("Wi-Fi service unavailable");
+                } else if (info == null) {
                     out.name("API_ERROR").value("No current connection");
                 } else {
                     out.name("bssid").value(info.getBSSID());
@@ -42,9 +45,14 @@ public class WifiAPI {
                     out.name("mac_address").value(info.getMacAddress());
                     out.name("network_id").value(info.getNetworkId());
                     out.name("rssi").value(info.getRssi());
-                    out.name("ssid").value(info.getSSID().replaceAll("\"", ""));
+                    String ssid = info.getSSID();
+                    if (ssid != null && ssid.length() >= 2 && ssid.startsWith("\"") && ssid.endsWith("\"")) {
+                        ssid = ssid.substring(1, ssid.length() - 1);
+                    }
+                    out.name("ssid").value(ssid);
                     out.name("ssid_hidden").value(info.getHiddenSSID());
-                    out.name("supplicant_state").value(info.getSupplicantState().toString());
+                    SupplicantState supplicantState = info.getSupplicantState();
+                    out.name("supplicant_state").value(supplicantState == null ? null : supplicantState.toString());
                 }
                 out.endObject();
             }
@@ -53,7 +61,7 @@ public class WifiAPI {
 
     static boolean isLocationEnabled(Context context) {
         LocationManager lm = (LocationManager) context.getSystemService(Context.LOCATION_SERVICE);
-        return lm.isProviderEnabled(LocationManager.GPS_PROVIDER);
+        return lm != null && lm.isLocationEnabled();
     }
 
     public static void onReceiveWifiScanInfo(TermuxApiReceiver apiReceiver, final Context context, final Intent intent) {
@@ -63,12 +71,14 @@ public class WifiAPI {
             @Override
             public void writeJson(JsonWriter out) throws Exception {
                 WifiManager manager = (WifiManager) context.getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+                if (manager == null) {
+                    out.beginObject().name("API_ERROR").value("Wi-Fi service unavailable").endObject();
+                    return;
+                }
                 List<ScanResult> scans = manager.getScanResults();
                 if (scans == null) {
                     out.beginObject().name("API_ERROR").value("Failed getting scan results").endObject();
                 } else if (scans.isEmpty() && !isLocationEnabled(context)) {
-                    // https://issuetracker.google.com/issues/37060483:
-                    // "WifiManager#getScanResults() returns an empty array list if GPS is turned off"
                     String errorMessage = "Location needs to be enabled on the device";
                     out.beginObject().name("API_ERROR").value(errorMessage).endObject();
                 } else {
@@ -99,6 +109,9 @@ public class WifiAPI {
                             case ScanResult.CHANNEL_WIDTH_160MHZ:
                                 channelWidthMhz = "160";
                                 break;
+                            case ScanResult.CHANNEL_WIDTH_320MHZ:
+                                channelWidthMhz = "320";
+                                break;
                         }
                         out.name("channel_bandwidth_mhz").value(channelWidthMhz);
                         if (channelWidth != ScanResult.CHANNEL_WIDTH_20MHZ) {
@@ -127,10 +140,24 @@ public class WifiAPI {
 
         ResultReturner.returnData(apiReceiver, intent, new ResultReturner.ResultJsonWriter() {
             @Override
-            public void writeJson(JsonWriter out) {
-                WifiManager manager = (WifiManager) context.getSystemService(Context.WIFI_SERVICE);
+            public void writeJson(JsonWriter out) throws Exception {
+                WifiManager manager = (WifiManager) context.getApplicationContext().getSystemService(Context.WIFI_SERVICE);
                 boolean state = intent.getBooleanExtra("enabled", false);
-                manager.setWifiEnabled(state);
+                out.beginObject();
+                if (manager == null) {
+                    out.name("API_ERROR").value("Wi-Fi service unavailable");
+                } else {
+                    try {
+                        if (manager.setWifiEnabled(state)) {
+                            out.name("enabled").value(state);
+                        } else {
+                            out.name("API_ERROR").value("Wi-Fi state change was rejected");
+                        }
+                    } catch (SecurityException e) {
+                        out.name("API_ERROR").value("Permission denied changing Wi-Fi state");
+                    }
+                }
+                out.endObject();
             }
         });
     }
