@@ -12,6 +12,7 @@ import java.util.IdentityHashMap;
 public class IntentUtils {
 
     private static final int MAX_BUNDLE_DEPTH = 16;
+    private static final int MAX_BUNDLE_LOG_ENTRIES = 256;
     private static final String UNAVAILABLE = "<unavailable>";
 
 
@@ -129,18 +130,30 @@ public class IntentUtils {
     }
 
     public static String getBundleString(Bundle bundle) {
-        return getBundleString(bundle, new IdentityHashMap<>());
+        return getBundleString(bundle, new BundleLogState());
     }
 
-    private static String getBundleString(Bundle bundle, IdentityHashMap<Bundle, Boolean> activeBundles) {
-        if (bundle == null) return "Bundle[]";
-        if (activeBundles.containsKey(bundle)) return "Bundle[<cycle>]";
-        if (activeBundles.size() >= MAX_BUNDLE_DEPTH) return "Bundle[<depth limit>]";
+    private static final class BundleLogState {
+        final IdentityHashMap<Bundle, Boolean> activeBundles = new IdentityHashMap<>();
+        int remainingEntries = MAX_BUNDLE_LOG_ENTRIES;
+    }
 
-        activeBundles.put(bundle, true);
+    private static String getBundleString(Bundle bundle, BundleLogState state) {
+        if (bundle == null) return "Bundle[]";
+        if (state.activeBundles.containsKey(bundle)) return "Bundle[<cycle>]";
+        if (state.activeBundles.size() >= MAX_BUNDLE_DEPTH) return "Bundle[<depth limit>]";
+        if (state.remainingEntries == 0) return "Bundle[<entry limit>]";
+
+        state.activeBundles.put(bundle, true);
         try {
             StringBuilder result = new StringBuilder("Bundle[");
             for (String key : bundle.keySet()) {
+                // Count repeated visits too: a shallow DAG can represent millions of paths.
+                if (state.remainingEntries == 0) {
+                    result.append("\n<entry limit>");
+                    break;
+                }
+                state.remainingEntries--;
                 result.append("\n").append(key).append(": `");
                 try {
                     result.append(switch (bundle.get(key)) {
@@ -155,7 +168,7 @@ public class IntentUtils {
                         case String[] values -> Arrays.toString(values);
                         case CharSequence[] values -> Arrays.toString(values);
                         case Parcelable[] values -> Arrays.toString(values);
-                        case Bundle nested -> getBundleString(nested, activeBundles);
+                        case Bundle nested -> getBundleString(nested, state);
                         case Object value -> value.toString();
                     });
                 } catch (RuntimeException | StackOverflowError | AssertionError ignored) {
@@ -168,7 +181,7 @@ public class IntentUtils {
         } catch (RuntimeException | StackOverflowError ignored) {
             return "Bundle[" + UNAVAILABLE + "]";
         } finally {
-            activeBundles.remove(bundle);
+            state.activeBundles.remove(bundle);
         }
     }
 }

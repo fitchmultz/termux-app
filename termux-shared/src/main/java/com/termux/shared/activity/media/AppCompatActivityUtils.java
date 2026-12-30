@@ -11,9 +11,16 @@ import androidx.appcompat.widget.Toolbar;
 import com.termux.shared.logger.Logger;
 import com.termux.shared.theme.NightMode;
 
+import java.lang.ref.WeakReference;
+import java.util.WeakHashMap;
+
 public class AppCompatActivityUtils {
 
     private static final String LOG_TAG = "AppCompatActivityUtils";
+
+    // AppCompat exposes no way to look up the Toolbar backing an ActionBar. Record the
+    // association at installation without retaining the view (the ActionBar also holds it).
+    private static final WeakHashMap<Toolbar, WeakReference<ActionBar>> toolbarActionBars = new WeakHashMap<>();
 
 
     /** Set activity night mode.
@@ -45,8 +52,10 @@ public class AppCompatActivityUtils {
      */
     public static void setToolbar(@NonNull AppCompatActivity activity, @IdRes int id) {
         Toolbar toolbar = activity.findViewById(id);
-        if (toolbar != null)
+        if (toolbar != null) {
             activity.setSupportActionBar(toolbar);
+            toolbarActionBars.put(toolbar, new WeakReference<>(activity.getSupportActionBar()));
+        }
     }
 
     /** Set activity toolbar title.
@@ -60,7 +69,14 @@ public class AppCompatActivityUtils {
                                        String title, @StyleRes int titleAppearance) {
         Toolbar toolbar = activity.findViewById(id);
         if (toolbar != null) {
-            toolbar.setTitle(title);
+            WeakReference<ActionBar> installed = toolbarActionBars.get(toolbar);
+            ActionBar actionBar = installed == null ? null : installed.get();
+            if (actionBar != null && actionBar == activity.getSupportActionBar()) {
+                // Mark it as an explicit action bar title so the activity label cannot replace it.
+                actionBar.setTitle(title);
+            } else {
+                toolbar.setTitle(title);
+            }
 
             try {
                 if (titleAppearance != 0)

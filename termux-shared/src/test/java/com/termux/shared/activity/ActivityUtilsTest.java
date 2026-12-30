@@ -1,7 +1,9 @@
 package com.termux.shared.activity;
 
 import android.app.Activity;
+import android.content.ComponentName;
 import android.content.Intent;
+import android.os.Bundle;
 import android.widget.FrameLayout;
 
 import androidx.activity.result.ActivityResultLauncher;
@@ -20,6 +22,7 @@ import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
+import org.robolectric.util.ReflectionHelpers;
 
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -97,11 +100,60 @@ public class ActivityUtilsTest {
         assertEquals("Other toolbar", first.getTitle());
     }
 
+    @Test public void supportToolbarKeepsItsTitleAfterPostCreateAndSecondaryToolbarIsIndependent() throws ClassNotFoundException {
+        var application = RuntimeEnvironment.getApplication();
+        var activityInfo = shadowOf(application.getPackageManager())
+            .addActivityIfNotPresent(new ComponentName(application, LabeledToolbarHost.class));
+        activityInfo.nonLocalizedLabel = "Manifest label";
+        shadowOf(application.getPackageManager()).addOrUpdateActivity(activityInfo);
+
+        // Unit tests omit AppCompat resources, including its vector drawable setup probe.
+        Object drawables = ReflectionHelpers.callStaticMethod(
+            Class.forName("androidx.appcompat.widget.ResourceManagerInternal"), "get");
+        boolean vectorSetupChecked = ReflectionHelpers.getField(drawables, "mHasCheckedVectorDrawableSetup");
+        ReflectionHelpers.setField(drawables, "mHasCheckedVectorDrawableSetup", true);
+        try (var controller = Robolectric.buildActivity(LabeledToolbarHost.class).setup()) {
+            LabeledToolbarHost activity = controller.get();
+            assertEquals("Manifest label", activity.getTitle());
+            assertEquals("Requested title", activity.support.getTitle());
+            assertEquals("Requested title", activity.getSupportActionBar().getTitle());
+
+            AppCompatActivityUtils.setToolbarTitle(activity, activity.secondary.getId(), "Secondary title", 0);
+            assertEquals("Secondary title", activity.secondary.getTitle());
+            assertEquals("Requested title", activity.getSupportActionBar().getTitle());
+        } finally {
+            ReflectionHelpers.setField(drawables, "mHasCheckedVectorDrawableSetup", vectorSetupChecked);
+        }
+    }
+
     public static class ToolbarHost extends AppCompatActivity {
         FrameLayout toolbars;
 
         @Override public <T extends android.view.View> T findViewById(int id) {
             return toolbars.findViewById(id);
+        }
+    }
+
+    public static class LabeledToolbarHost extends AppCompatActivity {
+        Toolbar support;
+        Toolbar secondary;
+
+        @Override protected void onCreate(Bundle savedInstanceState) {
+            super.onCreate(savedInstanceState);
+            // This suite does not package AppCompat layouts. Only bypass subdecor inflation;
+            // the real AppCompat delegate and ToolbarActionBar still handle lifecycle titles.
+            ReflectionHelpers.setField(getDelegate(), "mSubDecorInstalled", true);
+            FrameLayout toolbars = new FrameLayout(this);
+            support = new Toolbar(this);
+            support.setId(100);
+            support.setNavigationContentDescription("Navigate up");
+            toolbars.addView(support);
+            secondary = new Toolbar(this);
+            secondary.setId(101);
+            toolbars.addView(secondary);
+            getWindow().setContentView(toolbars);
+            AppCompatActivityUtils.setToolbar(this, support.getId());
+            AppCompatActivityUtils.setToolbarTitle(this, support.getId(), "Requested title", 0);
         }
     }
 }

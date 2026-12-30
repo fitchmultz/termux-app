@@ -93,6 +93,33 @@ public class IntentUtilsTest {
         assertEquals("Bundle[]", IntentUtils.getBundleString(new Bundle()));
     }
 
+    @Test public void loggingSharedBundleDagHasOneBudgetForAllBranches() {
+        Bundle root = new Bundle();
+        root.putSerializable("leaf", new VisitProbe());
+        for (int depth = 0; depth < 15; depth++) {
+            Bundle parent = new Bundle();
+            parent.putBundle("first", root);
+            parent.putBundle("second", root);
+            parent.putBundle("third", root);
+            root = parent;
+        }
+
+        String logged = IntentUtils.getBundleString(root);
+        assertTrue(logged.contains("leaf: `visible`"));
+        assertTrue(logged.contains("<entry limit>"));
+        assertTrue("Logged " + logged.length() + " characters", logged.length() < 16_384);
+    }
+
+    private static class VisitProbe implements Serializable {
+        private int visits;
+
+        @Override public String toString() {
+            // Fail promptly on a regression instead of rendering all 14 million paths.
+            if (++visits > 256) throw new LinkageError("Bundle logging exceeded its total visit budget");
+            return "visible";
+        }
+    }
+
     private static class ThrowingDescription implements Serializable {
         @Override public String toString() {
             throw new IllegalStateException("Cannot format value");
