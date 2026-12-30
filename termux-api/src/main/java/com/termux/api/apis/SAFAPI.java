@@ -20,9 +20,17 @@ import com.termux.api.util.ResultReturner;
 import com.termux.shared.data.IntentUtils;
 import com.termux.shared.logger.Logger;
 
+import java.io.BufferedReader;
+import java.io.BufferedWriter;
+import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileNotFoundException;
+import java.io.FileOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.io.OutputStream;
+import java.io.OutputStreamWriter;
 import java.io.PrintWriter;
 import java.io.StringWriter;
 import java.nio.charset.StandardCharsets;
@@ -246,7 +254,7 @@ public class SAFAPI {
             id = DocumentsContract.getDocumentId(treeURI);
         } catch (IllegalArgumentException ignored) {}
         Uri childDocumentsUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeURI, id);
-        returnProviderJson(apiReceiver, intent, "Failed to list directory", new ResultReturner.ResultJsonWriter()
+        returnStagedProviderJson(apiReceiver, context, intent, "Failed to list directory", new ResultReturner.ResultJsonWriter()
         {
             @Override
             public void writeJson(JsonWriter out) throws Exception {
@@ -300,6 +308,40 @@ public class SAFAPI {
                 out.println(2);
             } catch (RuntimeException e) {
                 out.println(providerError("Failed to remove document", e));
+            }
+        });
+    }
+
+    private static void returnStagedProviderJson(TermuxApiReceiver apiReceiver, Context context, Intent intent,
+                                                 String error, ResultReturner.ResultJsonWriter writer) {
+        ResultReturner.returnData(apiReceiver, intent, out -> {
+            // Stage potentially large directory listings in a cache file so heap stays bounded
+            // while still avoiding partial JSON output if the provider fails mid-iteration.
+            File tempFile = File.createTempFile("termux-saf-list-", ".json", context.getCacheDir());
+            try {
+                try (PrintWriter staged = new PrintWriter(new BufferedWriter(
+                        new OutputStreamWriter(new FileOutputStream(tempFile), StandardCharsets.UTF_8)))) {
+                    writer.writeResult(staged);
+                    staged.flush();
+                    if (staged.checkError()) {
+                        throw new IOException("Failed to stage SAF directory listing");
+                    }
+                } catch (RuntimeException e) {
+                    out.println(providerError(error, e));
+                    return;
+                }
+                try (BufferedReader reader = new BufferedReader(
+                        new InputStreamReader(new FileInputStream(tempFile), StandardCharsets.UTF_8))) {
+                    char[] buf = new char[8192];
+                    int read;
+                    while ((read = reader.read(buf)) != -1) {
+                        out.write(buf, 0, read);
+                    }
+                }
+            } finally {
+                if (!tempFile.delete() && tempFile.exists()) {
+                    Logger.logWarn(LOG_TAG, "Failed to delete temp SAF staging file: " + tempFile.getName());
+                }
             }
         });
     }
@@ -388,7 +430,8 @@ public class SAFAPI {
                     }
                     FileUtils.copy(in, out);
                 } catch (RuntimeException e) {
-                    out.write((providerError("Failed to read document", e) + "\n").getBytes(StandardCharsets.UTF_8));
+                    Logger.logStackTraceWithMessage(LOG_TAG, "Failed to read document", e);
+                    throw new IOException("Failed to read document: " + e.getMessage(), e);
                 }
             }
         });

@@ -362,8 +362,7 @@ public class SafAndShareApiTest {
     public void safApiProviderFailuresReturnAnErrorInsteadOfEscapingOrTruncatingJson() {
         var tree = DocumentsContract.buildTreeDocumentUri(TEST_DOC_AUTHORITY, "root");
         var document = DocumentsContract.buildDocumentUri(TEST_DOC_AUTHORITY, "doc-1");
-        for (String method : List.of("createDocument", "listDirectory", "statURI",
-                                     "readDocument", "writeDocument")) {
+        for (String method : List.of("createDocument", "listDirectory", "statURI", "writeDocument")) {
             FakeDocumentsProvider.providerFailure = "listDirectory".equals(method)
                 ? new IllegalStateException("provider disconnected")
                 : new SecurityException("document access revoked");
@@ -379,6 +378,17 @@ public class SafAndShareApiTest {
             assertEquals(method, 1, output.lines().count());
             CapturingResultReturner.reset();
         }
+
+        // Binary readDocument must fail transport with IOException rather than injecting ERROR text into binary stdout.
+        FakeDocumentsProvider.providerFailure = new SecurityException("document access revoked");
+        SAFAPI.onReceive(receiver, app, new Intent()
+            .putExtra("safmethod", "readDocument")
+            .putExtra("uri", document.toString()));
+        assertTrue("Expected IOException for binary read failure, got: " + CapturingResultReturner.lastException,
+            CapturingResultReturner.lastException instanceof java.io.IOException);
+        assertTrue("Binary read failure must not inject error text into output",
+            CapturingResultReturner.outputs.isEmpty() || CapturingResultReturner.outputs.getFirst().isEmpty());
+        CapturingResultReturner.reset();
     }
 
     @Test

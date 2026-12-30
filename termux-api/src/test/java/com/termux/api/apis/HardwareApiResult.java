@@ -27,9 +27,7 @@ final class HardwareApiResult {
 
     String await() throws InterruptedException {
         assertTrue("Result socket must connect", connected.await(3, TimeUnit.SECONDS));
-        Thread worker = workerThreadBySocket.get(socket);
-        worker.join(3000);
-        assertFalse("Result transport must finish", worker.isAlive());
+        assertTrue("Result transport must finish", awaitClose(socket, 3, TimeUnit.SECONDS));
         return outputBySocket.get(socket).toString(StandardCharsets.UTF_8);
     }
 
