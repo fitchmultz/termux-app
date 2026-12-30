@@ -161,6 +161,10 @@ class NativeGateTest(HostTest):
     @unittest.skipUnless(
         sys.platform.startswith("linux"), "socket sanitizer gate runs on Linux"
     )
+    @unittest.skipIf(
+        os.environ.get("FOLD_CI_HOST_ONLY") == "1",
+        "native sanitizer gate test skipped in --host-only mode",
+    )
     def test_socket_build_keeps_library_and_optimized_assertions_enabled(self) -> None:
         compiler = find_executable(
             None, ("clang++-22", "clang++-21", "clang++-20", "clang++")

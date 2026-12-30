@@ -231,7 +231,7 @@ fi
 
 echo "==> Static profile and bootstrap runner checks"
 PROFILE_ENV="$(bash tools/ci/check-static-profile.sh --print-env)"
-python3 -B -m unittest discover -s tools/ci -p 'test_*.py'
+FOLD_CI_HOST_ONLY="$HOST_ONLY" python3 -B -m unittest discover -s tools/ci -p 'test_*.py'
 profile_val() {
   awk -F= -v key="$1" '$1 == key {print substr($0, index($0, "=") + 1); exit}' <<<"$PROFILE_ENV"
 }
