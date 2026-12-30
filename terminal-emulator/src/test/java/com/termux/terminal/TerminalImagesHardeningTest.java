@@ -21,6 +21,12 @@ public class TerminalImagesHardeningTest {
         data.chars().forEach(image::read);
     }
 
+    private static byte[] kittyBuffer(KittyImage image) throws Exception {
+        Field data = KittyImage.class.getDeclaredField("data");
+        data.setAccessible(true);
+        return (byte[]) data.get(image);
+    }
+
     private void append(String value) {
         byte[] bytes = value.getBytes(StandardCharsets.US_ASCII);
         terminal.append(bytes, bytes.length);
@@ -30,11 +36,9 @@ public class TerminalImagesHardeningTest {
         KittyImage image = kitty("s=4096,v=4096,m=1");
         image.start();
         read(image, "AA");
-        Field data = KittyImage.class.getDeclaredField("data");
-        data.setAccessible(true);
-        assertTrue(((byte[]) data.get(image)).length <= 4096);
+        assertTrue(kittyBuffer(image).length <= 4096);
         image.fail("EINVAL");
-        assertNull(data.get(image));
+        assertNull(kittyBuffer(image));
 
         byte[] pixels = new byte[4 * 128 * 17];
         new Random(7).nextBytes(pixels);
@@ -42,6 +46,50 @@ public class TerminalImagesHardeningTest {
         complete.start();
         read(complete, Base64.getEncoder().encodeToString(pixels));
         assertArrayEquals(pixels, complete.finish());
+    }
+
+    @Test public void rawKittySkipsANearFullCapacityBeforeTheFinalTail() throws Exception {
+        int expectedLength = 257 * 64 * 4; // One RGBA column larger than 64 KiB.
+        int beforeGrowth = ((32 * 1024) * 8 + 5) / 6;
+        int fullPayload = (expectedLength * 8 + 5) / 6;
+        KittyImage image = kitty("s=257,v=64");
+        image.start();
+        read(image, "A".repeat(beforeGrowth));
+        assertEquals(32 * 1024, kittyBuffer(image).length);
+        image.read('A');
+        byte[] buffer = kittyBuffer(image);
+        assertEquals(expectedLength, buffer.length);
+        read(image, "A".repeat(fullPayload - beforeGrowth - 1));
+        assertSame(buffer, image.finish());
+    }
+
+    @Test public void largeSixelGrowthTrimsTheOtherAxisWithoutThrashingOnAlternatingGrowth() {
+        TerminalSixel.RasterSize wide = TerminalSixel.growRaster(4096, 4096, 4097, 4096);
+        assertTrue(wide.width() > 4097 && wide.width() <= 5120);
+        assertEquals(4096, wide.height());
+        TerminalSixel.RasterSize tall = TerminalSixel.growRaster(wide.width(), wide.height(), 4097, 4102);
+        assertTrue(tall.height() > 4102 && tall.height() <= 5120);
+        assertTrue(tall.width() > 4097 && tall.width() < wide.width());
+        assertTrue(TerminalBitmap.isBitmapSizeValid(tall.width(), tall.height()));
+
+        // Paint progressively wider sixel bands. Losing all reserve on the other axis
+        // would trigger repeated reallocations as each axis goes a little over capacity.
+        int reallocations = 0;
+        TerminalSixel.RasterSize capacity = new TerminalSixel.RasterSize(4096, 4096);
+        for (int i = 1; i <= 256; i++) {
+            int width = 4096 + i, previousHeight = 4096 + (i - 1) * TerminalSixel.SIXEL__LINE_LEN;
+            if (width > capacity.width()) {
+                capacity = TerminalSixel.growRaster(capacity.width(), capacity.height(), width, previousHeight);
+                reallocations++;
+            }
+            int height = previousHeight + TerminalSixel.SIXEL__LINE_LEN;
+            if (height > capacity.height()) {
+                capacity = TerminalSixel.growRaster(capacity.width(), capacity.height(), width, height);
+                reallocations++;
+            }
+            assertTrue(capacity.width() >= width && capacity.height() >= height);
+        }
+        assertTrue("Progressive growth needed " + reallocations + " reallocations", reallocations <= 4);
     }
 
     @Test public void quietOnlyCommandDoesNotCompleteAnEarlierKittyTransfer() {

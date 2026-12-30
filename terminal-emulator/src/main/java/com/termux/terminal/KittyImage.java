@@ -142,6 +142,10 @@ final class KittyImage {
             }
             if (data == null || length == data.length) {
                 int capacity = (int) Math.min(limit, Math.max(4096L, length * 2L));
+                // Keep the first allocation small, then skip a near-full buffer for raw uploads.
+                if (data != null && expectedLength > 0 && capacity >= expectedLength - (expectedLength >>> 2)) {
+                    capacity = expectedLength;
+                }
                 try { data = data == null ? new byte[capacity] : Arrays.copyOf(data, capacity); }
                 catch (OutOfMemoryError allocation) { fail("ENOSPC"); return; }
             }

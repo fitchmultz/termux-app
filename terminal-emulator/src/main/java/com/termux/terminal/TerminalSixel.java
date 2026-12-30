@@ -28,6 +28,8 @@ public class TerminalSixel {
     /** A repeat cannot exceed the largest drawable bitmap axis, regardless of compression. */
     public static final int SIXEL__MAX_REPEAT = TerminalBitmap.MAX_BITMAP_DIMENSION;
 
+    private static final long MAX_DOUBLE_GROWTH_PIXELS = 1024L * 1024; // 4 MiB of ARGB_8888
+
 
     protected final TerminalSessionClient mClient;
 
@@ -169,19 +171,8 @@ public class TerminalSixel {
         try {
             int bitmapWidth = mBitmap.getWidth(), bitmapHeight = mBitmap.getHeight();
             if (width > bitmapWidth || height > bitmapHeight) {
-                long newWidth = grownAxis(bitmapWidth, width);
-                long newHeight = grownAxis(bitmapHeight, height);
-                long pixelLimit = TerminalBitmap.MAX_BITMAP_SIZE / 4L;
-                // Prioritize headroom on the axis that ran out, while retaining all
-                // painted and declared pixels. Unused capacity on the other axis may shrink.
-                if (width > bitmapWidth) {
-                    newWidth = Math.min(newWidth, pixelLimit / height);
-                    newHeight = Math.min(newHeight, pixelLimit / newWidth);
-                } else {
-                    newHeight = Math.min(newHeight, pixelLimit / width);
-                    newWidth = Math.min(newWidth, pixelLimit / newHeight);
-                }
-                if (!replaceBitmap((int) newWidth, (int) newHeight)) return false;
+                RasterSize grown = growRaster(bitmapWidth, bitmapHeight, (int) width, (int) height);
+                if (!replaceBitmap(grown.width(), grown.height())) return false;
             }
 
             int bits = codePoint - '?';
@@ -206,9 +197,34 @@ public class TerminalSixel {
         return true;
     }
 
-    private static long grownAxis(int capacity, long required) {
-        return required <= capacity ? capacity
-            : Math.min(TerminalBitmap.MAX_BITMAP_DIMENSION, Math.max(required, 2L * capacity));
+    record RasterSize(int width, int height) {}
+
+    /** Choose new capacity after validating the required painted and declared extents. */
+    static RasterSize growRaster(int bitmapWidth, int bitmapHeight, int width, int height) {
+        boolean large = Math.max((long) bitmapWidth * bitmapHeight, (long) width * height) > MAX_DOUBLE_GROWTH_PIXELS;
+        long newWidth = grownAxis(bitmapWidth, width, large);
+        long newHeight = grownAxis(bitmapHeight, height, large);
+        long pixelLimit = TerminalBitmap.MAX_BITMAP_SIZE / 4L;
+        // Prioritize headroom on the axis that ran out, while retaining all
+        // painted and declared pixels. Unused capacity on the other axis may shrink.
+        if (width > bitmapWidth) {
+            newWidth = Math.min(newWidth, pixelLimit / height);
+            newHeight = Math.min(newHeight, pixelLimit / newWidth);
+        } else {
+            newHeight = Math.min(newHeight, pixelLimit / width);
+            newWidth = Math.min(newWidth, pixelLimit / newHeight);
+        }
+        return new RasterSize((int) newWidth, (int) newHeight);
+    }
+
+    private static long grownAxis(int capacity, int required, boolean large) {
+        if (required <= capacity) {
+            // Trim idle space on large rasters, but leave enough reserve to avoid copying
+            // on every band when growth alternates between the two axes.
+            return large ? Math.min(capacity, required + Math.max(1, required / 8)) : capacity;
+        }
+        int headroom = large ? Math.max(1, capacity / 4) : capacity;
+        return Math.min(TerminalBitmap.MAX_BITMAP_DIMENSION, Math.max(required, capacity + headroom));
     }
 
     private int prepareBand(int requiredWidth) {
