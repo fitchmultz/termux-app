@@ -208,6 +208,7 @@ public class ExtraKeysConstants {
 
         put("PAGEDOWN", "PGDN");
         put("PAGE_DOWN", "PGDN");
+        put("PAGE DOWN", "PGDN");
         put("PAGE-DOWN", "PGDN");
 
         put("DELETE", "DEL");

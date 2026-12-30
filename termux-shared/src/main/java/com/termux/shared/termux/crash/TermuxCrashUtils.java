@@ -8,6 +8,7 @@ import android.content.Intent;
 import android.os.Environment;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 
 import com.termux.shared.activities.ReportActivity;
 import com.termux.shared.android.AndroidUtils;
@@ -36,12 +37,25 @@ public class TermuxCrashUtils implements CrashHandler.CrashHandlerClient {
         CAUGHT_EXCEPTION;
     }
 
-    private final TYPE mType;
-
     private static final String LOG_TAG = "TermuxCrashUtils";
+    private static final String CRASH_REPORT_SEPARATOR = "\n\n---\n\n";
+    private static final int MAX_PRESERVED_CRASH_LOG_CHARS = 256 * 1024;
+    private static final int MAX_NOTIFICATION_SUMMARY_LENGTH = 240;
+    private static final Object CRASH_LOG_LOCK = new Object();
+
+    private final TYPE mType;
+    private final String mCrashLogFilePath;
+    private final String mCrashLogBackupFilePath;
+    private String mPendingPriorCrashReport;
 
     TermuxCrashUtils(TYPE type) {
+        this(type, TermuxConstants.TERMUX_CRASH_LOG_FILE_PATH, TermuxConstants.TERMUX_CRASH_LOG_BACKUP_FILE_PATH);
+    }
+
+    TermuxCrashUtils(TYPE type, @NonNull String crashLogFilePath, @NonNull String crashLogBackupFilePath) {
         mType = type;
+        mCrashLogFilePath = crashLogFilePath;
+        mCrashLogBackupFilePath = crashLogBackupFilePath;
     }
 
     /**
@@ -82,11 +96,33 @@ public class TermuxCrashUtils implements CrashHandler.CrashHandlerClient {
 
     @Override
     public boolean onPreLogCrash(Context context, Thread thread, Throwable throwable) {
+        synchronized (CRASH_LOG_LOCK) {
+            mPendingPriorCrashReport = null;
+            if (!FileUtils.regularFileExists(mCrashLogFilePath, false))
+                return false;
+
+            StringBuilder priorReportBuilder = new StringBuilder();
+            Error readError = FileUtils.readTextFromFile("prior crash log", mCrashLogFilePath,
+                Charset.defaultCharset(), priorReportBuilder, false);
+            if (readError != null) {
+                Logger.logErrorExtended(LOG_TAG, readError.toString());
+                return false;
+            }
+
+            String priorReport = priorReportBuilder.toString();
+            if (priorReport.trim().isEmpty())
+                return false;
+
+            mPendingPriorCrashReport = priorReport;
+            preserveCrashReportToBackupLocked(priorReport);
+        }
         return false;
     }
 
     @Override
     public void onPostLogCrash(final Context currentPackageContext, Thread thread, Throwable throwable) {
+        mergePendingPriorCrashReport();
+
         if (currentPackageContext == null) return;
         String currentPackageName = currentPackageContext.getPackageName();
 
@@ -113,10 +149,76 @@ public class TermuxCrashUtils implements CrashHandler.CrashHandlerClient {
         }
     }
 
+    private void preserveCrashReportToBackupLocked(@NonNull String priorReport) {
+        String existingBackup = "";
+        if (FileUtils.regularFileExists(mCrashLogBackupFilePath, false)) {
+            StringBuilder backupBuilder = new StringBuilder();
+            Error backupReadError = FileUtils.readTextFromFile("crash log backup", mCrashLogBackupFilePath,
+                Charset.defaultCharset(), backupBuilder, false);
+            if (backupReadError == null) {
+                existingBackup = backupBuilder.toString();
+            }
+        }
+        String combinedBackup = existingBackup.trim().isEmpty()
+            ? priorReport
+            : combineCrashReports(existingBackup, priorReport);
+        Error writeError = FileUtils.writeTextToFile("crash log backup", mCrashLogBackupFilePath,
+            Charset.defaultCharset(), combinedBackup, false);
+        if (writeError != null) {
+            Logger.logErrorExtended(LOG_TAG, writeError.toString());
+        }
+    }
+
+    private void mergePendingPriorCrashReport() {
+        synchronized (CRASH_LOG_LOCK) {
+            String priorReport = mPendingPriorCrashReport;
+            mPendingPriorCrashReport = null;
+            if (priorReport == null || priorReport.trim().isEmpty())
+                return;
+
+            if (!FileUtils.regularFileExists(mCrashLogFilePath, false))
+                return;
+
+            StringBuilder latestReportBuilder = new StringBuilder();
+            Error readError = FileUtils.readTextFromFile("crash log", mCrashLogFilePath,
+                Charset.defaultCharset(), latestReportBuilder, false);
+            if (readError != null) {
+                Logger.logErrorExtended(LOG_TAG, readError.toString());
+                return;
+            }
+
+            String latestReport = latestReportBuilder.toString();
+            String combined = latestReport.trim().isEmpty()
+                ? priorReport
+                : combineCrashReports(priorReport, latestReport);
+            Error writeError = FileUtils.writeTextToFile("crash log", mCrashLogFilePath,
+                Charset.defaultCharset(), combined, false);
+            if (writeError != null) {
+                Logger.logErrorExtended(LOG_TAG, writeError.toString());
+            }
+        }
+    }
+
+    private static String combineCrashReports(@NonNull String olderReport, @NonNull String newerReport) {
+        String combined = olderReport + CRASH_REPORT_SEPARATOR + newerReport;
+        if (combined.length() <= MAX_PRESERVED_CRASH_LOG_CHARS) {
+            return combined;
+        }
+        if (newerReport.length() >= MAX_PRESERVED_CRASH_LOG_CHARS) {
+            return newerReport.substring(0, MAX_PRESERVED_CRASH_LOG_CHARS);
+        }
+        int remaining = MAX_PRESERVED_CRASH_LOG_CHARS - newerReport.length() - CRASH_REPORT_SEPARATOR.length();
+        if (remaining <= 0) {
+            return newerReport;
+        }
+        int olderStart = Math.max(0, olderReport.length() - remaining);
+        return olderReport.substring(olderStart) + CRASH_REPORT_SEPARATOR + newerReport;
+    }
+
     @NonNull
     @Override
     public String getCrashLogFilePath(Context context) {
-        return TermuxConstants.TERMUX_CRASH_LOG_FILE_PATH;
+        return mCrashLogFilePath;
     }
 
     @Override
@@ -164,34 +266,49 @@ public class TermuxCrashUtils implements CrashHandler.CrashHandlerClient {
         }.start();
     }
 
-    private static synchronized void notifyAppCrashFromCrashLogFileInner(final Context context, final String logTagParam) {
+    private static void notifyAppCrashFromCrashLogFileInner(final Context context, final String logTagParam) {
+        notifyAppCrashFromCrashLogFileInner(context, logTagParam,
+            TermuxConstants.TERMUX_CRASH_LOG_FILE_PATH, TermuxConstants.TERMUX_CRASH_LOG_BACKUP_FILE_PATH);
+    }
+
+    static void notifyAppCrashFromCrashLogFileInner(final Context context, final String logTagParam,
+                                                    @NonNull final String crashLogFilePath,
+                                                    @NonNull final String crashLogBackupFilePath) {
         String logTag = DataUtils.getDefaultIfNull(logTagParam, LOG_TAG);
+        String reportString;
 
-        if (!FileUtils.regularFileExists(TermuxConstants.TERMUX_CRASH_LOG_FILE_PATH, false))
-            return;
+        synchronized (CRASH_LOG_LOCK) {
+            if (!FileUtils.regularFileExists(crashLogFilePath, false))
+                return;
 
-        Error error;
-        StringBuilder reportStringBuilder = new StringBuilder();
+            StringBuilder reportStringBuilder = new StringBuilder();
 
-        // Read report string from crash log file
-        error = FileUtils.readTextFromFile("crash log", TermuxConstants.TERMUX_CRASH_LOG_FILE_PATH, Charset.defaultCharset(), reportStringBuilder, false);
-        if (error != null) {
-            Logger.logErrorExtended(logTag, error.toString());
-            return;
+            // Read report string from crash log file
+            Error error = FileUtils.readTextFromFile("crash log", crashLogFilePath, Charset.defaultCharset(), reportStringBuilder, false);
+            if (error != null) {
+                Logger.logErrorExtended(logTag, error.toString());
+                return;
+            }
+
+            reportString = reportStringBuilder.toString();
+
+            if (reportString.trim().isEmpty()) {
+                // Delete empty crash log without clobbering the previous valid backup.
+                error = FileUtils.deleteRegularFile("empty crash log", crashLogFilePath, true);
+                if (error != null) {
+                    Logger.logErrorExtended(logTag, error.toString());
+                }
+                return;
+            }
+
+            // Move non-empty crash log file to backup location
+            error = FileUtils.moveRegularFile("crash log", crashLogFilePath, crashLogBackupFilePath, true);
+            if (error != null) {
+                Logger.logErrorExtended(logTag, error.toString());
+            }
         }
 
-        // Move crash log file to backup location if it exists
-        error = FileUtils.moveRegularFile("crash log", TermuxConstants.TERMUX_CRASH_LOG_FILE_PATH, TermuxConstants.TERMUX_CRASH_LOG_BACKUP_FILE_PATH, true);
-        if (error != null) {
-            Logger.logErrorExtended(logTag, error.toString());
-        }
-
-        String reportString = reportStringBuilder.toString();
-
-        if (reportString.isEmpty())
-            return;
-
-        Logger.logDebug(logTag, "A crash log file found at \"" + TermuxConstants.TERMUX_CRASH_LOG_FILE_PATH +  "\".");
+        Logger.logDebug(logTag, "A crash log file found at \"" + crashLogFilePath + "\".");
 
         sendCrashReportNotification(context, logTag, null, null, reportString, false, false, null, false);
     }
@@ -306,17 +423,21 @@ public class TermuxCrashUtils implements CrashHandler.CrashHandlerClient {
 
         logTag = DataUtils.getDefaultIfNull(logTag, LOG_TAG);
 
-        if (showToast)
-            Logger.showToast(currentPackageContext, notificationTextString, true);
-
         // Send a notification to show the crash log which when clicked will open the {@link ReportActivity}
         // to show the details of the crash
         if (title == null || title.toString().isEmpty())
             title = TermuxConstants.TERMUX_APP_NAME + " Crash Report";
 
+        String effectiveNotificationText = (notificationTextString == null || notificationTextString.trim().isEmpty())
+            ? deriveNotificationSummary(message, title)
+            : notificationTextString;
+
+        if (showToast)
+            Logger.showToast(currentPackageContext, effectiveNotificationText, true);
+
         Logger.logDebug(logTag, "Sending \"" + title + "\" notification.");
 
-        StringBuilder reportString = new StringBuilder(message);
+        StringBuilder reportString = new StringBuilder(message == null ? "" : message);
 
         if (appInfoMode != null)
             reportString.append("\n\n").append(TermuxUtils.getAppInfoMarkdownString(currentPackageContext, appInfoMode, currentPackageName));
@@ -349,8 +470,10 @@ public class TermuxCrashUtils implements CrashHandler.CrashHandlerClient {
         setupCrashReportsNotificationChannel(termuxPackageContext);
 
         // Use markdown in notification
-        CharSequence notificationTextCharSequence = MarkdownUtils.getSpannedMarkdownText(termuxPackageContext, notificationTextString);
-        //CharSequence notificationTextCharSequence = notificationTextString;
+        CharSequence notificationTextCharSequence = MarkdownUtils.getSpannedMarkdownText(termuxPackageContext, effectiveNotificationText);
+        if (notificationTextCharSequence == null || notificationTextCharSequence.length() == 0) {
+            notificationTextCharSequence = effectiveNotificationText;
+        }
 
         // Build the notification
         Notification.Builder builder = TermuxNotificationUtils.getTermuxOrPluginAppNotificationBuilder(
@@ -373,6 +496,90 @@ public class TermuxCrashUtils implements CrashHandler.CrashHandlerClient {
     public static void setupCrashReportsNotificationChannel(final Context context) {
         NotificationUtils.setupNotificationChannel(context, TermuxConstants.TERMUX_CRASH_REPORTS_NOTIFICATION_CHANNEL_ID,
             TermuxConstants.TERMUX_CRASH_REPORTS_NOTIFICATION_CHANNEL_NAME, NotificationManager.IMPORTANCE_HIGH);
+    }
+
+    /**
+     * Derive a bounded plain-text summary from a crash report body when the caller does not
+     * provide explicit notification text.
+     */
+    @NonNull
+    static String deriveNotificationSummary(@Nullable String message, @Nullable CharSequence fallbackTitle) {
+        if (message != null && !message.trim().isEmpty()) {
+            String[] lines = message.split("\\r?\\n");
+            String crashMessageLine = extractSectionFirstLine(lines, "Crash Message");
+            if (crashMessageLine != null) {
+                return boundSummary(crashMessageLine);
+            }
+            String stacktraceLine = extractSectionFirstLine(lines, "Stacktrace");
+            if (stacktraceLine != null) {
+                return boundSummary(stacktraceLine);
+            }
+
+            String firstHeading = null;
+            for (String rawLine : lines) {
+                String trimmed = rawLine.trim();
+                if (trimmed.isEmpty() || isMarkdownDecorationLine(trimmed)) continue;
+                if (trimmed.startsWith("#")) {
+                    if (firstHeading == null) {
+                        String cleanedHeading = cleanMarkdownLine(trimmed);
+                        if (!cleanedHeading.isEmpty()) firstHeading = cleanedHeading;
+                    }
+                    continue;
+                }
+                String cleaned = cleanMarkdownLine(trimmed);
+                if (!cleaned.isEmpty() && !"-".equals(cleaned)) {
+                    return boundSummary(cleaned);
+                }
+            }
+            if (firstHeading != null) {
+                return boundSummary(firstHeading);
+            }
+        }
+        String fallback = fallbackTitle == null ? "" : fallbackTitle.toString().trim();
+        return fallback.isEmpty() ? TermuxConstants.TERMUX_APP_NAME + " Crash Report" : boundSummary(fallback);
+    }
+
+    @Nullable
+    private static String extractSectionFirstLine(String[] lines, String sectionHeader) {
+        boolean inSection = false;
+        for (String rawLine : lines) {
+            String trimmed = rawLine.trim();
+            if (trimmed.startsWith("#")) {
+                String heading = cleanMarkdownLine(trimmed);
+                if (inSection) return null;
+                if (sectionHeader.equalsIgnoreCase(heading)) {
+                    inSection = true;
+                }
+                continue;
+            }
+            if (!inSection) continue;
+            if (trimmed.isEmpty() || isMarkdownDecorationLine(trimmed)) continue;
+            String cleaned = cleanMarkdownLine(trimmed);
+            if (!cleaned.isEmpty() && !"-".equals(cleaned)) {
+                return cleaned;
+            }
+        }
+        return null;
+    }
+
+    private static boolean isMarkdownDecorationLine(String trimmed) {
+        return trimmed.startsWith("```") || trimmed.startsWith("~~~")
+            || trimmed.matches("^[-*_]{3,}$");
+    }
+
+    private static String cleanMarkdownLine(String trimmed) {
+        String s = trimmed.replaceFirst("^#+\\s*", "");
+        s = s.replace("`", "");
+        s = s.replaceAll("\\s+", " ").trim();
+        return s;
+    }
+
+    private static String boundSummary(String text) {
+        String normalized = text.replaceAll("\\s+", " ").trim();
+        if (normalized.length() <= MAX_NOTIFICATION_SUMMARY_LENGTH) {
+            return normalized;
+        }
+        return normalized.substring(0, MAX_NOTIFICATION_SUMMARY_LENGTH - 3).trim() + "...";
     }
 
 }

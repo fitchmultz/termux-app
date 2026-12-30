@@ -6,7 +6,9 @@ import androidx.annotation.Nullable;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
 import java.util.stream.Collectors;
 
 public class ExtraKeyButton {
@@ -84,17 +86,20 @@ public class ExtraKeyButton {
         if (keyFromConfig != null && macroFromConfig != null) {
             throw new JSONException("Both key and macro can't be set for the same key. key: \"" + keyFromConfig + "\", macro: \"" + macroFromConfig + "\"");
         } else if (keyFromConfig != null) {
-            keys = new String[]{keyFromConfig};
+            if (keyFromConfig.trim().isEmpty()) {
+                throw new JSONException("Key value cannot be empty or whitespace-only");
+            }
+            keys = new String[]{replaceAlias(extraKeyAliasMap, keyFromConfig)};
             this.macro = false;
         } else if (macroFromConfig != null) {
-            keys = macroFromConfig.split(" ");
+            String trimmedMacro = macroFromConfig.trim();
+            if (trimmedMacro.isEmpty()) {
+                throw new JSONException("Macro value cannot be empty or whitespace-only");
+            }
+            keys = parseMacroTokens(trimmedMacro, extraKeyAliasMap);
             this.macro = true;
         } else {
             throw new JSONException("All keys have to specify either key or macro");
-        }
-
-        for (int i = 0; i < keys.length; i++) {
-            keys[i] = replaceAlias(extraKeyAliasMap, keys[i]);
         }
 
         this.key = String.join(" ", keys);
@@ -112,8 +117,49 @@ public class ExtraKeyButton {
         this.popup = popup;
     }
 
+    private static String[] parseMacroTokens(@NonNull String trimmedMacro,
+                                             @NonNull ExtraKeysConstants.ExtraKeyDisplayMap extraKeyAliasMap) {
+        String[] rawTokens = trimmedMacro.split("\\s+");
+        int maxAliasWords = 1;
+        for (String alias : extraKeyAliasMap.keySet()) {
+            if (alias != null && alias.indexOf(' ') >= 0) {
+                int words = alias.trim().split("\\s+").length;
+                if (words > maxAliasWords) maxAliasWords = words;
+            }
+        }
+
+        List<String> resolved = new ArrayList<>(rawTokens.length);
+        int i = 0;
+        while (i < rawTokens.length) {
+            String matchedValue = null;
+            int matchedLen = 1;
+            int maxLen = Math.min(maxAliasWords, rawTokens.length - i);
+            for (int len = maxLen; len >= 2; len--) {
+                StringBuilder candidate = new StringBuilder(rawTokens[i]);
+                for (int j = 1; j < len; j++) {
+                    candidate.append(' ').append(rawTokens[i + j]);
+                }
+                String keyCandidate = candidate.toString();
+                if (extraKeyAliasMap.containsKey(keyCandidate)) {
+                    matchedValue = extraKeyAliasMap.get(keyCandidate);
+                    matchedLen = len;
+                    break;
+                }
+            }
+            if (matchedValue != null) {
+                resolved.add(matchedValue);
+                i += matchedLen;
+            } else {
+                resolved.add(replaceAlias(extraKeyAliasMap, rawTokens[i]));
+                i++;
+            }
+        }
+        return resolved.toArray(new String[0]);
+    }
+
     public String getStringFromJson(@NonNull JSONObject config, @NonNull String key) {
         try {
+            if (config.isNull(key)) return null;
             return config.getString(key);
         } catch (JSONException e) {
             return null;

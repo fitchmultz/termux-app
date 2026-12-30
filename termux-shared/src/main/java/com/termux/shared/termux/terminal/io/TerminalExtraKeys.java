@@ -29,7 +29,10 @@ public class TerminalExtraKeys implements ExtraKeysView.IExtraKeysView {
     @Override
     public void onExtraKeyButtonClick(View view, ExtraKeyButton buttonInfo, MaterialButton button) {
         if (buttonInfo.isMacro()) {
-            String[] keys = buttonInfo.getKey().split(" ");
+            String macroKey = buttonInfo.getKey();
+            String trimmed = macroKey == null ? "" : macroKey.trim();
+            if (trimmed.isEmpty()) return;
+            String[] keys = trimmed.split("\\s+");
             boolean ctrlDown = false;
             boolean altDown = false;
             boolean shiftDown = false;
@@ -66,8 +69,10 @@ public class TerminalExtraKeys implements ExtraKeysView.IExtraKeysView {
             KeyEvent keyEvent = new KeyEvent(0, 0, KeyEvent.ACTION_UP, keyCode, 0, metaState);
             mTerminalView.onKeyDown(keyCode, keyEvent);
         } else {
-            key.codePoints().forEach(codePoint ->
-                mTerminalView.inputCodePoint(TerminalView.KEY_EVENT_SOURCE_VIRTUAL_KEYBOARD, codePoint, ctrlDown, altDown));
+            key.codePoints().forEach(codePoint -> {
+                int effectiveCodePoint = shiftDown ? Character.toUpperCase(codePoint) : codePoint;
+                mTerminalView.inputCodePoint(TerminalView.KEY_EVENT_SOURCE_VIRTUAL_KEYBOARD, effectiveCodePoint, ctrlDown, altDown);
+            });
         }
     }
 
