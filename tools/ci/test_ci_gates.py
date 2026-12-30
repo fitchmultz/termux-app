@@ -621,7 +621,7 @@ class RobolectricSeedTest(HostTest):
 
 
 class FixturePublicationTest(HostTest):
-    def test_stages_both_outputs_and_cleans_up_a_failed_publication(self) -> None:
+    def publish(self, output: Path, proof: Path) -> subprocess.CompletedProcess[str]:
         node = shutil.which("node")
         if node is None:
             self.skipTest("requires Node.js")
@@ -632,28 +632,43 @@ class FixturePublicationTest(HostTest):
         end = generator.index("\nconsole.log(", start)
         script = """\
 import { randomUUID } from "node:crypto";
-import { rename, rm, writeFile } from "node:fs/promises";
+import { link, rename, rm, writeFile } from "node:fs/promises";
 const output = Buffer.from("new bytes");
 const proof = { generatorSha256: "test digest" };
 const [outputPath, proofPath] = process.argv.slice(1);
 """ + generator[start:end]
+        return self.command(node, "--input-type=module", "-e", script, output, proof)
+
+    def test_stages_both_outputs_and_cleans_up_a_failed_publication(self) -> None:
         output = self.write("stream.ansi", "old bytes")
         missing_proof = self.work / "absent/proof.json"
-        result = self.command(
-            node, "--input-type=module", "-e", script, output, missing_proof
-        )
-        self.reject(result, "ENOENT")
+        self.reject(self.publish(output, missing_proof), "ENOENT")
         self.assertEqual("old bytes", output.read_text())
         self.assertEqual([], list(self.work.glob("*.tmp")))
         proof = self.write("proof.json", "old proof")
-        self.succeeds(
-            self.command(node, "--input-type=module", "-e", script, output, proof)
-        )
+        self.succeeds(self.publish(output, proof))
         self.assertEqual("new bytes", output.read_text())
         self.assertEqual(
             {"generatorSha256": "test digest"}, json.loads(proof.read_text())
         )
         self.assertEqual([], list(self.work.glob("*.tmp")))
+
+    def test_rolls_back_the_fixture_when_the_proof_rename_fails(self) -> None:
+        proof = self.work / "proof.json"
+        proof.mkdir()
+        original = b"\x1b_Gold fixture bytes\x1b\\"
+        for had_fixture in (True, False):
+            with self.subTest(had_fixture=had_fixture):
+                output = self.work / f"stream-{had_fixture}.ansi"
+                if had_fixture:
+                    output.write_bytes(original)
+                entries = sorted(self.work.iterdir())
+                self.reject(self.publish(output, proof), "EISDIR")
+                if had_fixture:
+                    self.assertEqual(original, output.read_bytes())
+                else:
+                    self.assertFalse(output.exists())
+                self.assertEqual(entries, sorted(self.work.iterdir()))
 
 
 if __name__ == "__main__":

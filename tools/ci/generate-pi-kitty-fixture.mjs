@@ -2,7 +2,7 @@
 // Execute the unchanged, externally supplied pinned Pi module. No copied/model emitter.
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
-import { readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { link, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -325,14 +325,37 @@ const proofContents = JSON.stringify(proof, null, 2) + "\n";
 const suffix = `.${randomUUID()}.tmp`;
 const outputTemp = outputPath + suffix;
 const proofTemp = proofPath + suffix;
+const outputBackup = `${outputPath}.backup${suffix}`;
+let hasBackup = false;
+let outputPublished = false;
 try {
   await writeFile(outputTemp, output, { flag: "wx" });
   await writeFile(proofTemp, proofContents, { flag: "wx" });
+  // Preserve the original inode without taking the fixture out of place.
+  try {
+    await link(outputPath, outputBackup);
+    hasBackup = true;
+  } catch (error) {
+    if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) {
+      throw error;
+    }
+  }
   await rename(outputTemp, outputPath);
+  outputPublished = true;
   await rename(proofTemp, proofPath);
 } catch (error) {
   await Promise.allSettled([rm(outputTemp, { force: true }), rm(proofTemp, { force: true })]);
+  if (outputPublished && hasBackup) {
+    await rename(outputBackup, outputPath);
+  } else if (outputPublished) {
+    await rm(outputPath, { force: true });
+  } else if (hasBackup) {
+    await rm(outputBackup, { force: true });
+  }
   throw error;
+}
+if (hasBackup) {
+  await rm(outputBackup, { force: true });
 }
 console.log(
   JSON.stringify(
