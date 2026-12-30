@@ -31,7 +31,11 @@ public class MediaScannerAPI {
 
         ResultReturner.returnData(apiReceiver, intent, out -> {
             scanFiles(out, context, filePaths, totalScanned, verbose);
-            if (recursive) scanFilesRecursively(out, context, filePaths, totalScanned, verbose);
+            if (recursive) {
+                for (String filePath : filePaths) {
+                    scanFilesRecursively(out, context, new File(filePath), totalScanned, verbose);
+                }
+            }
             out.println(String.format(Locale.ENGLISH, "Finished scanning %d file(s)", totalScanned[0]));
         });
     }
@@ -50,30 +54,28 @@ public class MediaScannerAPI {
         totalScanned[0] += filePaths.length;
     }
 
-    private static void scanFilesRecursively(PrintWriter out, Context context, String[] filePaths, Integer[] totalScanned, Boolean verbose) {
-        for (String filePath : filePaths) {
-            Deque<File> subDirs = new ArrayDeque<>();
-            subDirs.push(new File(filePath));
-            while (!subDirs.isEmpty()) {
-                File currentPath = subDirs.pop();
-                if (!currentPath.isDirectory() || !currentPath.canRead()) continue;
+    static void scanFilesRecursively(PrintWriter out, Context context, File root, Integer[] totalScanned, boolean verbose) {
+        Deque<File> subDirs = new ArrayDeque<>();
+        subDirs.push(root);
+        while (!subDirs.isEmpty()) {
+            File currentPath = subDirs.pop();
+            if (!currentPath.isDirectory() || !currentPath.canRead()) continue;
 
-                File[] fileList = null;
+            File[] fileList = null;
 
-                try {
-                    fileList = currentPath.listFiles();
-                } catch (SecurityException e) {
-                    Logger.logStackTraceWithMessage(LOG_TAG, String.format("Failed to open '%s'", currentPath.toString()), e);
+            try {
+                fileList = currentPath.listFiles();
+            } catch (SecurityException e) {
+                Logger.logStackTraceWithMessage(LOG_TAG, String.format("Failed to open '%s'", currentPath.toString()), e);
+            }
+
+            if (fileList != null && fileList.length > 0) {
+                String[] filesToScan = new String[fileList.length];
+                for (int i = 0; i < fileList.length; i++) {
+                    filesToScan[i] = fileList[i].toString();
+                    if (fileList[i].isDirectory()) subDirs.push(fileList[i]);
                 }
-
-                if (fileList != null && fileList.length > 0) {
-                    String[] filesToScan = new String[fileList.length];
-                    for (int i = 0; i < fileList.length; i++) {
-                        filesToScan[i] = fileList[i].toString();
-                        if (fileList[i].isDirectory()) subDirs.push(fileList[i]);
-                    }
-                    scanFiles(out, context, filesToScan, totalScanned, verbose);
-                }
+                scanFiles(out, context, filesToScan, totalScanned, verbose);
             }
         }
     }

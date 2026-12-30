@@ -13,6 +13,7 @@ import android.speech.SpeechRecognizer;
 import android.speech.tts.TextToSpeech;
 import android.speech.tts.UtteranceProgressListener;
 
+import com.termux.api.apis.TextToSpeechAPI.TextToSpeechService.Utterances;
 import com.termux.api.util.ResultReturner;
 
 import org.junit.After;
@@ -27,11 +28,13 @@ import org.robolectric.annotation.Config;
 import org.robolectric.annotation.Implementation;
 import org.robolectric.annotation.Implements;
 import org.robolectric.shadows.ShadowSpeechRecognizer;
+import org.robolectric.shadows.ShadowSystemClock;
 
 import java.io.ByteArrayInputStream;
 import java.io.PrintWriter;
 import java.io.StringWriter;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.Executors;
@@ -144,6 +147,52 @@ public class SpeechAndTtsApiHardeningTest {
         } finally {
             controller.destroy();
         }
+    }
+
+    @Test public void ttsLongSlowLineCanFinishWithoutRangeCallbacks() throws Exception {
+        Utterances normal = new Utterances(1.0f);
+        Utterances slow = new Utterances(0.5f);
+        for (Utterances playback : List.of(normal, slow)) {
+            playback.add("line", 3_600);
+            playback.onStart("line");
+        }
+        long normalBudget = normal.remainingWaitMillis();
+        assertTrue("A long line needs more than two minutes even at normal speed", normalBudget > 120_000);
+        assertEquals(2 * normalBudget, slow.remainingWaitMillis());
+
+        ShadowSystemClock.advanceBy(Duration.ofMillis(normalBudget + 1));
+        assertTrue("A long line must still be playing at half speed", slow.remainingWaitMillis() > 0);
+        slow.onDone("line");
+        assertTrue(slow.awaitCompletion());
+    }
+
+    @Test public void ttsPlaybackProgressRenewsDeadlineButRepeatedRangesDoNotHideAStall() throws Exception {
+        Utterances playback = new Utterances(1.0f);
+        playback.add("line", 100);
+        assertEquals(120_000, playback.remainingWaitMillis());
+        ShadowSystemClock.advanceBy(Duration.ofSeconds(90));
+        playback.onStart("line");
+        assertEquals(120_000, playback.remainingWaitMillis());
+
+        ShadowSystemClock.advanceBy(Duration.ofSeconds(90));
+        playback.onRangeStart("line", 25, 29, 1_000);
+        assertEquals(120_000, playback.remainingWaitMillis());
+
+        ShadowSystemClock.advanceBy(Duration.ofMinutes(2));
+        playback.onRangeStart("line", 25, 29, 1_000);
+        assertTrue(playback.remainingWaitMillis() <= 0);
+        assertFalse(playback.awaitCompletion());
+    }
+
+    @Test public void ttsSilentHeadUtteranceTimesOutWithoutWaitingForTheEntireQueue() throws Exception {
+        Utterances playback = new Utterances(1.0f);
+        playback.add("first", 20);
+        playback.add("second", 3_900);
+        assertEquals(120_000, playback.remainingWaitMillis());
+
+        ShadowSystemClock.advanceBy(Duration.ofMinutes(2));
+        assertTrue(playback.remainingWaitMillis() <= 0);
+        assertFalse(playback.awaitCompletion());
     }
 
     private ServiceController<SpeechToTextAPI.SpeechToTextService> speechService(boolean available) {

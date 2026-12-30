@@ -30,7 +30,6 @@ import org.robolectric.shadows.util.DataSource;
 import java.io.File;
 import java.io.PrintWriter;
 import java.io.StringWriter;
-import java.util.Objects;
 
 import static com.termux.api.apis.MediaPlayerAPI.MediaPlayerService.*;
 import static com.termux.api.apis.MicRecorderAPI.MicRecorderService.*;
@@ -137,23 +136,27 @@ public class MediaMicVolumeVibrateHardeningTest {
 
     @Test public void scanRecursesIntoRemainingSiblingAfterUnreadableDirectory() throws Exception {
         File root = temp.newFolder();
-        assertTrue(new File(root, "one").mkdir());
-        assertTrue(new File(root, "two").mkdir());
-        File[] siblings = Objects.requireNonNull(root.listFiles());
-        // The last sibling is visited first by the LIFO traversal.
-        File unreadable = siblings[1];
-        File visible = new File(siblings[0], "visible.jpg");
+        File readable = new File(root, "readable");
+        File unreadable = new File(root, "unreadable") {
+            @Override public boolean canRead() { return false; }
+        };
+        assertTrue(readable.mkdir());
+        assertTrue(unreadable.mkdir());
+        File visible = new File(readable, "visible.jpg");
+        File hidden = new File(unreadable, "hidden.jpg");
         assertTrue(visible.createNewFile());
-        assertTrue(unreadable.setReadable(false, false));
-        try {
-            assertFalse(unreadable.canRead());
-            MediaScannerAPI.onReceive(new TermuxApiReceiver(), app, new Intent()
-                .putExtra("paths", new String[]{root.getPath()}).putExtra("recursive", true));
-            assertTrue(ShadowMediaScannerConnection.getSavedPaths().contains(visible.getPath()));
-            assertEquals("Finished scanning 4 file(s)\n", Output.stdout);
-        } finally {
-            assertTrue(unreadable.setReadable(true, true));
-        }
+        assertTrue(hidden.createNewFile());
+        File directory = new File(root.getPath()) {
+            // The traversal visits the unreadable sibling first, regardless of filesystem enumeration order.
+            @Override public File[] listFiles() { return new File[]{readable, unreadable}; }
+        };
+
+        Integer[] scanned = {0};
+        MediaScannerAPI.scanFilesRecursively(new PrintWriter(new StringWriter()), app, directory, scanned, false);
+
+        assertTrue(ShadowMediaScannerConnection.getSavedPaths().contains(visible.getPath()));
+        assertFalse(ShadowMediaScannerConnection.getSavedPaths().contains(hidden.getPath()));
+        assertEquals(Integer.valueOf(3), scanned[0]);
     }
 
     @Test public void vibrateSuppressesDndUnlessForced() throws InterruptedException {
