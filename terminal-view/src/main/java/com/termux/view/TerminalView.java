@@ -1223,7 +1223,12 @@ public final class TerminalView extends View {
         }
 
         int rowsInHistory = mEmulator.getScreen().getActiveTranscriptRows();
-        if (mTopRow < -rowsInHistory) setTopRow(-rowsInHistory);
+        if (mTopRow < -rowsInHistory) {
+            stopFling();
+            setTopRow(-rowsInHistory);
+        } else if (rowsInHistory == 0) {
+            stopFling();
+        }
 
         boolean selecting = isSelectingText();
         boolean scrollLocked = mEmulator.isAutoScrollDisabled();

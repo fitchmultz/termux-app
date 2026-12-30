@@ -545,17 +545,30 @@ public class TerminalRendererAndGestureHardeningTest {
         assertTrue(shouldInterceptMouseTrackedTap(true, mixedDouble, 13, 1));
     }
 
-    // R21-13: Embedded prompt recognizes 2..4-space indented and immediate action rows while preserving Markdown blockquotes.
+    // R21-13: Embedded prompt recognizes 2..4-space indented action rows and framed-dialog immediate actions
+    // while keeping Markdown blockquotes in bordered editors classified as BORDERED_EDITOR.
     @Test
     public void embeddedPromptRecognizesIndentedAndImmediateActionRowsWhilePreservingMarkdownBlockquotes() {
         TerminalEmulator indented = screen(16, 2, 1, RULE, "> " + CARET, "", "  → model", RULE);
         assertEquals(new TextInputRegion(EMBEDDED_PROMPT, 1, 1, 0, 15), detectActiveTextInputRegion(indented));
 
-        TerminalEmulator immediate = screen(16, 2, 1, RULE, "> " + CARET, "  → model", RULE);
-        assertEquals(new TextInputRegion(EMBEDDED_PROMPT, 1, 1, 0, 15), detectActiveTextInputRegion(immediate));
+        TerminalEmulator indentedSecondRow = screen(16, 2, 1, RULE, "> " + CARET, "", "  other", "    › pick", RULE);
+        assertEquals(new TextInputRegion(EMBEDDED_PROMPT, 1, 1, 0, 15), detectActiveTextInputRegion(indentedSecondRow));
 
-        TerminalEmulator immediateSecondRow = screen(16, 2, 1, RULE, "> " + CARET, "  other", "    › pick", RULE);
-        assertEquals(new TextInputRegion(EMBEDDED_PROMPT, 1, 1, 0, 15), detectActiveTextInputRegion(immediateSecondRow));
+        TerminalEmulator framedImmediateAllow = screen(16, 2, 4, RULE, "", "Allow tool?", "", "> " + CARET,
+            "  → Allow", "    Deny", RULE);
+        assertEquals(new TextInputRegion(EMBEDDED_PROMPT, 4, 4, 0, 15), detectActiveTextInputRegion(framedImmediateAllow));
+
+        TerminalEmulator framedImmediateYes = screen(16, 2, 4, RULE, "", "Confirm", "", "> " + CARET,
+            "  › Yes", RULE);
+        assertEquals(new TextInputRegion(EMBEDDED_PROMPT, 4, 4, 0, 15), detectActiveTextInputRegion(framedImmediateYes));
+
+        // Markdown blockquote inside a bordered editor followed immediately by an arrow-prefixed line stays BORDERED_EDITOR.
+        TerminalEmulator blockquoteArrow = screen(16, 2, 1, RULE, "> " + CARET, "  → item", RULE);
+        assertEquals(new TextInputRegion(BORDERED_EDITOR, 0, 3, 0, 15), detectActiveTextInputRegion(blockquoteArrow));
+
+        TerminalEmulator paddedBlockquoteArrow = screen(16, 2, 2, RULE, "", "> " + CARET, "  → item", RULE);
+        assertEquals(new TextInputRegion(BORDERED_EDITOR, 0, 4, 0, 15), detectActiveTextInputRegion(paddedBlockquoteArrow));
 
         TerminalEmulator blockquoteImmediate = screen(16, 2, 1, RULE, "> " + CARET, "  continuation", "  - item", "→text", RULE);
         assertEquals(new TextInputRegion(BORDERED_EDITOR, 0, 5, 0, 15), detectActiveTextInputRegion(blockquoteImmediate));

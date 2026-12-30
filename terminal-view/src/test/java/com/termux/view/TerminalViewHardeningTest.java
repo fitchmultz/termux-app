@@ -532,6 +532,19 @@ public class TerminalViewHardeningTest {
         ReflectionHelpers.callInstanceMethod(view, "advanceFling");
         assertTrue(view.mScroller.isFinished());
         assertEquals(-2, view.getTopRow());
+
+        // Clearing scrollback (CSI 3 J) during an active fling stops the scroller immediately on clamp.
+        view.setTopRow(-15);
+        view.mGestureRecognizer.mListener.onFling(null, 0, 4000);
+        assertFalse(view.mScroller.isFinished());
+        append(view.mEmulator, "\033[3J");
+        assertEquals(0, view.mEmulator.getScreen().getActiveTranscriptRows());
+        view.onScreenUpdated();
+        assertEquals(0, view.getTopRow());
+        assertTrue("CSI 3 J scrollback clamp must stop active fling immediately", view.mScroller.isFinished());
+        ShadowSystemClock.advanceBy(Duration.ofMillis(50));
+        ReflectionHelpers.callInstanceMethod(view, "advanceFling");
+        assertEquals(0, view.getTopRow());
     }
 
     // R21-7: Lazy default TerminalRenderer avoids NPE when setTypeface or attachSession+layout precedes setTextSize.

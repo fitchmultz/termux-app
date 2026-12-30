@@ -183,13 +183,24 @@ public final class TerminalTextInputDetector {
             || !isPureHorizontalRuleRow(lineAt(screen, bottom), left, right)) return false;
         if (row != top + 1 && (!isBlankSpan(lineAt(screen, top + 1), left, right)
             || !isBlankSpan(lineAt(screen, row - 1), left, right))) return false;
+        boolean blankAfterPrompt = isBlankSpan(lineAt(screen, row + 1), left, right);
+        if (!blankAfterPrompt && !hasHeaderRow(screen, top + 2, row - 2, left, right)) return false;
+        int firstActionRow = blankAfterPrompt ? row + 2 : row + 1;
+        if (firstActionRow >= bottom) return false;
         int maxArrowCol = Math.min(right - 1, left + 4);
-        for (int r = row + 1; r < bottom; r++) {
+        for (int r = firstActionRow; r < bottom; r++) {
             TerminalRow line = lineAt(screen, r);
             int arrowCol = left;
             while (arrowCol < maxArrowCol && isBlank(cellChar(line, arrowCol))) arrowCol++;
             char arrow = cellChar(line, arrowCol);
             if ((arrow == '→' || arrow == '›') && isBlank(cellChar(line, arrowCol + 1))) return true;
+        }
+        return false;
+    }
+
+    private static boolean hasHeaderRow(TerminalBuffer screen, int fromRow, int toRow, int left, int right) {
+        for (int r = fromRow; r <= toRow; r++) {
+            if (!isBlankSpan(lineAt(screen, r), left, right)) return true;
         }
         return false;
     }
