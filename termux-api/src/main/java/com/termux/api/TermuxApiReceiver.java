@@ -7,9 +7,14 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
+import android.os.Handler;
+import android.os.Looper;
 import android.provider.Settings;
 import android.util.JsonWriter;
 import android.widget.Toast;
+
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 
 import com.termux.api.activities.TermuxApiPermissionActivity;
 import com.termux.api.apis.AudioAPI;
@@ -94,12 +99,25 @@ public class TermuxApiReceiver extends BroadcastReceiver {
     }
 
     private void returnJsonError(Intent intent, String errorMessage) {
+        returnJsonError(intent, errorMessage, null);
+    }
+
+    private void returnJsonError(Intent intent, String errorMessage, @Nullable Runnable onFinished) {
         ResultReturner.returnData(this, intent, new ResultReturner.ResultJsonWriter() {
             @Override
             public void writeJson(JsonWriter out) throws Exception {
                 out.beginObject().name("error").value(errorMessage).endObject();
             }
-        });
+        }, onFinished);
+    }
+
+    private static void runOnMainLooper(@NonNull Runnable action) {
+        Looper mainLooper = Looper.getMainLooper();
+        if (mainLooper != null && Looper.myLooper() != mainLooper) {
+            new Handler(mainLooper).post(action);
+        } else {
+            action.run();
+        }
     }
 
     private void doWork(Context context, Intent intent) {
@@ -119,15 +137,16 @@ public class TermuxApiReceiver extends BroadcastReceiver {
                 break;
             case "Brightness":
                 if (!Settings.System.canWrite(context)) {
-                    returnJsonError(intent, "Please grant the following permission to use this command: "
-                        + Manifest.permission.WRITE_SETTINGS);
-                    Toast.makeText(context, "Please enable permission for Termux:API", Toast.LENGTH_LONG).show();
-
+                    Context appContext = context.getApplicationContext();
                     // user must enable WRITE_SETTINGS permission this special way
                     Intent settingsIntent = new Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS,
                         Uri.parse("package:" + context.getPackageName()));
                     settingsIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                    context.startActivity(settingsIntent);
+                    returnJsonError(intent, "Please grant the following permission to use this command: "
+                        + Manifest.permission.WRITE_SETTINGS, () -> runOnMainLooper(() -> {
+                        Toast.makeText(appContext, "Please enable permission for Termux:API", Toast.LENGTH_LONG).show();
+                        appContext.startActivity(settingsIntent);
+                    }));
                     return;
                 }
                 BrightnessAPI.onReceive(this, context, intent);
@@ -203,10 +222,13 @@ public class TermuxApiReceiver extends BroadcastReceiver {
                 boolean notificationServiceEnabled = notificationManager != null
                     && notificationManager.isNotificationListenerAccessGranted(cn);
                 if (!notificationServiceEnabled) {
-                    returnJsonError(intent, "Please give Termux:API Notification Access");
-                    Toast.makeText(context, "Please give Termux:API Notification Access", Toast.LENGTH_LONG).show();
-                    context.startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                    Context appContext = context.getApplicationContext();
+                    Intent settingsIntent = new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    returnJsonError(intent, "Please give Termux:API Notification Access", () -> runOnMainLooper(() -> {
+                        Toast.makeText(appContext, "Please give Termux:API Notification Access", Toast.LENGTH_LONG).show();
+                        appContext.startActivity(settingsIntent);
+                    }));
                 } else {
                     NotificationListAPI.onReceive(this, context, intent);
                 }

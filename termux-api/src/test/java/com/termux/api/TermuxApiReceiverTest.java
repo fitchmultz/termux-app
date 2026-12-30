@@ -75,16 +75,27 @@ public class TermuxApiReceiverTest {
         static Object lastOwner;
         static String stdin;
         static String stdout;
+        static boolean deferOnFinished;
+        static Runnable lastOnFinished;
 
         @Implementation protected static void returnData(Object context, Intent intent,
                 ResultReturner.ResultWriter writer) throws Exception {
+            returnData(context, intent, writer, null);
+        }
+
+        @Implementation protected static void returnData(Object context, Intent intent,
+                ResultReturner.ResultWriter writer, Runnable onFinished) throws Exception {
             lastOwner = context;
+            lastOnFinished = onFinished;
             if (writer instanceof ResultReturner.WithInput input) {
                 input.setInput(new ByteArrayInputStream(stdin.getBytes(StandardCharsets.UTF_8)));
             }
             StringWriter output = new StringWriter();
             if (writer != null) writer.writeResult(new PrintWriter(output));
             stdout = output.toString();
+            if (onFinished != null && !deferOnFinished) {
+                onFinished.run();
+            }
         }
     }
 
@@ -126,22 +137,33 @@ public class TermuxApiReceiverTest {
         assertFalse(Settings.System.canWrite(app));
         CommandIO.lastOwner = null;
         CommandIO.stdout = null;
+        CommandIO.lastOnFinished = null;
+        CommandIO.deferOnFinished = true;
+        try {
+            TermuxApiReceiver receiver = new TermuxApiReceiver();
+            receiver.onReceive(app, new Intent().putExtra("api_method", "Brightness"));
 
-        TermuxApiReceiver receiver = new TermuxApiReceiver();
-        receiver.onReceive(app, new Intent().putExtra("api_method", "Brightness"));
+            assertSame("Brightness denial must pass receiver as ResultReturner owner", receiver, CommandIO.lastOwner);
+            assertNotNull(CommandIO.stdout);
+            assertTrue(new JSONObject(CommandIO.stdout).getString("error").contains(Manifest.permission.WRITE_SETTINGS));
+            assertNull("Settings must not launch before ResultReturner completion callback runs",
+                shadowOf(app).getNextStartedActivity());
+            assertNotNull("Brightness denial must supply an onFinished callback", CommandIO.lastOnFinished);
 
-        assertSame("Brightness denial must pass receiver as ResultReturner owner", receiver, CommandIO.lastOwner);
-        assertNotNull(CommandIO.stdout);
-        assertTrue(new JSONObject(CommandIO.stdout).getString("error").contains(Manifest.permission.WRITE_SETTINGS));
+            CommandIO.lastOnFinished.run();
+            shadowOf(Looper.getMainLooper()).idle();
 
-        // Must NOT launch TermuxApiPermissionActivity; must launch ACTION_MANAGE_WRITE_SETTINGS with package URI directly.
-        Intent settings = shadowOf(app).getNextStartedActivity();
-        assertNotNull("WRITE_SETTINGS activity was not launched", settings);
-        assertEquals(Settings.ACTION_MANAGE_WRITE_SETTINGS, settings.getAction());
-        assertEquals(Uri.parse("package:" + app.getPackageName()), settings.getData());
-        assertEquals(Intent.FLAG_ACTIVITY_NEW_TASK, settings.getFlags() & Intent.FLAG_ACTIVITY_NEW_TASK);
-        assertNull("Must not launch extra runtime permission activity for WRITE_SETTINGS",
-            shadowOf(app).getNextStartedActivity());
+            // Must NOT launch TermuxApiPermissionActivity; must launch ACTION_MANAGE_WRITE_SETTINGS with package URI directly.
+            Intent settings = shadowOf(app).getNextStartedActivity();
+            assertNotNull("WRITE_SETTINGS activity was not launched", settings);
+            assertEquals(Settings.ACTION_MANAGE_WRITE_SETTINGS, settings.getAction());
+            assertEquals(Uri.parse("package:" + app.getPackageName()), settings.getData());
+            assertEquals(Intent.FLAG_ACTIVITY_NEW_TASK, settings.getFlags() & Intent.FLAG_ACTIVITY_NEW_TASK);
+            assertNull("Must not launch extra runtime permission activity for WRITE_SETTINGS",
+                shadowOf(app).getNextStartedActivity());
+        } finally {
+            CommandIO.deferOnFinished = false;
+        }
     }
 
     // R13-12: Null intent returns cleanly; missing/unknown api_method returns receiver-owned JSON error
@@ -173,15 +195,28 @@ public class TermuxApiReceiverTest {
 
         CommandIO.lastOwner = null;
         CommandIO.stdout = null;
-        TermuxApiReceiver receiver = new TermuxApiReceiver();
-        receiver.onReceive(app, new Intent().putExtra("api_method", "NotificationList"));
+        CommandIO.lastOnFinished = null;
+        CommandIO.deferOnFinished = true;
+        try {
+            TermuxApiReceiver receiver = new TermuxApiReceiver();
+            receiver.onReceive(app, new Intent().putExtra("api_method", "NotificationList"));
 
-        assertSame(receiver, CommandIO.lastOwner);
-        assertTrue(new JSONObject(CommandIO.stdout).getString("error").contains("Notification Access"));
-        Intent settings = shadowOf(app).getNextStartedActivity();
-        assertNotNull(settings);
-        assertEquals(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS, settings.getAction());
-        assertEquals(Intent.FLAG_ACTIVITY_NEW_TASK, settings.getFlags() & Intent.FLAG_ACTIVITY_NEW_TASK);
+            assertSame(receiver, CommandIO.lastOwner);
+            assertTrue(new JSONObject(CommandIO.stdout).getString("error").contains("Notification Access"));
+            assertNull("Notification settings must not launch before ResultReturner completion callback runs",
+                shadowOf(app).getNextStartedActivity());
+            assertNotNull("NotificationList denial must supply an onFinished callback", CommandIO.lastOnFinished);
+
+            CommandIO.lastOnFinished.run();
+            shadowOf(Looper.getMainLooper()).idle();
+
+            Intent settings = shadowOf(app).getNextStartedActivity();
+            assertNotNull(settings);
+            assertEquals(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS, settings.getAction());
+            assertEquals(Intent.FLAG_ACTIVITY_NEW_TASK, settings.getFlags() & Intent.FLAG_ACTIVITY_NEW_TASK);
+        } finally {
+            CommandIO.deferOnFinished = false;
+        }
     }
 
     // R13-14: Runtime permission denial from TermuxApiReceiver passes receiver as resultOwner for goAsync()

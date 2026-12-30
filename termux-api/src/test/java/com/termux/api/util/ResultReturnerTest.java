@@ -287,6 +287,44 @@ public class ResultReturnerTest {
             notifications.stream().anyMatch(n -> n.contains("Failed to write command result")));
     }
 
+    // R13-2 (review fix): Handlers calling out.flush(); out.close(); succeed cleanly while real I/O errors still fail
+    @Test
+    public void r13_2_handlerClosingPrintWriterSucceedsOnHealthySocketAndFailsOnBrokenPipe() {
+        FakeLocalSocket healthySocket = new FakeLocalSocket();
+        ResultReturner.socketFactory = () -> healthySocket;
+        ResultReturner.resultExecutor = DIRECT_EXECUTOR;
+
+        OrderedReceiverHarness okHarness = new OrderedReceiverHarness();
+        ResultReturner.returnData(okHarness.receiver, new Intent().putExtra("socket_output", "close-ok"), out -> {
+            out.print("sensor-ok");
+            out.flush();
+            out.close();
+        });
+
+        assertTrue(okHarness.isFinished());
+        assertEquals("Handler calling out.close() must succeed with code 0", 0, okHarness.resultCode());
+        assertTrue("No spurious error notification expected: " + notifications, notifications.isEmpty());
+        assertEquals("sensor-ok", healthySocket.output.toString(StandardCharsets.UTF_8));
+        assertEquals(1, healthySocket.closeCalls.get());
+
+        // Broken pipe must still fail even when the handler calls out.close().
+        FakeLocalSocket brokenSocket = new FakeLocalSocket();
+        brokenSocket.writeError = new IOException("Broken pipe");
+        ResultReturner.socketFactory = () -> brokenSocket;
+
+        OrderedReceiverHarness failHarness = new OrderedReceiverHarness();
+        ResultReturner.returnData(failHarness.receiver, new Intent().putExtra("socket_output", "close-fail"), out -> {
+            out.print("sensor-ok");
+            out.flush();
+            out.close();
+        });
+
+        assertTrue(failHarness.isFinished());
+        assertEquals("Underlying broken pipe must still fail with code 1", 1, failHarness.resultCode());
+        assertTrue("Broken pipe must notify",
+            notifications.stream().anyMatch(n -> n.contains("Failed to write command result")));
+    }
+
     // R13-3: ResultJsonWriter uses non-closing FilterWriter and flushes before println()
     @Test
     public void r13_3_resultJsonWriterKeepsPrintWriterOpenEvenWhenSubclassClosesJsonWriter() {
@@ -381,7 +419,10 @@ public class ResultReturnerTest {
         assertTrue("PendingResult must finish on rejection", harness.isFinished());
         assertEquals(1, harness.resultCode());
         assertEquals(1, onFinishedCalls.get());
+        assertTrue("Rejection must notify user via errorNotifier",
+            notifications.stream().anyMatch(n -> n.contains("RejectedExecutionException")));
 
+        notifications.clear();
         TrackingActivity activity = Robolectric.buildActivity(TrackingActivity.class).create().get();
         AtomicInteger actFinished = new AtomicInteger();
         ResultReturner.returnData(activity, new Intent().putExtra("socket_output", "rej-act"),
@@ -391,6 +432,8 @@ public class ResultReturnerTest {
         assertEquals(1, shadowOf(activity).getResultCode());
         assertEquals(1, activity.finishCalls.get());
         assertEquals(1, actFinished.get());
+        assertTrue("Activity rejection must notify user via errorNotifier",
+            notifications.stream().anyMatch(n -> n.contains("RejectedExecutionException")));
     }
 
     // R13-6: Socket timeout set, transport deadline aborts stuck socket, WithStringInput caps size
@@ -446,9 +489,50 @@ public class ResultReturnerTest {
             assertTrue(harness.isFinished());
             assertEquals("Timed-out transport must report failure code 1", 1, harness.resultCode());
             assertTrue("Deadline must close stuck socket", stuckSocket.closeCalls.get() >= 1);
+
+            // Reusing the same pooled worker thread after a deadline timeout (or near-deadline finish)
+            // must never observe a leaked interrupt flag.
+            AtomicBoolean leakedInterrupt = new AtomicBoolean(true);
+            CountDownLatch nextTaskDone = new CountDownLatch(1);
+            worker.execute(() -> {
+                leakedInterrupt.set(Thread.currentThread().isInterrupted());
+                nextTaskDone.countDown();
+            });
+            assertTrue(nextTaskDone.await(3, TimeUnit.SECONDS));
+            assertFalse("Reused pooled worker thread must not be left interrupted", leakedInterrupt.get());
         } finally {
             worker.shutdownNow();
             assertTrue(worker.awaitTermination(3, TimeUnit.SECONDS));
+        }
+
+        // Near-deadline completion race: completing right around the deadline must never leave
+        // a reused worker thread interrupted after the task exits.
+        ExecutorService raceWorker = Executors.newSingleThreadExecutor();
+        ResultReturner.resultExecutor = raceWorker;
+        ResultReturner.transportDeadlineMs = 1L;
+        try {
+            for (int i = 0; i < 15; i++) {
+                FakeLocalSocket fastSocket = new FakeLocalSocket();
+                ResultReturner.socketFactory = () -> fastSocket;
+                CountDownLatch done = new CountDownLatch(1);
+                ResultReturner.returnData(app, new Intent().putExtra("socket_output", "race-" + i), out -> {
+                    out.print("fast");
+                }, done::countDown);
+                assertTrue(done.await(3, TimeUnit.SECONDS));
+            }
+            // Wait past any scheduled 1ms deadline callbacks, then verify worker thread is clean.
+            Thread.sleep(30);
+            AtomicBoolean workerInterrupted = new AtomicBoolean(true);
+            CountDownLatch checkDone = new CountDownLatch(1);
+            raceWorker.execute(() -> {
+                workerInterrupted.set(Thread.currentThread().isInterrupted());
+                checkDone.countDown();
+            });
+            assertTrue(checkDone.await(3, TimeUnit.SECONDS));
+            assertFalse("Late deadline callback must never interrupt a reused worker thread", workerInterrupted.get());
+        } finally {
+            raceWorker.shutdownNow();
+            assertTrue(raceWorker.awaitTermination(3, TimeUnit.SECONDS));
         }
     }
 

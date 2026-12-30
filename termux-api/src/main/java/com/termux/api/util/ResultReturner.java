@@ -363,6 +363,26 @@ public abstract class ResultReturner {
         }
     }
 
+    private static final class NonClosingPrintWriter extends PrintWriter {
+        NonClosingPrintWriter(@NonNull Writer out) {
+            super(out);
+        }
+
+        @Override
+        public void close() {
+            flush();
+        }
+    }
+
+    private static final class DeadlineState {
+        boolean completed;
+        boolean timedOut;
+
+        synchronized boolean isTimedOut() {
+            return timedOut;
+        }
+    }
+
     public static abstract class ResultJsonWriter implements ResultWriter {
         @Override
         public final void writeResult(PrintWriter out) throws Exception {
@@ -583,10 +603,11 @@ public abstract class ResultReturner {
 
             runnable = () -> {
                 PrintWriter writer = null;
+                PrintWriter handlerWriter = null;
                 LocalSocket outputSocket = null;
                 AtomicReference<LocalSocket> activeOutputSocket = new AtomicReference<>();
                 AtomicReference<LocalSocket> activeInputSocket = new AtomicReference<>();
-                AtomicBoolean timedOut = new AtomicBoolean(false);
+                DeadlineState deadlineState = new DeadlineState();
                 ScheduledFuture<?> deadlineFuture = null;
                 boolean inConnectPhase = false;
                 int resultCode = 1;
@@ -602,13 +623,21 @@ public abstract class ResultReturner {
                     final long deadlineMs = transportDeadlineMs;
                     if (deadlineMs > 0) {
                         deadlineFuture = DEADLINE_SCHEDULER.schedule(() -> {
-                            if (timedOut.compareAndSet(false, true)) {
-                                Logger.logError(LOG_TAG, "Result transport timed out after " + deadlineMs + " ms for "
-                                    + getApiMethodLabel(intent));
-                                abortSocket(activeInputSocket.get());
-                                abortSocket(activeOutputSocket.get());
+                            LocalSocket inputToAbort;
+                            LocalSocket outputToAbort;
+                            synchronized (deadlineState) {
+                                if (deadlineState.completed || deadlineState.timedOut) {
+                                    return;
+                                }
+                                deadlineState.timedOut = true;
+                                inputToAbort = activeInputSocket.get();
+                                outputToAbort = activeOutputSocket.get();
                                 workerThread.interrupt();
                             }
+                            Logger.logError(LOG_TAG, "Result transport timed out after " + deadlineMs + " ms for "
+                                + getApiMethodLabel(intent));
+                            abortSocket(inputToAbort);
+                            abortSocket(outputToAbort);
                         }, deadlineMs, TimeUnit.MILLISECONDS);
                     }
 
@@ -623,6 +652,7 @@ public abstract class ResultReturner {
                     inConnectPhase = false;
                     outputSocket.setSoTimeout(socketTimeoutMs);
                     writer = new PrintWriter(outputSocket.getOutputStream());
+                    handlerWriter = new NonClosingPrintWriter(writer);
 
                     if (resultWriter != null) {
                         try {
@@ -644,12 +674,12 @@ public abstract class ResultReturner {
                                     inConnectPhase = false;
                                     inputSocket.setSoTimeout(socketTimeoutMs);
                                     ((WithInput) resultWriter).setInput(inputSocket.getInputStream());
-                                    resultWriter.writeResult(writer);
+                                    resultWriter.writeResult(handlerWriter);
                                 } finally {
                                     activeInputSocket.set(null);
                                 }
                             } else {
-                                resultWriter.writeResult(writer);
+                                resultWriter.writeResult(handlerWriter);
                             }
                         } finally {
                             if (resultWriter instanceof WithAncillaryFd) {
@@ -658,11 +688,12 @@ public abstract class ResultReturner {
                         }
                     }
 
+                    handlerWriter.flush();
                     writer.flush();
-                    if (writer.checkError()) {
+                    if (handlerWriter.checkError() || writer.checkError()) {
                         throw new IOException("Failed to write command result");
                     }
-                    if (timedOut.get()) {
+                    if (deadlineState.isTimedOut()) {
                         throw new SocketTimeoutException("Result transport timed out");
                     }
 
@@ -670,7 +701,7 @@ public abstract class ResultReturner {
                         " sent by API server " + getApiServerLabel(intent));
                     resultCode = 0;
                 } catch (Throwable t) {
-                    if (timedOut.get() && !(t instanceof SocketTimeoutException)) {
+                    if (deadlineState.isTimedOut() && !(t instanceof SocketTimeoutException)) {
                         SocketTimeoutException timeoutException = new SocketTimeoutException("Result transport timed out");
                         timeoutException.initCause(t);
                         t = timeoutException;
@@ -696,10 +727,16 @@ public abstract class ResultReturner {
                     if (deadlineFuture != null) {
                         deadlineFuture.cancel(false);
                     }
+                    boolean wasTimedOut;
+                    synchronized (deadlineState) {
+                        deadlineState.completed = true;
+                        wasTimedOut = deadlineState.timedOut;
+                    }
                     activeOutputSocket.set(null);
                     activeInputSocket.set(null);
-                    if (timedOut.get()) {
-                        // Clear interrupt flag if our own deadline interrupted this pooled worker thread.
+                    if (wasTimedOut) {
+                        // Clear interrupt flag strictly after deadlineState.completed prevents any
+                        // late interrupt from racing onto a reused pooled or HandlerThread worker.
                         Thread.interrupted();
                     }
 
@@ -736,7 +773,14 @@ public abstract class ResultReturner {
             try {
                 resultExecutor.execute(runnable);
             } catch (RejectedExecutionException e) {
-                Logger.logStackTraceWithMessage(LOG_TAG, "Rejected result task for " + getApiMethodLabel(intent), e);
+                String header = "Error in " + LOG_TAG + " for " + getApiMethodLabel(intent) +
+                    " sent by API server " + getApiServerLabel(intent);
+                String message = header + ":\n\n" +
+                    IntentUtils.getIntentString(intent) + "\n\n" +
+                    "Error";
+                Logger.logStackTraceWithMessage(LOG_TAG, message, e);
+                errorNotifier.notifyError(ResultReturner.context, LOG_TAG,
+                    TermuxConstants.TERMUX_API_APP_NAME + " Error", header, message, e);
                 if (finalized.compareAndSet(false, true)) {
                     finishResult(isOrderedBroadcast, asyncResult, activity, 1);
                     invokeOnFinished(onFinished);
