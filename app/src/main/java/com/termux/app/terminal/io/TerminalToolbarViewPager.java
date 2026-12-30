@@ -44,8 +44,7 @@ public class TerminalToolbarViewPager extends ViewPager {
     @Override
     protected void onMeasure(int widthSpec, int heightSpec) {
         ExtraKeysView keys = findViewById(R.id.terminal_toolbar_extra_keys);
-        boolean populate = keys == null;
-        if (populate || rowHeight == 0) {
+        if (keys == null || rowHeight == 0) {
             // ViewPager creates its pages during the first measurement.
             super.onMeasure(widthSpec, heightSpec);
             if (rowHeight == 0) return;
@@ -55,10 +54,10 @@ public class TerminalToolbarViewPager extends ViewPager {
         keys.setCompactSingleRow(compactHeight);
         keys.fitRows(MeasureSpec.getSize(widthSpec));
         int height = rowHeight * keys.getRowCount();
-        getLayoutParams().height = height;
+        ViewGroup.LayoutParams lp = getLayoutParams();
+        if (lp != null) lp.height = height;
         int exactHeight = MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY);
-        if (!populate || exactHeight != heightSpec || keys.isLayoutRequested())
-            super.onMeasure(widthSpec, exactHeight);
+        super.onMeasure(widthSpec, exactHeight);
     }
 
     public static class PageAdapter extends PagerAdapter {
@@ -138,10 +137,10 @@ public class TerminalToolbarViewPager extends ViewPager {
                         activity.showToast(activity.getString(R.string.evidence_delivery_failed), true);
                         return true;
                     }
+                    editText.setText("");
                 } else {
                     activity.getTermuxTerminalSessionClient().removeFinishedSession(session);
                 }
-                editText.setText("");
             }
             return true;
         });

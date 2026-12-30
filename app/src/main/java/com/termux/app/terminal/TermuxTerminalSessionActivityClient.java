@@ -46,6 +46,7 @@ public class TermuxTerminalSessionActivityClient extends TermuxTerminalSessionCl
 
     private int mBellSoundId;
     private Runnable mDrawerScroll;
+    private AlertDialog mActiveDialog;
     private boolean mTitleRefreshPosted;
     private final Runnable mRefreshTitles = () -> {
         mTitleRefreshPosted = false;
@@ -113,6 +114,31 @@ public class TermuxTerminalSessionActivityClient extends TermuxTerminalSessionCl
         if (mDrawerScroll != null) {
             mActivity.findViewById(R.id.terminal_sessions_list).removeCallbacks(mDrawerScroll);
             mDrawerScroll = null;
+        }
+        dismissActiveDialog();
+    }
+
+    public void onDestroy() {
+        dismissActiveDialog();
+    }
+
+    private void dismissActiveDialog() {
+        AlertDialog dialog = mActiveDialog;
+        mActiveDialog = null;
+        if (dialog != null && dialog.isShowing()) {
+            dialog.dismiss();
+        }
+    }
+
+    private void showTrackedDialog(AlertDialog dialog) {
+        dismissActiveDialog();
+        mActiveDialog = dialog;
+        dialog.setOnDismissListener(d -> {
+            if (mActiveDialog == d) mActiveDialog = null;
+        });
+        dialog.show();
+        if (!dialog.isShowing() && mActiveDialog == dialog) {
+            mActiveDialog = null;
         }
     }
 
@@ -380,19 +406,20 @@ public class TermuxTerminalSessionActivityClient extends TermuxTerminalSessionCl
     }
 
     private void confirmSessionExit(TerminalSession session, boolean removeAfterExit) {
-        if (session == null) return;
+        if (session == null || mActivity.isFinishing() || mActivity.isDestroyed()) return;
 
-        new AlertDialog.Builder(mActivity)
+        AlertDialog dialog = new AlertDialog.Builder(mActivity)
             .setIcon(android.R.drawable.ic_dialog_alert)
             .setMessage(R.string.title_confirm_kill_process)
-            .setPositiveButton(android.R.string.yes, (dialog, id) -> {
+            .setPositiveButton(android.R.string.yes, (d, id) -> {
                 if (removeAfterExit)
                     exitSession(session);
                 else
                     session.finishIfRunning();
             })
             .setNegativeButton(android.R.string.no, null)
-            .show();
+            .create();
+        showTrackedDialog(dialog);
     }
 
     private void exitSession(TerminalSession session) {
@@ -402,12 +429,17 @@ public class TermuxTerminalSessionActivityClient extends TermuxTerminalSessionCl
 
     @SuppressLint("InflateParams")
     public void renameSession(final TerminalSession sessionToRename) {
-        if (sessionToRename == null) return;
+        if (sessionToRename == null || mActivity.isFinishing() || mActivity.isDestroyed()) return;
 
-        TextInputDialogUtils.textInput(mActivity, R.string.title_rename_session, sessionToRename.mSessionName, R.string.action_rename_session_confirm, text -> {
-            renameSession(sessionToRename, text);
-            termuxSessionListNotifyUpdated();
-        }, -1, null, -1, null, null);
+        dismissActiveDialog();
+        AlertDialog dialog = TextInputDialogUtils.textInputDialog(mActivity, R.string.title_rename_session,
+            sessionToRename.mSessionName, R.string.action_rename_session_confirm, text -> {
+                renameSession(sessionToRename, text);
+                termuxSessionListNotifyUpdated();
+            }, -1, null, -1, null, d -> {
+                if (mActiveDialog == d) mActiveDialog = null;
+            });
+        if (dialog != null && dialog.isShowing()) mActiveDialog = dialog;
     }
 
     private void renameSession(TerminalSession sessionToRename, String text) {
@@ -430,8 +462,13 @@ public class TermuxTerminalSessionActivityClient extends TermuxTerminalSessionCl
         if (service == null) return;
 
         if (service.getTermuxSessionsSize() >= MAX_SESSIONS) {
-            new AlertDialog.Builder(mActivity).setTitle(R.string.title_max_terminals_reached).setMessage(R.string.msg_max_terminals_reached)
-                .setPositiveButton(android.R.string.ok, null).show();
+            if (mActivity.isFinishing() || mActivity.isDestroyed()) return;
+            AlertDialog dialog = new AlertDialog.Builder(mActivity)
+                .setTitle(R.string.title_max_terminals_reached)
+                .setMessage(R.string.msg_max_terminals_reached)
+                .setPositiveButton(android.R.string.ok, null)
+                .create();
+            showTrackedDialog(dialog);
         } else {
             TerminalSession currentSession = mActivity.getCurrentSession();
 
