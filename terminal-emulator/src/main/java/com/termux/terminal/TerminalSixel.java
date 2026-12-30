@@ -1,7 +1,6 @@
 package com.termux.terminal;
 
 import android.graphics.Bitmap;
-import android.graphics.Canvas;
 
 import java.util.Arrays;
 
@@ -44,21 +43,12 @@ public class TerminalSixel {
 
     protected final int[] mColorMap;
     protected int mColor;
-    protected boolean mOpaqueBackground;
-    protected int mBackgroundColor;
-    protected int mAspectRatioNum = 1;
-    protected int mAspectRatioDen = 1;
     private int[] mBand;
     private int mBandY = -1;
     private int mBandDirtyMinX = Integer.MAX_VALUE, mBandDirtyMaxX;
 
 
     protected TerminalSixel(TerminalSessionClient client, Bitmap bitmap) {
-        this(client, bitmap, false, 0);
-    }
-
-    protected TerminalSixel(TerminalSessionClient client, Bitmap bitmap,
-                            boolean opaqueBackground, int backgroundColor) {
         mClient = client;
         mBitmap = bitmap;
 
@@ -71,18 +61,10 @@ public class TerminalSixel {
         Arrays.fill(mColorMap, 0xFF000000);
         System.arraycopy(SIXEL__INITIAL_COLOR_MAP, 0, mColorMap, 0, 16);
         mColor = mColorMap[0];
-
-        mOpaqueBackground = opaqueBackground;
-        mBackgroundColor = opaqueBackground ? (backgroundColor | 0xFF000000) : 0;
     }
 
 
     public static TerminalSixel build(TerminalSessionClient client, int bitmapWidth, int bitmapHeight) {
-        return build(client, bitmapWidth, bitmapHeight, false, 0);
-    }
-
-    public static TerminalSixel build(TerminalSessionClient client, int bitmapWidth, int bitmapHeight,
-                                      boolean opaqueBackground, int backgroundColor) {
         if (!TerminalBitmap.isBitmapSizeValid(bitmapWidth, bitmapHeight)) {
             Logger.logError(client, LOG_TAG, "Invalid initial sixel bitmap dimensions");
             return null;
@@ -93,9 +75,8 @@ public class TerminalSixel {
                 Logger.logError(client, LOG_TAG, "Invalid initial sixel bitmap dimensions");
                 return null;
             }
-            int fillColor = opaqueBackground ? (backgroundColor | 0xFF000000) : 0;
-            bitmap.eraseColor(fillColor);
-            return new TerminalSixel(client, bitmap, opaqueBackground, fillColor);
+            bitmap.eraseColor(0);
+            return new TerminalSixel(client, bitmap);
         } catch (RuntimeException | OutOfMemoryError e) {
             Logger.logError(client, LOG_TAG, "Create sixel bitmap failed");
             return null;
@@ -147,29 +128,6 @@ public class TerminalSixel {
 
     public int getColor() {
         return mColor;
-    }
-
-    public boolean isOpaqueBackground() {
-        return mOpaqueBackground;
-    }
-
-    public int getBackgroundColor() {
-        return mBackgroundColor;
-    }
-
-    public void setPixelAspectRatio(int numerator, int denominator) {
-        if (numerator > 0 && denominator > 0) {
-            mAspectRatioNum = numerator;
-            mAspectRatioDen = denominator;
-        }
-    }
-
-    public int getPixelAspectRatioNumerator() {
-        return mAspectRatioNum;
-    }
-
-    public int getPixelAspectRatioDenominator() {
-        return mAspectRatioDen;
     }
 
 
@@ -280,11 +238,9 @@ public class TerminalSixel {
 
     private int prepareBand(int requiredWidth) {
         int stride = mBand == null ? 0 : mBand.length / SIXEL__LINE_LEN;
-        int fill = mOpaqueBackground ? mBackgroundColor : 0;
         if (requiredWidth > stride) {
             int width = mBitmap.getWidth();
             int[] band = new int[width * SIXEL__LINE_LEN];
-            if (fill != 0) Arrays.fill(band, fill);
             if (mBand != null && mBandY == mCurY) {
                 for (int row = 0; row < SIXEL__LINE_LEN; row++) {
                     System.arraycopy(mBand, row * stride, band, row * width, stride);
@@ -293,7 +249,7 @@ public class TerminalSixel {
             mBand = band;
             stride = width;
         } else if (mBandY != mCurY) {
-            Arrays.fill(mBand, fill);
+            Arrays.fill(mBand, 0);
         }
         mBandY = mCurY;
         return stride;
@@ -310,21 +266,8 @@ public class TerminalSixel {
     private boolean replaceBitmap(int width, int height) {
         flushBand();
         if (width == mBitmap.getWidth() && height == mBitmap.getHeight()) return true;
-        Bitmap resized;
-        if (mOpaqueBackground) {
-            resized = TerminalBitmap.allocateBitmap(width, height);
-            if (resized == null) return false;
-            try {
-                resized.eraseColor(mBackgroundColor);
-                new Canvas(resized).drawBitmap(mBitmap, 0, 0, null);
-            } catch (RuntimeException | OutOfMemoryError e) {
-                resized.recycle();
-                throw e;
-            }
-        } else {
-            resized = TerminalBitmap.resizeBitmap(LOG_TAG, "sixel", mClient, mBitmap, width, height);
-            if (resized == null) return false;
-        }
+        Bitmap resized = TerminalBitmap.resizeBitmap(LOG_TAG, "sixel", mClient, mBitmap, width, height);
+        if (resized == null) return false;
         if (resized != mBitmap) {
             mBitmap.recycle();
             mBitmap = resized;

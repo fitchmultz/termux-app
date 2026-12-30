@@ -326,7 +326,7 @@ static int parse_nonneg_fd(const char* name, size_t max_len)
 
 static void close_inherited_fds_async_safe(long max_fd)
 {
-#if defined(SYS_close_range)
+#if defined(SYS_close_range) && !defined(__ANDROID__)
     if (syscall(SYS_close_range, 3U, ~0U, 0U) == 0) return;
 #endif
 #if defined(__linux__) && defined(SYS_getdents64)
