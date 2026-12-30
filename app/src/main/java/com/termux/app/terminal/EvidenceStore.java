@@ -34,6 +34,9 @@ public final class EvidenceStore {
     // Main-thread snapshots include queued writes, so replacement views see edits immediately.
     private final Map<String, EvidenceDraft> snapshots = new LinkedHashMap<>();
     private final Map<String, EvidenceDraft> drafts = new LinkedHashMap<>();
+    /** Writer-owned: a failed publication must be retried with its marker removal. */
+    private record Publication(String handle, EvidenceDraft draft) {}
+    private Publication unpublished;
     /** The pending batch ID survives process death until the draft commit. */
     private enum ImportState { IDLE, RUNNING }
     private ImportState importState = ImportState.IDLE;
@@ -130,15 +133,28 @@ public final class EvidenceStore {
     }
 
     private boolean persist(String handle, EvidenceDraft draft, boolean finishImport) {
+        if (finishImport || (unpublished != null && unpublished.handle().equals(handle))) {
+            unpublished = new Publication(handle, draft);
+        }
         try {
             SharedPreferences.Editor edit = saved.edit();
-            if (finishImport) edit.remove("import_pending");
-            if (draft.isEmpty()) edit.remove("draft:" + handle);
-            else edit.putString("draft:" + handle, draft.toJson());
-            return edit.commit();
+            if (unpublished != null) {
+                // Another draft can now contain paths from this batch, e.g. through Recover.
+                if (!unpublished.handle().equals(handle)) writeDraft(edit, unpublished.handle(), unpublished.draft());
+                edit.remove("import_pending");
+            }
+            writeDraft(edit, handle, draft);
+            if (!edit.commit()) return false;
+            unpublished = null;
+            return true;
         } catch (JSONException | RuntimeException ignored) {
             return false;
         }
+    }
+
+    private static void writeDraft(SharedPreferences.Editor edit, String handle, EvidenceDraft draft) throws JSONException {
+        if (draft.isEmpty()) edit.remove("draft:" + handle);
+        else edit.putString("draft:" + handle, draft.toJson());
     }
 
     public ArrayList<String> savedHandles() {
@@ -195,7 +211,9 @@ public final class EvidenceStore {
             });
         };
         lastWrite = CompletableFuture.runAsync(() -> {
-            if (!saved.edit().putString("import_pending", batch.id().toString()).commit()) {
+            // Don't replace the previous batch's recovery marker until its draft is durable.
+            if ((unpublished != null && !persist(unpublished.handle(), unpublished.draft(), false))
+                || !saved.edit().putString("import_pending", batch.id().toString()).commit()) {
                 main.post(() -> {
                     importState = ImportState.IDLE;
                     notifyResult(R.string.evidence_save_failed);

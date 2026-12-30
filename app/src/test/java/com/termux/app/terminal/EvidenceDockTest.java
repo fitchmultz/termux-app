@@ -220,6 +220,88 @@ public class EvidenceDockTest {
     }
 
     @Test
+    public void sendConfirmationUsesTheCurrentDraftAndRejectsUnsafeChanges() {
+        TermuxActivity activity = startPicker(task -> {}).get();
+        EvidenceStore store = ((TermuxApplication) activity.getApplication()).getEvidenceStore();
+        TerminalSession target = activity.getCurrentSession();
+        EditText editor = activity.findViewById(R.id.terminal_toolbar_stacked_text_input);
+        android.view.View send = activity.findViewById(R.id.evidence_send);
+
+        editor.setText("initial");
+        send.performClick();
+        editor.setText("edited\nbefore confirming");
+        acceptEvidenceDialog(DialogInterface.BUTTON_POSITIVE);
+        assertEquals("", TestSessions.input(target));
+        assertEquals("edited\nbefore confirming", editor.getText().toString());
+        assertEquals(activity.getString(R.string.evidence_no_bracketed_paste), ShadowToast.getTextOfLatestToast());
+
+        editor.setText("another draft");
+        send.performClick();
+        editor.setText("");
+        acceptEvidenceDialog(DialogInterface.BUTTON_POSITIVE);
+        assertEquals("", TestSessions.input(target));
+        assertEquals(activity.getString(R.string.evidence_empty), ShadowToast.getTextOfLatestToast());
+
+        editor.setText("before");
+        send.performClick();
+        editor.setText("current");
+        acceptEvidenceDialog(DialogInterface.BUTTON_POSITIVE);
+        assertEquals("current\r", TestSessions.input(target));
+        assertEquals("", editor.getText().toString());
+
+        editor.setText("wait");
+        send.performClick();
+        store.importEvidence(target.mHandle, "Agent", "new evidence", new java.util.ArrayList<>());
+        assertTrue(store.isImporting());
+        acceptEvidenceDialog(DialogInterface.BUTTON_POSITIVE);
+        assertEquals("", TestSessions.input(target));
+        assertEquals("wait", editor.getText().toString());
+        assertEquals(activity.getString(R.string.evidence_import_busy), ShadowToast.getTextOfLatestToast());
+    }
+
+    @Test
+    public void removingAnAttachmentPersistsUncheckpointedTextAndDisposingClosesDialogs() {
+        TermuxActivity activity = startPicker(Runnable::run).get();
+        TerminalSession target = activity.getCurrentSession();
+        EvidenceStore store = ((TermuxApplication) activity.getApplication()).getEvidenceStore();
+        EvidenceDock dock = ReflectionHelpers.getField(activity, "mEvidenceDock");
+        EditText editor = activity.findViewById(R.id.terminal_toolbar_stacked_text_input);
+        store.get(target.mHandle).files.add("/private/evidence/screenshot.png");
+        store.save(target.mHandle);
+        ReflectionHelpers.callInstanceMethod(dock, "refreshAttachments");
+        android.widget.LinearLayout attachments = activity.findViewById(R.id.evidence_attachments);
+        editor.setText("uncheckpointed");
+        attachments.getChildAt(0).performClick();
+        acceptEvidenceDialog(DialogInterface.BUTTON_POSITIVE);
+        EvidenceStore restored = new EvidenceStore(activity);
+        assertEquals("uncheckpointed", restored.get(target.mHandle).text);
+        assertTrue(restored.get(target.mHandle).files.isEmpty());
+
+        store.get(target.mHandle).files.add("/private/evidence/new.png");
+        ReflectionHelpers.callInstanceMethod(dock, "refreshAttachments");
+        attachments.getChildAt(0).performClick();
+        android.app.AlertDialog attachment = ShadowAlertDialog.getLatestAlertDialog();
+        assertTrue(attachment.isShowing());
+        byte[] enable = "\033[?2004h".getBytes(StandardCharsets.UTF_8);
+        target.getEmulator().append(enable, enable.length);
+        activity.findViewById(R.id.evidence_send).performClick();
+        assertFalse(attachment.isShowing());
+        android.app.AlertDialog send = ShadowAlertDialog.getLatestAlertDialog();
+        assertTrue(send.isShowing());
+        send.getButton(DialogInterface.BUTTON_POSITIVE).performClick();
+        dock.dispose();
+        assertFalse(send.isShowing());
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+        assertEquals("", TestSessions.input(target));
+        assertEquals("uncheckpointed", editor.getText().toString());
+    }
+
+    private static void acceptEvidenceDialog(int button) {
+        ShadowAlertDialog.getLatestAlertDialog().getButton(button).performClick();
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+    }
+
+    @Test
     public void pendingShareOffersTheFirstLiveSessionWithoutRestarting() {
         Application app = RuntimeEnvironment.getApplication();
         TermuxAppSharedProperties.init(app);

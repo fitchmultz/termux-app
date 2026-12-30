@@ -17,8 +17,13 @@ import com.termux.shared.termux.TermuxConstants;
 import java.io.File;
 import java.io.FileNotFoundException;
 import java.io.IOException;
-import java.util.Collections;
-import java.util.LinkedList;
+import java.nio.file.FileAlreadyExistsException;
+import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.util.ArrayDeque;
+import java.util.HashSet;
 import java.util.Locale;
 
 /**
@@ -36,8 +41,15 @@ public class TermuxDocumentsProvider extends DocumentsProvider {
 
     private static final String ALL_MIME_TYPES = "*/*";
 
-    private static final File BASE_DIR = TermuxConstants.TERMUX_HOME_DIR;
+    private final File baseDir;
 
+    public TermuxDocumentsProvider() {
+        this(TermuxConstants.TERMUX_HOME_DIR);
+    }
+
+    TermuxDocumentsProvider(File baseDir) {
+        this.baseDir = baseDir;
+    }
 
     // The default columns to return information about a root if no specific
     // columns are requested in a query.
@@ -67,46 +79,59 @@ public class TermuxDocumentsProvider extends DocumentsProvider {
     public Cursor queryRoots(String[] projection) {
         final MatrixCursor result = new MatrixCursor(projection != null ? projection : DEFAULT_ROOT_PROJECTION);
         final String applicationName = getContext().getString(R.string.application_name);
+        // Keep the advertised root ID stable even when Android exposes the app directory via an alias.
+        final String rootId = baseDir.getAbsolutePath();
 
         final MatrixCursor.RowBuilder row = result.newRow();
-        row.add(Root.COLUMN_ROOT_ID, getDocIdForFile(BASE_DIR));
-        row.add(Root.COLUMN_DOCUMENT_ID, getDocIdForFile(BASE_DIR));
+        row.add(Root.COLUMN_ROOT_ID, rootId);
+        row.add(Root.COLUMN_DOCUMENT_ID, rootId);
         row.add(Root.COLUMN_SUMMARY, null);
         row.add(Root.COLUMN_FLAGS, Root.FLAG_SUPPORTS_CREATE | Root.FLAG_SUPPORTS_SEARCH | Root.FLAG_SUPPORTS_IS_CHILD);
         row.add(Root.COLUMN_TITLE, applicationName);
         row.add(Root.COLUMN_MIME_TYPES, ALL_MIME_TYPES);
-        row.add(Root.COLUMN_AVAILABLE_BYTES, BASE_DIR.getFreeSpace());
+        row.add(Root.COLUMN_AVAILABLE_BYTES, baseDir.getFreeSpace());
         row.add(Root.COLUMN_ICON, R.mipmap.ic_launcher);
         return result;
     }
 
     @Override
     public Cursor queryDocument(String documentId, String[] projection) throws FileNotFoundException {
+        final Path root = realPath(baseDir.toPath());
+        final Path file = getFileForDocId(root, documentId);
         final MatrixCursor result = new MatrixCursor(projection != null ? projection : DEFAULT_DOCUMENT_PROJECTION);
-        includeFile(result, documentId, null);
+        includeFile(result, root, documentId, file);
         return result;
     }
 
     @Override
     public Cursor queryChildDocuments(String parentDocumentId, String[] projection, String sortOrder) throws FileNotFoundException {
+        final Path root = realPath(baseDir.toPath());
+        final Path parent = getDirectoryForDocId(root, parentDocumentId);
         final MatrixCursor result = new MatrixCursor(projection != null ? projection : DEFAULT_DOCUMENT_PROJECTION);
-        final File parent = getFileForDocId(parentDocumentId);
-        for (File file : parent.listFiles()) {
-            includeFile(result, null, file);
+        final String[] children = parent.toFile().list();
+        if (children == null) return result;
+        for (String name : children) {
+            final String id = new File(parentDocumentId, name).getAbsolutePath();
+            try {
+                final Path child = getFileForDocId(root, id);
+                if (isDescendant(parent, child)) includeFile(result, root, id, child);
+            } catch (FileNotFoundException ignored) {
+                // The entry disappeared or does not resolve to a document we can expose.
+            }
         }
         return result;
     }
 
     @Override
     public ParcelFileDescriptor openDocument(final String documentId, String mode, CancellationSignal signal) throws FileNotFoundException {
-        final File file = getFileForDocId(documentId);
+        final File file = getFileForDocId(realPath(baseDir.toPath()), documentId).toFile();
         final int accessMode = ParcelFileDescriptor.parseMode(mode);
         return ParcelFileDescriptor.open(file, accessMode);
     }
 
     @Override
     public AssetFileDescriptor openDocumentThumbnail(String documentId, Point sizeHint, CancellationSignal signal) throws FileNotFoundException {
-        final File file = getFileForDocId(documentId);
+        final File file = getFileForDocId(realPath(baseDir.toPath()), documentId).toFile();
         final ParcelFileDescriptor pfd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY);
         return new AssetFileDescriptor(pfd, 0, file.length());
     }
@@ -118,73 +143,76 @@ public class TermuxDocumentsProvider extends DocumentsProvider {
 
     @Override
     public String createDocument(String parentDocumentId, String mimeType, String displayName) throws FileNotFoundException {
-        File newFile = new File(parentDocumentId, displayName);
-        int noConflictId = 2;
-        while (newFile.exists()) {
-            newFile = new File(parentDocumentId, displayName + " (" + noConflictId++ + ")");
+        if (displayName == null || displayName.isEmpty() || ".".equals(displayName) || "..".equals(displayName)
+                || displayName.indexOf('/') >= 0 || displayName.indexOf('\\') >= 0 || displayName.indexOf('\0') >= 0) {
+            throw new FileNotFoundException("Invalid document name: " + displayName);
         }
-        try {
-            boolean succeeded;
-            if (Document.MIME_TYPE_DIR.equals(mimeType)) {
-                succeeded = newFile.mkdir();
-            } else {
-                succeeded = newFile.createNewFile();
+        final Path parent = getDirectoryForDocId(realPath(baseDir.toPath()), parentDocumentId);
+        for (int suffix = 1; ; suffix++) {
+            final Path file = parent.resolve(suffix == 1 ? displayName : displayName + " (" + suffix + ")");
+            try {
+                // Neither creation operation follows an existing link at file.
+                if (Document.MIME_TYPE_DIR.equals(mimeType)) Files.createDirectory(file);
+                else Files.createFile(file);
+                return file.toString();
+            } catch (FileAlreadyExistsException ignored) {
+                // Reserve a numbered name atomically, including when the original is a dangling link.
+            } catch (IOException e) {
+                throw documentError("Failed to create document " + file, e);
             }
-            if (!succeeded) {
-                throw new FileNotFoundException("Failed to create document with id " + newFile.getPath());
-            }
-        } catch (IOException e) {
-            throw new FileNotFoundException("Failed to create document with id " + newFile.getPath());
         }
-        return newFile.getPath();
     }
 
     @Override
     public void deleteDocument(String documentId) throws FileNotFoundException {
-        File file = getFileForDocId(documentId);
-        if (!file.delete()) {
-            throw new FileNotFoundException("Failed to delete document with id " + documentId);
+        final Path root = realPath(baseDir.toPath());
+        if (getFileForDocId(root, documentId).equals(root)) {
+            throw new FileNotFoundException("Cannot delete the document root");
+        }
+        final Path path = Paths.get(documentId);
+        final Path parent = getDirectoryForDocId(root, path.getParent().toString());
+        try {
+            // Delete the named entry, not the target of a link with that name.
+            Files.delete(parent.resolve(path.getFileName()));
+        } catch (IOException e) {
+            throw documentError("Failed to delete document " + documentId, e);
         }
     }
 
     @Override
     public String getDocumentType(String documentId) throws FileNotFoundException {
-        File file = getFileForDocId(documentId);
-        return getMimeType(file);
+        final File file = getFileForDocId(realPath(baseDir.toPath()), documentId).toFile();
+        return getMimeType(file, new File(documentId).getName());
     }
 
     @Override
     public Cursor querySearchDocuments(String rootId, String query, String[] projection) throws FileNotFoundException {
+        final Path root = realPath(baseDir.toPath());
+        final Path parent = getDirectoryForDocId(root, rootId);
         final MatrixCursor result = new MatrixCursor(projection != null ? projection : DEFAULT_DOCUMENT_PROJECTION);
-        final File parent = getFileForDocId(rootId);
-
-        // This example implementation searches file names for the query and doesn't rank search
-        // results, so we can stop as soon as we find a sufficient number of matches.  Other
-        // implementations might rank results and use other data about files, rather than the file
-        // name, to produce a match.
-        final LinkedList<File> pending = new LinkedList<>();
-        pending.add(parent);
+        final ArrayDeque<File> pending = new ArrayDeque<>();
+        final HashSet<Path> visited = new HashSet<>();
+        pending.add(new File(rootId));
 
         final String normalizedQuery = query == null ? "" : query.toLowerCase(Locale.ROOT);
         final int MAX_SEARCH_RESULTS = 50;
         while (!pending.isEmpty() && result.getCount() < MAX_SEARCH_RESULTS) {
-            final File file = pending.removeFirst();
-            // Avoid directories outside the $HOME directory linked with symlinks (to avoid e.g. search
-            // through the whole SD card).
-            boolean isInsideHome;
+            final File entry = pending.removeFirst();
+            final String id = entry.getAbsolutePath();
+            final Path path;
             try {
-                isInsideHome = file.getCanonicalPath().startsWith(TermuxConstants.TERMUX_HOME_DIR_PATH);
-            } catch (IOException e) {
-                isInsideHome = true;
+                path = getFileForDocId(root, id);
+            } catch (FileNotFoundException ignored) {
+                continue;
             }
-            if (isInsideHome) {
-                if (file.isDirectory()) {
-                    Collections.addAll(pending, file.listFiles());
-                } else {
-                    if (file.getName().toLowerCase(Locale.ROOT).contains(normalizedQuery)) {
-                        includeFile(result, null, file);
-                    }
+            if (!path.startsWith(parent)) continue;
+            if (Files.isDirectory(path)) {
+                if (visited.add(path)) {
+                    final String[] children = path.toFile().list();
+                    if (children != null) for (String name : children) pending.add(new File(entry, name));
                 }
+            } else if (entry.getName().toLowerCase(Locale.ROOT).contains(normalizedQuery) && visited.add(path)) {
+                includeFile(result, root, id, path);
             }
         }
 
@@ -193,33 +221,65 @@ public class TermuxDocumentsProvider extends DocumentsProvider {
 
     @Override
     public boolean isChildDocument(String parentDocumentId, String documentId) {
-        return documentId.startsWith(parentDocumentId);
+        try {
+            final Path root = realPath(baseDir.toPath());
+            final Path parent = getDirectoryForDocId(root, parentDocumentId);
+            if (!getFileForDocId(root, documentId).startsWith(parent)) return false;
+            if (documentId.equals(parentDocumentId)) return true;
+
+            // Deleting a link acts on its named entry, not on the resolved target.
+            final Path entryParent = Paths.get(documentId).getParent();
+            return entryParent != null && getDirectoryForDocId(root, entryParent.toString()).startsWith(parent);
+        } catch (FileNotFoundException ignored) {
+            return false;
+        }
     }
 
-    /**
-     * Get the document id given a file. This document id must be consistent across time as other
-     * applications may save the ID and use it to reference documents later.
-     * <p/>
-     * The reverse of @{link #getFileForDocId}.
-     */
-    private static String getDocIdForFile(File file) {
-        return file.getAbsolutePath();
+    private static boolean isDescendant(Path parent, Path child) {
+        return !child.equals(parent) && child.startsWith(parent); // Path prefixes match whole components.
     }
 
-    /**
-     * Get the file given a document id (the reverse of {@link #getDocIdForFile(File)}).
-     */
-    private static File getFileForDocId(String docId) throws FileNotFoundException {
-        final File f = new File(docId);
-        if (!f.exists()) throw new FileNotFoundException(f.getAbsolutePath() + " not found");
-        return f;
+    private static Path getFileForDocId(Path root, String docId) throws FileNotFoundException {
+        if (docId == null) throw new FileNotFoundException("Missing document ID");
+        final Path path;
+        try {
+            path = Paths.get(docId);
+        } catch (InvalidPathException e) {
+            throw documentError("Invalid document ID: " + docId, e);
+        }
+        if (!path.isAbsolute()) throw new FileNotFoundException("Invalid document ID: " + docId);
+        for (Path component : path) {
+            if (component.toString().equals("..")) throw new FileNotFoundException("Invalid document ID: " + docId);
+        }
+        final Path resolved = realPath(path);
+        if (!resolved.startsWith(root)) throw new FileNotFoundException("Document outside the root: " + docId);
+        return resolved;
     }
 
-    private static String getMimeType(File file) {
+    private static Path getDirectoryForDocId(Path root, String docId) throws FileNotFoundException {
+        final Path path = getFileForDocId(root, docId);
+        if (!Files.isDirectory(path)) throw new FileNotFoundException("Not a directory: " + docId);
+        return path;
+    }
+
+    private static Path realPath(Path path) throws FileNotFoundException {
+        try {
+            return path.toRealPath();
+        } catch (IOException e) {
+            throw documentError("Document not accessible: " + path, e);
+        }
+    }
+
+    private static FileNotFoundException documentError(String message, Exception cause) {
+        FileNotFoundException result = new FileNotFoundException(message);
+        result.initCause(cause);
+        return result;
+    }
+
+    private static String getMimeType(File file, String name) {
         if (file.isDirectory()) {
             return Document.MIME_TYPE_DIR;
         } else {
-            final String name = file.getName();
             final int lastDot = name.lastIndexOf('.');
             if (lastDot >= 0) {
                 final String extension = name.substring(lastDot + 1).toLowerCase(Locale.ROOT);
@@ -230,31 +290,18 @@ public class TermuxDocumentsProvider extends DocumentsProvider {
         }
     }
 
-    /**
-     * Add a representation of a file to a cursor.
-     *
-     * @param result the cursor to modify
-     * @param docId  the document ID representing the desired file (may be null if given file)
-     * @param file   the File object representing the desired file (may be null if given docID)
-     */
-    private void includeFile(MatrixCursor result, String docId, File file)
-        throws FileNotFoundException {
-        if (docId == null) {
-            docId = getDocIdForFile(file);
-        } else {
-            file = getFileForDocId(docId);
-        }
-
+    private static void includeFile(MatrixCursor result, Path root, String docId, Path path) {
+        final File file = path.toFile();
         int flags = 0;
         if (file.isDirectory()) {
             if (file.canWrite()) flags |= Document.FLAG_DIR_SUPPORTS_CREATE;
         } else if (file.canWrite()) {
             flags |= Document.FLAG_SUPPORTS_WRITE;
         }
-        if (file.getParentFile().canWrite()) flags |= Document.FLAG_SUPPORTS_DELETE;
+        if (!path.equals(root) && new File(docId).getParentFile().canWrite()) flags |= Document.FLAG_SUPPORTS_DELETE;
 
-        final String displayName = file.getName();
-        final String mimeType = getMimeType(file);
+        final String displayName = new File(docId).getName();
+        final String mimeType = getMimeType(file, displayName);
         if (mimeType.startsWith("image/")) flags |= Document.FLAG_SUPPORTS_THUMBNAIL;
 
         final MatrixCursor.RowBuilder row = result.newRow();

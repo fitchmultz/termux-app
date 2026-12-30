@@ -68,8 +68,8 @@ public final class EvidenceDock {
     private boolean creationIntentHandled;
     /** A share waiting for the user to choose its target; survives activity recreation. */
     private Intent pendingShare;
-    /** The target chooser, while it is open. */
-    private AlertDialog shareDialog;
+    private AlertDialog activeDialog;
+    private boolean choosingShare;
 
     public EvidenceDock(TermuxActivity activity) {
         this.activity = activity;
@@ -128,7 +128,26 @@ public final class EvidenceDock {
     public void dispose() {
         if (checkpointScheduled || editorDirty) saveDraft();
         store.unlisten(storeChanged);
-        if (shareDialog != null) { shareDialog.dismiss(); shareDialog = null; }
+        dismissDialog();
+    }
+
+    private void showDialog(AlertDialog.Builder builder) {
+        dismissDialog();
+        activeDialog = builder.create();
+        activeDialog.setOnDismissListener(dialog -> {
+            if (dialog == activeDialog) {
+                activeDialog = null;
+                choosingShare = false;
+            }
+        });
+        activeDialog.show();
+    }
+
+    private void dismissDialog() {
+        AlertDialog dialog = activeDialog;
+        activeDialog = null;
+        choosingShare = false;
+        if (dialog != null) dialog.dismiss();
     }
 
     private void syncDraftFromEditor() {
@@ -210,34 +229,49 @@ public final class EvidenceDock {
 
     private void insert(boolean send) {
         if (session == null || !session.isRunning() || session.getEmulator() == null) { message(R.string.evidence_no_session); return; }
-        saveDraft();
         TerminalSession target = session;
+        if (!send) {
+            deliver(target, false);
+        } else if (deliveryPayload(target) != null) {
+            showDialog(new AlertDialog.Builder(activity).setMessage(activity.getString(R.string.evidence_send_confirm, label(target)))
+                .setPositiveButton(R.string.evidence_send, (dialog, which) -> {
+                    if (dialog == activeDialog) deliver(target, true);
+                }).setNegativeButton(android.R.string.cancel, null));
+        }
+    }
+
+    private String deliveryPayload(TerminalSession target) {
+        saveDraft();
+        if (store.isImporting()) { message(R.string.evidence_import_busy); return null; }
         String payload = draft(target.mHandle).payload();
-        if (payload.isEmpty()) { message(R.string.evidence_empty); return; }
+        if (payload.isEmpty()) { message(R.string.evidence_empty); return null; }
         if (EvidenceDraft.needsBracketedPaste(payload) && !target.getEmulator().isBracketedPasteModeEnabled()) {
             message(R.string.evidence_no_bracketed_paste);
+            return null;
+        }
+        return payload;
+    }
+
+    private void deliver(TerminalSession target, boolean send) {
+        if (session != target || activity.getCurrentSession() != target || !target.isRunning() || target.getEmulator() == null) {
+            message(R.string.evidence_changed_target);
             return;
         }
-        Runnable deliver = () -> {
-            if (session != target || activity.getCurrentSession() != target || !target.isRunning()) { message(R.string.evidence_changed_target); return; }
-            if (store.isImporting() || (EvidenceDraft.needsBracketedPaste(payload) && !target.getEmulator().isBracketedPasteModeEnabled())) {
-                message(R.string.evidence_no_bracketed_paste);
-                return;
-            }
-            if (!target.getEmulator().tryPaste(payload, send ? "\r" : null)) {
-                message(R.string.evidence_delivery_failed);
-                return;
-            }
+        String payload = deliveryPayload(target);
+        if (payload == null) return;
+        if (!target.getEmulator().tryPaste(payload, send ? "\r" : null)) {
+            message(R.string.evidence_delivery_failed);
+            return;
+        }
+        syncDraftFromEditor();
+        if (session == target && draft(target.mHandle).payload().equals(payload)) {
             editor.setText("");
             draft(target.mHandle).files.clear();
             saveDraft();
             refreshAttachments();
-            activity.getTerminalView().requestFocus();
-            message(R.string.evidence_delivered);
-        };
-        if (send) new AlertDialog.Builder(activity).setMessage(activity.getString(R.string.evidence_send_confirm, label(target)))
-            .setPositiveButton(R.string.evidence_send, (dialog, which) -> deliver.run()).setNegativeButton(android.R.string.cancel, null).show();
-        else deliver.run();
+        }
+        activity.getTerminalView().requestFocus();
+        message(R.string.evidence_delivered);
     }
 
     private void pickFiles() {
@@ -281,7 +315,7 @@ public final class EvidenceDock {
         if (retry) intent = pendingShare;
         else if (creationIntentHandled) return;
         if (intent == null || !(Intent.ACTION_SEND.equals(intent.getAction()) || Intent.ACTION_SEND_MULTIPLE.equals(intent.getAction()))) return;
-        if (shareDialog != null && shareDialog.isShowing()) return;
+        if (choosingShare) return;
         if (store.isImporting()) { message(R.string.evidence_import_busy); return; }
         final String text;
         final ArrayList<Uri> files;
@@ -306,12 +340,13 @@ public final class EvidenceDock {
             if (!retry) message(R.string.evidence_no_session);
             return;
         }
-        shareDialog = new AlertDialog.Builder(activity).setTitle(R.string.evidence_choose_target).setItems(labels.toArray(new String[0]), (dialog, which) -> {
+        showDialog(new AlertDialog.Builder(activity).setTitle(R.string.evidence_choose_target).setItems(labels.toArray(new String[0]), (dialog, which) -> {
+            if (dialog != activeDialog) return;
             TerminalSession target = activity.getTermuxService() == null ? null
                 : activity.getTermuxService().getTerminalSessionForHandle(targets.get(which));
             if (target == null || !target.isRunning()) {
                 message(R.string.evidence_no_session);
-                shareDialog = null;
+                dismissDialog();
                 handleSharedIntent(null);
                 return;
             }
@@ -320,8 +355,12 @@ public final class EvidenceDock {
             activity.showEvidenceDock();
             saveDraft();
             importEvidence(target.mHandle, label(target), text, files);
-        }).setNegativeButton(android.R.string.cancel, (dialog, which) -> finishSharedIntent())
-            .setOnCancelListener(dialog -> finishSharedIntent()).show();
+        }).setNegativeButton(android.R.string.cancel, (dialog, which) -> {
+            if (dialog == activeDialog) finishSharedIntent();
+        }).setOnCancelListener(dialog -> {
+            if (dialog == activeDialog) finishSharedIntent();
+        }));
+        choosingShare = true;
     }
 
     static ArrayList<Uri> uris(Intent intent) {
@@ -398,19 +437,21 @@ public final class EvidenceDock {
         button.setText(new File(path).getName());
         button.setAllCaps(false);
         button.setContentDescription(path + "; " + activity.getString(R.string.evidence_remove));
-        button.setOnClickListener(v -> new AlertDialog.Builder(activity).setMessage(path).setPositiveButton(R.string.evidence_remove, (dialog, which) -> {
-            if (store.isImporting()) return;
+        button.setOnClickListener(v -> showDialog(new AlertDialog.Builder(activity).setMessage(path).setPositiveButton(R.string.evidence_remove, (dialog, which) -> {
+            if (dialog != activeDialog || store.isImporting()) return;
+            if (session != null && session.mHandle.equals(handle)) syncDraftFromEditor();
             draft(handle).files.remove(path);
             store.save(handle);
             refreshAttachments();
         }).setNeutralButton(R.string.evidence_open, (dialog, which) -> {
+            if (dialog != activeDialog) return;
             Uri uri = UriUtils.getContentUri(TermuxConstants.TERMUX_FILE_SHARE_URI_AUTHORITY, path);
             String mime = activity.getContentResolver().getType(uri);
             Intent open = new Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime == null ? "application/octet-stream" : mime)
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
             try { activity.startActivity(open); }
             catch (ActivityNotFoundException | SecurityException e) { message(R.string.evidence_import_failed); }
-        }).setNegativeButton(android.R.string.cancel, null).show());
+        }).setNegativeButton(android.R.string.cancel, null)));
         return button;
     }
 
@@ -422,11 +463,17 @@ public final class EvidenceDock {
         menu.getMenu().add(0, 2, 0, R.string.evidence_saved);
         menu.getMenu().add(0, 3, 0, R.string.evidence_file_note);
         menu.setOnMenuItemClickListener(item -> {
-            if (item.getItemId() == 1 && session != null) new AlertDialog.Builder(activity).setMessage(R.string.evidence_clear_confirm)
-                .setPositiveButton(R.string.evidence_clear, (dialog, which) -> { if (session != target || store.isImporting()) return; editor.setText(""); draft(session.mHandle).files.clear(); saveDraft(); refreshAttachments(); })
-                .setNegativeButton(android.R.string.cancel, null).show();
+            if (item.getItemId() == 1 && session != null) showDialog(new AlertDialog.Builder(activity).setMessage(R.string.evidence_clear_confirm)
+                .setPositiveButton(R.string.evidence_clear, (dialog, which) -> {
+                    if (dialog != activeDialog || session != target || store.isImporting()) return;
+                    editor.setText("");
+                    draft(session.mHandle).files.clear();
+                    saveDraft();
+                    refreshAttachments();
+                }).setNegativeButton(android.R.string.cancel, null));
             else if (item.getItemId() == 2) recoverDraft();
-            else if (item.getItemId() == 3) new AlertDialog.Builder(activity).setMessage(R.string.evidence_file_note).setPositiveButton(android.R.string.ok, null).show();
+            else if (item.getItemId() == 3) showDialog(new AlertDialog.Builder(activity)
+                .setMessage(R.string.evidence_file_note).setPositiveButton(android.R.string.ok, null));
             return true;
         });
         menu.show();
@@ -446,10 +493,12 @@ public final class EvidenceDock {
             labels.add(candidate.label + " · " + candidate.text.length() + " chars · " + candidate.files.size() + " files");
         }
         if (handles.isEmpty()) { message(R.string.evidence_no_saved); return; }
-        new AlertDialog.Builder(activity).setTitle(R.string.evidence_saved).setItems(labels.toArray(new String[0]), (dialog, which) -> {
+        showDialog(new AlertDialog.Builder(activity).setTitle(R.string.evidence_saved).setItems(labels.toArray(new String[0]), (dialog, which) -> {
+            if (dialog != activeDialog) return;
             String handle = handles.get(which);
-            new AlertDialog.Builder(activity).setMessage(R.string.evidence_recover_confirm)
+            showDialog(new AlertDialog.Builder(activity).setMessage(R.string.evidence_recover_confirm)
                 .setPositiveButton(android.R.string.ok, (confirm, index) -> {
+                    if (confirm != activeDialog) return;
                     if (session != target || store.isImporting()) { message(R.string.evidence_changed_target); return; }
                     EvidenceDraft recovered = draft(handle);
                     editor.setText(recovered.text);
@@ -459,15 +508,17 @@ public final class EvidenceDock {
                     saveDraft();
                     refreshAttachments();
                 }).setNeutralButton(R.string.evidence_delete_saved, (confirm, index) -> {
-                    new AlertDialog.Builder(activity).setMessage(activity.getString(R.string.evidence_delete_saved_confirm, draft(handle).label))
+                    if (confirm != activeDialog) return;
+                    showDialog(new AlertDialog.Builder(activity).setMessage(activity.getString(R.string.evidence_delete_saved_confirm, draft(handle).label))
                         .setPositiveButton(R.string.evidence_delete_saved, (deletion, button) -> {
+                            if (deletion != activeDialog) return;
                             if (store.isImporting()) { message(R.string.evidence_import_busy); return; }
                             draft(handle).text = "";
                             draft(handle).files.clear();
                             store.save(handle);
-                        }).setNegativeButton(android.R.string.cancel, null).show();
-                }).setNegativeButton(android.R.string.cancel, null).show();
-        }).show();
+                        }).setNegativeButton(android.R.string.cancel, null));
+                }).setNegativeButton(android.R.string.cancel, null));
+        }));
     }
 
     public void saveState(Bundle state) {
