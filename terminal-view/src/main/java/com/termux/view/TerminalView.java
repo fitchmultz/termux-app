@@ -611,6 +611,11 @@ public final class TerminalView extends View {
             }
 
             @Override
+            public void onScaleEnd() {
+                mScaleFactor = 1.f;
+            }
+
+            @Override
             public boolean onFling(final MotionEvent e2, float velocityX, float velocityY) {
                 // Tracked applications already received every gesture row; do not invent wheel
                 // reports after release. Preserve kinetic scrolling when tracking is off.
