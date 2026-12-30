@@ -20,31 +20,50 @@ public class DownloadAPI {
         Logger.logDebug(LOG_TAG, "onReceive");
 
         ResultReturner.returnData(apiReceiver, intent, out -> {
-            final Uri downloadUri = intent.getData();
+            Uri downloadUri = intent.getData();
             if (downloadUri == null) {
                 out.println("No download URI specified");
+                return;
+            }
+            downloadUri = downloadUri.normalizeScheme();
+            String scheme = downloadUri.getScheme();
+            if (!"http".equals(scheme) && !"https".equals(scheme)) {
+                out.println("Download URI must use HTTP or HTTPS");
                 return;
             }
 
             String title = intent.getStringExtra("title");
             String description = intent.getStringExtra("description");
             String path = intent.getStringExtra("path");
+            if (path != null && path.isEmpty()) {
+                out.println("Download path must not be empty");
+                return;
+            }
 
             DownloadManager manager = (DownloadManager) context.getSystemService(Context.DOWNLOAD_SERVICE);
-            Request req = new Request(downloadUri);
-            req.setNotificationVisibility(Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
-            req.setVisibleInDownloadsUi(true);
+            if (manager == null) {
+                out.println("Download manager is unavailable");
+                return;
+            }
 
-            if (title != null)
-                req.setTitle(title);
+            try {
+                Request req = new Request(downloadUri);
+                req.setNotificationVisibility(Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+                req.setVisibleInDownloadsUi(true);
 
-            if (description != null)
-                req.setDescription(description);
+                if (title != null)
+                    req.setTitle(title);
 
-            if (path != null)
-                req.setDestinationUri(Uri.fromFile(new File(path)));
+                if (description != null)
+                    req.setDescription(description);
 
-            manager.enqueue(req);
+                if (path != null)
+                    req.setDestinationUri(Uri.fromFile(new File(path)));
+
+                if (manager.enqueue(req) == -1) out.println("Download manager could not queue the download");
+            } catch (IllegalArgumentException | SecurityException | IllegalStateException e) {
+                out.println("Cannot queue download: " + e.getMessage());
+            }
         });
     }
 }
