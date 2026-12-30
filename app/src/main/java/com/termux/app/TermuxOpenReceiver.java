@@ -44,25 +44,29 @@ public class TermuxOpenReceiver extends BroadcastReceiver {
             Logger.logVerbose(LOG_TAG, "Intent Received:\n" + IntentUtils.getIntentString(intent));
         Logger.logVerbose(LOG_TAG, "uri: \"" + data + "\", path: \"" + data.getPath() + "\", fragment: \"" + data.getFragment() + "\"");
 
-        final String contentTypeExtra = intent.getStringExtra("content-type");
+        final String rawContentTypeExtra = intent.getStringExtra("content-type");
+        final String contentTypeExtra = DataUtils.isNullOrEmpty(rawContentTypeExtra) ? null : rawContentTypeExtra;
         final boolean useChooser = intent.getBooleanExtra("chooser", false);
-        final String intentAction = intent.getAction() == null ? Intent.ACTION_VIEW : intent.getAction();
-        switch (intentAction) {
+        final String rawAction = intent.getAction() == null ? Intent.ACTION_VIEW : intent.getAction();
+        final String effectiveAction;
+        switch (rawAction) {
             case Intent.ACTION_SEND:
             case Intent.ACTION_VIEW:
-                // Ok.
+                effectiveAction = rawAction;
                 break;
             default:
-                Logger.logError(LOG_TAG, "Invalid action '" + intentAction + "', using 'view'");
+                Logger.logError(LOG_TAG, "Invalid action '" + rawAction + "', using 'view'");
+                effectiveAction = Intent.ACTION_VIEW;
                 break;
         }
 
         String scheme = data.getScheme();
         if (scheme != null && !UriScheme.SCHEME_FILE.equals(scheme)) {
-            Intent urlIntent = new Intent(intentAction, data);
-            if (intentAction.equals(Intent.ACTION_SEND)) {
+            Intent urlIntent = new Intent(effectiveAction, data);
+            if (effectiveAction.equals(Intent.ACTION_SEND)) {
                 urlIntent.putExtra(Intent.EXTRA_TEXT, data.toString());
                 urlIntent.setData(null);
+                urlIntent.setType(contentTypeExtra != null ? contentTypeExtra : "text/plain");
             } else if (contentTypeExtra != null) {
                 urlIntent.setDataAndType(data, contentTypeExtra);
             }
@@ -89,17 +93,12 @@ public class TermuxOpenReceiver extends BroadcastReceiver {
         }
 
         Intent sendIntent = new Intent();
-        sendIntent.setAction(intentAction);
+        sendIntent.setAction(effectiveAction);
         sendIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION);
 
         String contentTypeToUse;
         if (contentTypeExtra == null) {
-            String fileName = fileToShare.getName();
-            int lastDotIndex = fileName.lastIndexOf('.');
-            String fileExtension = fileName.substring(lastDotIndex + 1);
-            MimeTypeMap mimeTypes = MimeTypeMap.getSingleton();
-            // Lower casing makes it work with e.g. "JPG":
-            contentTypeToUse = mimeTypes.getMimeTypeFromExtension(fileExtension.toLowerCase(Locale.ROOT));
+            contentTypeToUse = getMimeTypeFromFileName(fileToShare.getName());
             if (contentTypeToUse == null) contentTypeToUse = "application/octet-stream";
         } else {
             contentTypeToUse = contentTypeExtra;
@@ -108,7 +107,7 @@ public class TermuxOpenReceiver extends BroadcastReceiver {
         // Do not create Uri with Uri.parse() and use Uri.Builder().path(), check UriUtils.getUriFilePath().
         Uri uriToShare = UriUtils.getContentUri(TermuxConstants.TERMUX_FILE_SHARE_URI_AUTHORITY, fileToShare.getAbsolutePath());
 
-        if (Intent.ACTION_SEND.equals(intentAction)) {
+        if (Intent.ACTION_SEND.equals(effectiveAction)) {
             sendIntent.putExtra(Intent.EXTRA_STREAM, uriToShare);
             sendIntent.setType(contentTypeToUse);
         } else {
@@ -126,6 +125,16 @@ public class TermuxOpenReceiver extends BroadcastReceiver {
         }
     }
 
+    private static String getMimeTypeFromFileName(String fileName) {
+        if (fileName == null || fileName.isEmpty()) return null;
+        int lastDotIndex = fileName.lastIndexOf('.');
+        if (lastDotIndex > 0 && lastDotIndex < fileName.length() - 1) {
+            String fileExtension = fileName.substring(lastDotIndex + 1).toLowerCase(Locale.ROOT);
+            return MimeTypeMap.getSingleton().getMimeTypeFromExtension(fileExtension);
+        }
+        return null;
+    }
+
     public static class ContentProvider extends android.content.ContentProvider {
 
         private static final String LOG_TAG = "TermuxContentProvider";
@@ -135,9 +144,63 @@ public class TermuxOpenReceiver extends BroadcastReceiver {
             return true;
         }
 
+        @NonNull
+        private File resolveAllowedFile(@NonNull Uri uri) {
+            String rawPath = uri.getPath();
+            if (DataUtils.isNullOrEmpty(rawPath)) {
+                throw new IllegalArgumentException("Invalid uri path: " + uri);
+            }
+            try {
+                File canonicalFile = new File(rawPath).getCanonicalFile();
+                String path = canonicalFile.getPath();
+                String termuxFilesRoot = new File(TermuxConstants.TERMUX_FILES_DIR_PATH).getCanonicalPath();
+                String storageRoot = Environment.getExternalStorageDirectory().getCanonicalPath();
+                // See https://support.google.com/faqs/answer/7496913:
+                if (!(isPathWithinRoot(path, termuxFilesRoot) || isPathWithinRoot(path, storageRoot))) {
+                    throw new IllegalArgumentException("Invalid path: " + path);
+                }
+
+                // If TermuxConstants.PROP_ALLOW_EXTERNAL_APPS property is not set to "true", then throw exception
+                Context context = getContext();
+                if (context == null) {
+                    throw new IllegalArgumentException("Provider context unavailable");
+                }
+                String errmsg = TermuxPluginUtils.checkIfAllowExternalAppsPolicyIsViolated(context, LOG_TAG);
+                if (errmsg != null) {
+                    throw new IllegalArgumentException(errmsg);
+                }
+
+                return canonicalFile;
+            } catch (IOException e) {
+                throw new IllegalArgumentException(e);
+            }
+        }
+
+        private static boolean isPathWithinRoot(@NonNull String path, @NonNull String root) {
+            if (root.endsWith(File.separator) && root.length() > 1) {
+                root = root.substring(0, root.length() - 1);
+            }
+            if (File.separator.equals(root)) {
+                return path.startsWith(File.separator);
+            }
+            return path.equals(root) || path.startsWith(root + File.separator);
+        }
+
+        private static boolean isTermuxPropertiesFile(@NonNull String canonicalPath) {
+            for (String propertyPath : TermuxConstants.TERMUX_PROPERTIES_FILE_PATHS_LIST) {
+                if (canonicalPath.equals(propertyPath)) return true;
+                try {
+                    if (canonicalPath.equals(new File(propertyPath).getCanonicalPath())) return true;
+                } catch (IOException ignored) {
+                    // Fall back to direct string comparison above.
+                }
+            }
+            return false;
+        }
+
         @Override
         public Cursor query(@NonNull Uri uri, String[] projection, String selection, String[] selectionArgs, String sortOrder) {
-            File file = new File(uri.getPath());
+            File file = resolveAllowedFile(uri);
 
             if (projection == null) {
                 projection = new String[]{
@@ -174,15 +237,8 @@ public class TermuxOpenReceiver extends BroadcastReceiver {
 
         @Override
         public String getType(@NonNull Uri uri) {
-            String path = uri.getLastPathSegment();
-            if (path == null || path.isEmpty()) return null;
-            int extIndex = path.lastIndexOf('.') + 1;
-            if (extIndex > 0) {
-                MimeTypeMap mimeMap = MimeTypeMap.getSingleton();
-                String ext = path.substring(extIndex).toLowerCase(Locale.ROOT);
-                return mimeMap.getMimeTypeFromExtension(ext);
-            }
-            return null;
+            File file = resolveAllowedFile(uri);
+            return getMimeTypeFromFileName(file.getName());
         }
 
         @Override
@@ -202,35 +258,19 @@ public class TermuxOpenReceiver extends BroadcastReceiver {
 
         @Override
         public ParcelFileDescriptor openFile(@NonNull Uri uri, @NonNull String mode) throws FileNotFoundException {
-            File file = new File(uri.getPath());
-            try {
-                String path = file.getCanonicalPath();
-                String callingPackageName = getCallingPackage();
-                Logger.logDebug(LOG_TAG, "Open file request received from " + callingPackageName + " for \"" + path + "\" with mode \"" + mode + "\"");
-                String storagePath = Environment.getExternalStorageDirectory().getCanonicalPath();
-                // See https://support.google.com/faqs/answer/7496913:
-                if (!(path.startsWith(TermuxConstants.TERMUX_FILES_DIR_PATH) || path.startsWith(storagePath))) {
-                    throw new IllegalArgumentException("Invalid path: " + path);
-                }
+            File canonicalFile = resolveAllowedFile(uri);
+            String path = canonicalFile.getPath();
+            String callingPackageName = getCallingPackage();
+            Logger.logDebug(LOG_TAG, "Open file request received from " + callingPackageName + " for \"" + path + "\" with mode \"" + mode + "\"");
 
-                // If TermuxConstants.PROP_ALLOW_EXTERNAL_APPS property to not set to "true", then throw exception
-                String errmsg = TermuxPluginUtils.checkIfAllowExternalAppsPolicyIsViolated(getContext(), LOG_TAG);
-                if (errmsg != null) {
-                    throw new IllegalArgumentException(errmsg);
-                }
-
-                // **DO NOT** allow these files to be modified by ContentProvider exposed to external
-                // apps, since they may silently modify the values for security properties like
-                // TermuxConstants.PROP_ALLOW_EXTERNAL_APPS set by users without their explicit consent.
-                if (TermuxConstants.TERMUX_PROPERTIES_FILE_PATHS_LIST.contains(path)) {
-                    mode = "r";
-                }
-
-            } catch (IOException e) {
-                throw new IllegalArgumentException(e);
+            // **DO NOT** allow these files to be modified by ContentProvider exposed to external
+            // apps, since they may silently modify the values for security properties like
+            // TermuxConstants.PROP_ALLOW_EXTERNAL_APPS set by users without their explicit consent.
+            if (isTermuxPropertiesFile(path)) {
+                mode = "r";
             }
 
-            return ParcelFileDescriptor.open(file, ParcelFileDescriptor.parseMode(mode));
+            return ParcelFileDescriptor.open(canonicalFile, ParcelFileDescriptor.parseMode(mode));
         }
     }
 

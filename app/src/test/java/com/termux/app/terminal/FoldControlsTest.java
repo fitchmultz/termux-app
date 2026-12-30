@@ -280,6 +280,34 @@ public class FoldControlsTest {
         assertEquals(148, panes.getTerminals()[0].getHeight());
     }
 
+    @Test public void stackedHeightThresholdUsesTheFinalHeaderAndPaneGeometryInOnePass() {
+        TermuxActivity activity = activity();
+        View root = activity.findViewById(R.id.activity_termux_root_view);
+        View header = activity.findViewById(R.id.terminal_single_pane_header);
+        TerminalPaneLayout panes = activity.getTerminalPanes();
+        panes.setOnActiveChanged(null);
+        TestActivities.size(root, 900, 650);
+        panes.showSession(TestSessions.create("Agent"));
+        panes.openBeside(TestSessions.create("Tests"));
+        panes.setSplitOrientation(LinearLayout.VERTICAL);
+        TestActivities.size(root, 900, 360);
+        assertTrue(panes.isShowingBoth());
+        List<Boolean> transitions = new ArrayList<>();
+        panes.setOnPaneVisibilityChanged(() -> transitions.add(panes.isShowingBoth()));
+
+        TestActivities.size(root, 900, 359);
+        assertEquals(List.of(false), transitions);
+        assertEquals(View.VISIBLE, header.getVisibility());
+        assertEquals(48, panes.getTop());
+        assertEquals(359 - 48 - 48, panes.getActiveTerminal().getHeight());
+
+        TestActivities.size(root, 900, 360);
+        assertEquals(List.of(false, true), transitions);
+        assertEquals(View.GONE, header.getVisibility());
+        assertEquals(0, panes.getTop());
+        for (TerminalView terminal : panes.getTerminals()) assertEquals(96, terminal.getHeight());
+    }
+
     @Test
     public void largeLabelsExpandTheClusterWithoutClipping() {
         TermuxActivity activity = activity();

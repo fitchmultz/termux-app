@@ -112,10 +112,6 @@
                 android:layout_width="240dp"
                 android:layout_height="match_parent"
                 android:layout_gravity="start"
-                android:choiceMode="singleChoice"
-                android:divider="@android:color/transparent"
-                android:dividerHeight="0dp"
-                android:descendantFocusability="blocksDescendants"
                 android:orientation="vertical"
                 android:background="?attr/termuxActivityDrawerBackground">
 
@@ -140,6 +136,8 @@
                     android:layout_gravity="top"
                     android:layout_weight="1"
                     android:choiceMode="singleChoice"
+                    android:divider="@android:color/transparent"
+                    android:dividerHeight="0dp"
                     android:longClickable="true" />
 
                 <LinearLayout
@@ -156,7 +154,7 @@
                         android:layout_weight="1"
                         android:layout_height="match_parent"
                         android:text="@string/evidence_dock_short"
-                        android:contentDescription="@string/evidence_dock"
+                        android:contentDescription="@string/evidence_dock_toggle_description"
                         android:textAllCaps="false" />
                     <com.google.android.material.button.MaterialButton
                         style="@style/Widget.MaterialComponents.Button.TextButton"

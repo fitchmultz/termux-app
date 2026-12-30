@@ -23,7 +23,7 @@
         android:maxLines="4"
         android:maxLength="16384"
         android:gravity="top|start"
-        android:inputType="textCapSentences|textMultiLine"
+        android:inputType="textMultiLine|textNoSuggestions"
         android:imeOptions="flagNoFullscreen|flagNoEnterAction"
         android:importantForAutofill="no"
         android:saveEnabled="false"
@@ -41,17 +41,39 @@
             android:orientation="horizontal" />
     </HorizontalScrollView>
     <HorizontalScrollView
+        android:id="@+id/evidence_actions_scroll"
         android:layout_width="match_parent"
         android:layout_height="48dp"
         android:fillViewport="true">
         <LinearLayout
+            android:id="@+id/evidence_actions"
             android:layout_width="wrap_content"
             android:layout_height="match_parent"
             android:orientation="horizontal">
-            <Button android:id="@+id/evidence_add_files" android:layout_width="wrap_content" android:layout_height="match_parent" android:text="@string/evidence_files" android:textAllCaps="false" />
-            <Button android:id="@+id/evidence_insert" android:layout_width="wrap_content" android:layout_height="match_parent" android:text="@string/evidence_insert" android:textAllCaps="false" />
-            <Button android:id="@+id/evidence_send" android:layout_width="wrap_content" android:layout_height="match_parent" android:text="@string/evidence_send" android:textAllCaps="false" />
-            <Button android:id="@+id/evidence_more" android:layout_width="wrap_content" android:layout_height="match_parent" android:text="@string/evidence_more" android:textAllCaps="false" />
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/evidence_add_files"
+                style="@style/EvidenceDock.ActionButton"
+                android:layout_width="wrap_content"
+                android:layout_height="match_parent"
+                android:text="@string/evidence_files" />
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/evidence_insert"
+                style="@style/EvidenceDock.ActionButton"
+                android:layout_width="wrap_content"
+                android:layout_height="match_parent"
+                android:text="@string/evidence_insert" />
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/evidence_send"
+                style="@style/EvidenceDock.ActionButton"
+                android:layout_width="wrap_content"
+                android:layout_height="match_parent"
+                android:text="@string/evidence_send" />
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/evidence_more"
+                style="@style/EvidenceDock.ActionButton"
+                android:layout_width="wrap_content"
+                android:layout_height="match_parent"
+                android:text="@string/evidence_more" />
         </LinearLayout>
     </HorizontalScrollView>
 </LinearLayout>

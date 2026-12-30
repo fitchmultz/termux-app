@@ -7,6 +7,7 @@ import android.content.res.ColorStateList;
 import android.os.Bundle;
 import android.text.TextUtils;
 import android.util.AttributeSet;
+import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.Menu;
 import android.view.MotionEvent;
@@ -34,6 +35,7 @@ public final class TerminalPaneLayout extends LinearLayout {
     private static final int MIN_PANE_TERMINAL_DP = 96;
     private static final int BORDER_DP = 2;
     private static final int DIVIDER_DP = 16;
+    private static final int TITLE_SP = 13;
 
     private final TerminalView[] terminals = new TerminalView[2];
     private final LinearLayout[] panes = new LinearLayout[2];
@@ -56,6 +58,7 @@ public final class TerminalPaneLayout extends LinearLayout {
     private SplitMode mode = SplitMode.SINGLE;
     private boolean maximized, reversed, autoVertical;
     private int splitHeight = Integer.MAX_VALUE;
+    private boolean rootPreparedMeasure;
     /** Measured width class; {@link #UNMEASURED} only until the first measure pass. */
     private enum WidthClass { UNMEASURED, COMPACT, WIDE }
     private WidthClass widthClass = WidthClass.UNMEASURED;
@@ -67,6 +70,8 @@ public final class TerminalPaneLayout extends LinearLayout {
         dragPosted = false;
         setFraction(dragFraction);
     };
+    private PopupMenu optionsMenu;
+    private AlertDialog resizeDialog;
     private int styledActive = -1;
     private boolean styledBoth, styledPaired;
     private final String[] displayedNames = new String[2];
@@ -79,7 +84,6 @@ public final class TerminalPaneLayout extends LinearLayout {
             LinearLayout pane = panes[i] = new LinearLayout(context);
             pane.setOrientation(VERTICAL);
             TextView title = titles[i] = new TextView(context);
-            title.setTextSize(13);
             title.setGravity(Gravity.CENTER_VERTICAL);
             title.setSingleLine(true);
             title.setEllipsize(TextUtils.TruncateAt.END);
@@ -186,7 +190,9 @@ public final class TerminalPaneLayout extends LinearLayout {
         if (getActiveTerminal().getCurrentSession() == null) { showSession(session); return; }
         int other = 1 - active;
         terminals[other].attachSession(session);
-        boolean narrow = getWidth() / getResources().getDisplayMetrics().density < 600;
+        int width = getWidth();
+        boolean narrow = widthClass == WidthClass.COMPACT ||
+            (widthClass == WidthClass.UNMEASURED && width != 0 && isCompactWidth(width));
         mode = narrow ? SplitMode.DUAL_COMPACT_FORCED : SplitMode.DUAL;
         maximized = false;
         if (narrow) {
@@ -199,17 +205,25 @@ public final class TerminalPaneLayout extends LinearLayout {
     }
 
     public void removeSession(TerminalSession session) {
+        cancelPendingDrag();
+        if (session == null) return;
         for (int i = 0; i < 2; i++) {
             if (terminals[i].getCurrentSession() != session) continue;
             terminals[i].stopTextSelectionMode();
             terminals[i].attachSession(null);
             mode = SplitMode.SINGLE;
-            if (i == active && terminals[1 - i].getCurrentSession() != null) activate(1 - i, true);
+            maximized = false;
+            autoVertical = false;
+            if (i == active && terminals[1 - i].getCurrentSession() != null) {
+                activate(1 - i, true);
+                return;
+            }
         }
         updateLayout();
     }
 
     public void singlePane() {
+        cancelPendingDrag();
         terminals[1 - active].stopTextSelectionMode();
         terminals[1 - active].attachSession(null);
         mode = SplitMode.SINGLE;
@@ -219,28 +233,49 @@ public final class TerminalPaneLayout extends LinearLayout {
     }
 
     public void toggleMaximize() {
+        cancelPendingDrag();
         if (isShowingBoth()) maximized = true;
-        else { maximized = false; if (isPaired()) mode = SplitMode.DUAL_COMPACT_FORCED; }
+        else {
+            maximized = false;
+            if (isPaired() && widthClass == WidthClass.COMPACT) mode = SplitMode.DUAL_COMPACT_FORCED;
+        }
         updateLayout();
     }
 
     public void setSplitOrientation(int orientation) {
+        cancelPendingDrag();
         autoVertical = false;
         setOrientation(orientation);
         updateLayout();
     }
 
     public void swap() {
-        reversed = !reversed;
-        removeAllViews();
-        addView(panes[reversed ? 1 : 0]);
-        addView(divider);
-        addView(panes[reversed ? 0 : 1]);
+        cancelPendingDrag();
+        reorderPanes(!reversed);
         updateLayout();
     }
 
+    private void reorderPanes(boolean reverse) {
+        if (reverse == reversed) return;
+        reversed = reverse;
+        // Move just the two pane containers without detaching either terminal from the window.
+        View first = getChildAt(0);
+        View last = getChildAt(2);
+        detachViewFromParent(last);
+        attachViewToParent(last, 0, last.getLayoutParams());
+        detachViewFromParent(first);
+        attachViewToParent(first, 2, first.getLayoutParams());
+        requestLayout();
+        invalidate();
+    }
+
     public void showOptions(View anchor, Runnable newSplit) {
+        dismissOptions();
         PopupMenu menu = new PopupMenu(getContext(), anchor, Gravity.END);
+        optionsMenu = menu;
+        menu.setOnDismissListener(dismissed -> {
+            if (optionsMenu == dismissed) optionsMenu = null;
+        });
         menu.getMenu().add(Menu.NONE, 1, Menu.NONE, R.string.split_new);
         if (isPaired()) {
             menu.getMenu().add(Menu.NONE, 2, Menu.NONE, R.string.split_horizontal);
@@ -258,16 +293,24 @@ public final class TerminalPaneLayout extends LinearLayout {
                 case 4: toggleMaximize(); break;
                 case 5: swap(); break;
                 case 6:
+                    if (resizeDialog != null) resizeDialog.dismiss();
                     SeekBar slider = new SeekBar(getContext());
                     slider.setContentDescription(getContext().getString(R.string.split_resize));
                     slider.setMax(50);
                     slider.setProgress(Math.round(fraction * 100) - 25);
                     slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-                        public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) { if (fromUser) setFraction((progress + 25) / 100f); }
+                        public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) {
+                            if (fromUser && isShowingBoth()) setFraction((progress + 25) / 100f);
+                        }
                         public void onStartTrackingTouch(SeekBar bar) {}
                         public void onStopTrackingTouch(SeekBar bar) {}
                     });
-                    new AlertDialog.Builder(getContext()).setTitle(R.string.split_resize).setView(slider).setPositiveButton(android.R.string.ok, null).show();
+                    resizeDialog = new AlertDialog.Builder(getContext()).setTitle(R.string.split_resize)
+                        .setView(slider).setPositiveButton(android.R.string.ok, null).create();
+                    resizeDialog.setOnDismissListener(dismissed -> {
+                        if (resizeDialog == dismissed) resizeDialog = null;
+                    });
+                    resizeDialog.show();
                     break;
                 case 7: singlePane(); break;
                 default: return false;
@@ -277,11 +320,33 @@ public final class TerminalPaneLayout extends LinearLayout {
         menu.show();
     }
 
+    private void dismissOptions() {
+        if (optionsMenu != null) optionsMenu.dismiss();
+        if (resizeDialog != null) resizeDialog.dismiss();
+        optionsMenu = null;
+        resizeDialog = null;
+    }
+
+    @Override
+    protected void onDetachedFromWindow() {
+        cancelPendingDrag();
+        dismissOptions();
+        super.onDetachedFromWindow();
+    }
+
+    private void cancelPendingDrag() {
+        if (dragPosted) {
+            removeCallbacks(applyDrag);
+            dragPosted = false;
+        }
+    }
+
     private static float clampFraction(float value) {
         return Math.max(0.25f, Math.min(0.75f, Float.isNaN(value) ? 0.5f : value));
     }
 
     public void setFraction(float value) {
+        cancelPendingDrag();
         float clamped = clampFraction(value);
         if (Math.abs(fraction - clamped) < 0.0001f) return;
         fraction = clamped;
@@ -325,10 +390,14 @@ public final class TerminalPaneLayout extends LinearLayout {
     private void updateHeaderDimensions() {
         int size = dp(PANE_HEADER_DP);
         int titlePadding = dp(10);
+        float titleSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, TITLE_SP,
+            getResources().getDisplayMetrics());
         for (int i = 0; i < headers.length; i++) {
-            headers[i].setLayoutParams(new LayoutParams(LayoutParams.MATCH_PARENT, size));
-            zoom[i].setLayoutParams(new LayoutParams(size, LayoutParams.MATCH_PARENT));
-            titles[i].setPadding(titlePadding, 0, titlePadding, 0);
+            setGeometry(headers[i], LayoutParams.MATCH_PARENT, size, 0, false);
+            setGeometry(zoom[i], size, LayoutParams.MATCH_PARENT, 0, false);
+            if (titles[i].getTextSize() != titleSize) titles[i].setTextSize(TITLE_SP);
+            if (titles[i].getPaddingLeft() != titlePadding)
+                titles[i].setPadding(titlePadding, 0, titlePadding, 0);
         }
     }
 
@@ -404,40 +473,70 @@ public final class TerminalPaneLayout extends LinearLayout {
 
     /** Space needed to avoid moving the requested divider when the toolbar can compact instead. */
     int preferredSplitHeight(int width) {
-        if (!isPaired() || maximized || (width < dp(600) && mode != SplitMode.DUAL_COMPACT_FORCED)) return 0;
-        if (getOrientation() == HORIZONTAL || (autoVertical && width >= dp(600))) return minimumPaneHeight();
+        boolean compact = isCompactWidth(width);
+        if (!isPaired() || maximized ||
+            (compact && (mode != SplitMode.DUAL_COMPACT_FORCED || widthClass == WidthClass.WIDE))) return 0;
+        if (getOrientation() == HORIZONTAL || (autoVertical && !compact)) return minimumPaneHeight();
         return dp(DIVIDER_DP) + (int) Math.ceil(minimumPaneHeight() / Math.min(fraction, 1 - fraction));
+    }
+
+    private boolean isCompactWidth(int widthPx) { return widthPx < dp(600); }
+
+    /** Resolve the sibling header from the final content bounds, before LinearLayout measures it. */
+    void prepareForMeasure(int width, int availableHeight) {
+        rootPreparedMeasure = true;
+        resolveMeasureGeometry(width, availableHeight);
+    }
+
+    void finishPreparedMeasure() {
+        rootPreparedMeasure = false;
     }
 
     @Override
     protected void onMeasure(int widthSpec, int heightSpec) {
-        float density = getResources().getDisplayMetrics().density;
-        boolean compact = MeasureSpec.getSize(widthSpec) / density < 600;
-        WidthClass measured = compact ? WidthClass.COMPACT : WidthClass.WIDE;
-        boolean layoutChanged = false;
-        if (widthClass != measured) {
-            // A width-class change drops the explicit narrow-screen override.
-            if (widthClass != WidthClass.UNMEASURED && mode == SplitMode.DUAL_COMPACT_FORCED) mode = SplitMode.DUAL;
-            widthClass = measured;
-            if (measured == WidthClass.WIDE && autoVertical) {
-                autoVertical = false;
-                setOrientation(HORIZONTAL);
+        // RelativeLayout can measure its terminal area speculatively with the toolbar still
+        // unaccounted for. The root has already resolved that geometry for this entire pass.
+        if (!rootPreparedMeasure) {
+            int available = Integer.MAX_VALUE;
+            if (MeasureSpec.getMode(heightSpec) != MeasureSpec.UNSPECIFIED) {
+                available = MeasureSpec.getSize(heightSpec);
+                if (singlePaneHeader != null && singlePaneHeader.getVisibility() == VISIBLE)
+                    available += singlePaneHeader.getMeasuredHeight();
             }
-            layoutChanged = true;
+            resolveMeasureGeometry(MeasureSpec.getSize(widthSpec), available);
         }
-        int available = Integer.MAX_VALUE;
-        if (MeasureSpec.getMode(heightSpec) != MeasureSpec.UNSPECIFIED) {
-            available = MeasureSpec.getSize(heightSpec);
-            if (singlePaneHeader != null && singlePaneHeader.getVisibility() == VISIBLE)
-                available += singlePaneHeader.getMeasuredHeight();
-        }
-        if (available != splitHeight && isPaired()) layoutChanged = true;
-        splitHeight = available;
-        if (layoutChanged) updateLayout();
         super.onMeasure(widthSpec, heightSpec);
     }
 
+    private void resolveMeasureGeometry(int width, int available) {
+        WidthClass measured = isCompactWidth(width) ? WidthClass.COMPACT : WidthClass.WIDE;
+        boolean layoutChanged = false;
+        if (mode == SplitMode.DUAL_COMPACT_FORCED && (measured == WidthClass.WIDE || widthClass == WidthClass.WIDE)) {
+            mode = SplitMode.DUAL;
+            layoutChanged = true;
+        }
+        if (measured == WidthClass.WIDE && autoVertical) {
+            autoVertical = false;
+            setOrientation(HORIZONTAL);
+            layoutChanged = true;
+        }
+        if (widthClass != measured) {
+            widthClass = measured;
+            layoutChanged = true;
+        }
+        if (available != splitHeight && isPaired()) layoutChanged = true;
+        splitHeight = available;
+        if (layoutChanged) {
+            updateLayout(true);
+            if (rootPreparedMeasure) forceLayout();
+        }
+    }
+
     private void updateLayout() {
+        updateLayout(false);
+    }
+
+    private void updateLayout(boolean measuring) {
         if (divider == null) return;
         boolean compact = widthClass != WidthClass.WIDE;
         boolean horizontal = getOrientation() == HORIZONTAL;
@@ -446,9 +545,10 @@ public final class TerminalPaneLayout extends LinearLayout {
         boolean both = isPaired() && !maximized &&
             splitHeight >= (horizontal ? minimum : 2 * minimum + dividerSize) &&
             (!compact || mode == SplitMode.DUAL_COMPACT_FORCED);
+        if (!both) cancelPendingDrag();
         divider.setVisibility(both ? VISIBLE : GONE);
         setGeometry(divider, horizontal ? dividerSize : LayoutParams.MATCH_PARENT,
-            horizontal ? LayoutParams.MATCH_PARENT : dividerSize, 0);
+            horizontal ? LayoutParams.MATCH_PARENT : dividerSize, 0, measuring);
         boolean visibilityChanged = false;
         for (int i = 0; i < 2; i++) {
             int visibility = both || i == active ? VISIBLE : GONE;
@@ -461,24 +561,24 @@ public final class TerminalPaneLayout extends LinearLayout {
                 // Use pixels so LinearLayout's weight rounding cannot steal the last terminal row.
                 int space = splitHeight - dividerSize;
                 int top = Math.max(minimum, Math.min(space - minimum, Math.round(space * fraction)));
-                setGeometry(panes[i], LayoutParams.MATCH_PARENT, first ? top : space - top, 0);
+                setGeometry(panes[i], LayoutParams.MATCH_PARENT, first ? top : space - top, 0, measuring);
                 continue;
             }
             float weight = both ? (first ? fraction : 1 - fraction) : 1;
             setGeometry(panes[i], horizontal ? 0 : LayoutParams.MATCH_PARENT,
-                horizontal ? LayoutParams.MATCH_PARENT : 0, weight);
+                horizontal ? LayoutParams.MATCH_PARENT : 0, weight, measuring);
         }
         if (visibilityChanged && onPaneVisibilityChanged != null) onPaneVisibilityChanged.run();
         refreshTitles();
     }
 
-    private static void setGeometry(View view, int width, int height, float weight) {
+    private static void setGeometry(View view, int width, int height, float weight, boolean measuring) {
         LayoutParams params = (LayoutParams) view.getLayoutParams();
         if (params.width == width && params.height == height && Math.abs(params.weight - weight) < 0.0001f) return;
         params.width = width;
         params.height = height;
         params.weight = weight;
-        view.setLayoutParams(params);
+        if (!measuring) view.requestLayout();
     }
 
     public Bundle saveState() {
@@ -504,6 +604,7 @@ public final class TerminalPaneLayout extends LinearLayout {
     }
 
     public void restoreState(Bundle state, Function<String, TerminalSession> lookup, TerminalSession requested) {
+        cancelPendingDrag();
         if (state == null) return;
         int index = state.getInt("active") == 1 ? 1 : 0;
         TerminalSession[] sessions = {lookup.apply(state.getString("session0")), lookup.apply(state.getString("session1"))};
@@ -512,27 +613,32 @@ public final class TerminalPaneLayout extends LinearLayout {
             if (sessions[1 - index] == requested) index = 1 - index;
             else sessions[index] = requested;
         }
+        if (sessions[1] == sessions[0]) sessions[1] = null;
+        if (sessions[index] == null && sessions[1 - index] != null) index = 1 - index;
+        boolean moveFocus = index != active && terminals[active].hasFocus();
+        if (active != index) {
+            terminals[active].cancelPendingInputGesture();
+            terminals[active].stopTextSelectionMode();
+        }
         for (int i = 0; i < 2; i++) {
-            TerminalSession session = sessions[i];
-            if (session != null && (i == 0 || session != terminals[0].getCurrentSession())) terminals[i].attachSession(session);
+            terminals[i].attachSession(sessions[i]);
             float sp = state.getFloat("fontSp" + i, 0f);
             if (sp > 0f) {
                 setFontSizeSp(terminals[i], sp);
             }
         }
-        boolean paired = state.getBoolean("paired") &&
-            terminals[0].getCurrentSession() != null && terminals[1].getCurrentSession() != null;
+        boolean paired = state.getBoolean("paired") && sessions[0] != null && sessions[1] != null;
         mode = !paired ? SplitMode.SINGLE :
             state.getBoolean("allowCompact") ? SplitMode.DUAL_COMPACT_FORCED : SplitMode.DUAL;
-        maximized = state.getBoolean("maximized");
-        autoVertical = state.getBoolean("autoVertical");
-        if (state.getBoolean("reversed") != reversed) swap();
+        maximized = paired && state.getBoolean("maximized");
+        autoVertical = paired && state.getBoolean("autoVertical");
         setOrientation(state.getInt("orientation") == VERTICAL ? VERTICAL : HORIZONTAL);
         fraction = clampFraction(state.getFloat("fraction", 0.5f));
+        active = index;
+        reorderPanes(state.getBoolean("reversed"));
         updateLayout();
-        if (terminals[index].getCurrentSession() == null && terminals[1 - index].getCurrentSession() != null) index = 1 - index;
-        if (active != index) activate(index, false);
-        else if (onActiveChanged != null) onActiveChanged.accept(terminals[active]);
+        if (onActiveChanged != null) onActiveChanged.accept(terminals[active]);
+        if (moveFocus) terminals[active].requestFocus();
     }
 
     private int dp(int value) { return Math.round(value * getResources().getDisplayMetrics().density); }

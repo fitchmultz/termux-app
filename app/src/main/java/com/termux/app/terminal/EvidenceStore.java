@@ -8,6 +8,7 @@ import android.os.Looper;
 
 import com.termux.R;
 import com.termux.app.TermuxExecutors;
+import com.termux.shared.logger.Logger;
 import com.termux.shared.termux.TermuxConstants;
 
 import org.json.JSONException;
@@ -18,12 +19,14 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
 
 /** App-owned drafts and import work survive activity replacement; private preferences survive process death. */
 public final class EvidenceStore {
+    private static final String IMPORT_PENDING = "import_pending";
     private final Context context;
     private final SharedPreferences saved;
     private final File directory;
@@ -35,9 +38,9 @@ public final class EvidenceStore {
     private final Map<String, EvidenceDraft> snapshots = new LinkedHashMap<>();
     private final Map<String, EvidenceDraft> drafts = new LinkedHashMap<>();
     /** Writer-owned: a failed publication must be retried with its marker removal. */
-    private record Publication(String handle, EvidenceDraft draft) {}
+    private record Publication(String handle, EvidenceDraft draft, String batchId) {}
     private Publication unpublished;
-    /** The pending batch ID survives process death until the draft commit. */
+    /** Pending batch IDs survive process death until their draft commit or successful discard. */
     private enum ImportState { IDLE, RUNNING }
     private ImportState importState = ImportState.IDLE;
 
@@ -60,14 +63,10 @@ public final class EvidenceStore {
         this.context = context.getApplicationContext();
         this.directory = directory;
         saved = context.getSharedPreferences("evidence-drafts", Context.MODE_PRIVATE);
-        if (saved.contains("import_pending")) {
+        if (saved.contains(IMPORT_PENDING)) {
             notice = context.getString(R.string.evidence_import_interrupted);
-            Object pending = saved.getAll().get("import_pending");
-            lastWrite = CompletableFuture.runAsync(() -> {
-                // Older releases stored only a boolean, with no ownership information.
-                if (pending instanceof String id && !new EvidenceFiles.Batch(directory, UUID.fromString(id)).discard()) return;
-                saved.edit().remove("import_pending").commit();
-            }, writer);
+            Set<String> interrupted = pendingBatchIds();
+            imports.execute(() -> recoverBatches(interrupted));
         }
     }
 
@@ -106,14 +105,15 @@ public final class EvidenceStore {
         EvidenceDraft previous = snapshots.get(handle);
         if (previous != null && draft.text.equals(previous.text) && draft.files.equals(previous.files)
             && (draft.isEmpty() || draft.label.equals(previous.label))) return;
-        enqueueSave(handle, draft, false);
+        enqueueSave(handle, draft, null);
     }
 
-    private void enqueueSave(String handle, EvidenceDraft draft, boolean finishImport) {
+    private void enqueueSave(String handle, EvidenceDraft draft, String batchId) {
         EvidenceDraft copy = snapshot(draft);
         snapshots.put(handle, copy);
+        boolean finishImport = batchId != null;
         lastWrite = CompletableFuture.runAsync(() -> {
-            boolean success = persist(handle, copy, finishImport);
+            boolean success = persist(handle, copy, batchId);
             if (!success || finishImport) main.post(() -> {
                 if (finishImport) importState = ImportState.IDLE;
                 if (!success) {
@@ -132,16 +132,16 @@ public final class EvidenceStore {
         lastWrite.join();
     }
 
-    private boolean persist(String handle, EvidenceDraft draft, boolean finishImport) {
-        if (finishImport || (unpublished != null && unpublished.handle().equals(handle))) {
-            unpublished = new Publication(handle, draft);
+    private boolean persist(String handle, EvidenceDraft draft, String batchId) {
+        if (batchId != null || (unpublished != null && unpublished.handle().equals(handle))) {
+            unpublished = new Publication(handle, draft, batchId != null ? batchId : unpublished.batchId());
         }
         try {
             SharedPreferences.Editor edit = saved.edit();
             if (unpublished != null) {
                 // Another draft can now contain paths from this batch, e.g. through Recover.
                 if (!unpublished.handle().equals(handle)) writeDraft(edit, unpublished.handle(), unpublished.draft());
-                edit.remove("import_pending");
+                updatePending(edit, null, Set.of(unpublished.batchId()));
             }
             writeDraft(edit, handle, draft);
             if (!edit.commit()) return false;
@@ -150,6 +150,62 @@ public final class EvidenceStore {
         } catch (JSONException | RuntimeException ignored) {
             return false;
         }
+    }
+
+    private Set<String> pendingBatchIds() {
+        Object pending = saved.getAll().get(IMPORT_PENDING);
+        // Booleans from older releases did not identify a batch; a single String identified one.
+        Set<?> values = pending instanceof Set<?> ids ? ids : pending instanceof String id ? Set.of(id) : Set.of();
+        Set<String> ids = new LinkedHashSet<>();
+        for (Object value : values) {
+            if (value instanceof String id) {
+                try {
+                    String canonical = UUID.fromString(id).toString();
+                    if (canonical.equalsIgnoreCase(id)) ids.add(canonical);
+                } catch (IllegalArgumentException ignored) {
+                    // A corrupt marker owns no batch directory.
+                }
+            }
+        }
+        return ids;
+    }
+
+    /** Preference edits are serialized on the writer; this does no attachment filesystem I/O. */
+    private void updatePending(SharedPreferences.Editor edit, String added, Set<String> removed) {
+        Set<String> ids = pendingBatchIds();
+        ids.removeAll(removed);
+        if (added != null) ids.add(added);
+        if (ids.isEmpty()) edit.remove(IMPORT_PENDING);
+        else edit.putStringSet(IMPORT_PENDING, ids);
+    }
+
+    private boolean commitPending(String added, Set<String> removed) {
+        try {
+            SharedPreferences.Editor edit = saved.edit();
+            updatePending(edit, added, removed);
+            return edit.commit();
+        } catch (RuntimeException e) {
+            Logger.logStackTraceWithMessage("EvidenceStore", "Cannot write evidence recovery markers", e);
+            return false;
+        }
+    }
+
+    private boolean discard(EvidenceFiles.Batch batch) {
+        try {
+            return batch.discard();
+        } catch (RuntimeException e) {
+            Logger.logStackTraceWithMessage("EvidenceStore", "Cannot discard evidence batch " + batch.id(), e);
+            return false;
+        }
+    }
+
+    /** Runs on the import worker, independently of draft flushes. */
+    private void recoverBatches(Set<String> interrupted) {
+        Set<String> cleaned = new LinkedHashSet<>();
+        for (String id : interrupted) {
+            if (discard(new EvidenceFiles.Batch(directory, UUID.fromString(id)))) cleaned.add(id);
+        }
+        writer.execute(() -> commitPending(null, cleaned));
     }
 
     private static void writeDraft(SharedPreferences.Editor edit, String handle, EvidenceDraft draft) throws JSONException {
@@ -206,36 +262,46 @@ public final class EvidenceStore {
                 target.text = combined;
                 target.label = label;
                 target.files.addAll(imported);
-                enqueueSave(handle, target, true);
+                enqueueSave(handle, target, batch.id().toString());
                 if (listener != null) listener.run();
             });
         };
-        lastWrite = CompletableFuture.runAsync(() -> {
-            // Don't replace the previous batch's recovery marker until its draft is durable.
-            if ((unpublished != null && !persist(unpublished.handle(), unpublished.draft(), false))
-                || !saved.edit().putString("import_pending", batch.id().toString()).commit()) {
-                main.post(() -> {
-                    importState = ImportState.IDLE;
-                    notifyResult(R.string.evidence_save_failed);
-                });
+        writer.execute(() -> {
+            // Repair failed publications first; remaining markers own only discardable batches.
+            if (unpublished != null && !persist(unpublished.handle(), unpublished.draft(), null)) {
+                main.post(() -> finishFailedImport(R.string.evidence_save_failed));
+                return;
+            }
+            Set<String> interrupted = pendingBatchIds();
+            if (!commitPending(batch.id().toString(), Set.of())) {
+                main.post(() -> finishFailedImport(R.string.evidence_save_failed));
                 return;
             }
             try {
-                imports.execute(copy);
+                imports.execute(() -> {
+                    if (!interrupted.isEmpty()) recoverBatches(interrupted);
+                    copy.run();
+                });
             } catch (RuntimeException e) {
-                main.post(() -> failImport(batch, R.string.evidence_import_failed));
+                commitPending(null, Set.of(batch.id().toString()));
+                main.post(() -> finishFailedImport(R.string.evidence_import_failed));
             }
-        }, writer);
+        });
     }
 
     private void failImport(EvidenceFiles.Batch batch, int message) {
-        lastWrite = CompletableFuture.runAsync(() -> {
-            boolean cleared = batch.discard() && saved.edit().remove("import_pending").commit();
-            main.post(() -> {
-                importState = ImportState.IDLE;
-                notifyResult(cleared ? message : R.string.evidence_save_failed);
+        imports.execute(() -> {
+            boolean discarded = discard(batch);
+            writer.execute(() -> {
+                boolean cleared = discarded && commitPending(null, Set.of(batch.id().toString()));
+                main.post(() -> finishFailedImport(cleared ? message : R.string.evidence_save_failed));
             });
-        }, writer);
+        });
+    }
+
+    private void finishFailedImport(int message) {
+        importState = ImportState.IDLE;
+        notifyResult(message);
     }
 
     private void notifyResult(int message) {

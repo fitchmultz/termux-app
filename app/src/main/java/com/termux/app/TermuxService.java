@@ -55,6 +55,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -147,6 +148,12 @@ public final class TermuxService extends Service implements AppShell.AppShellCli
     private enum StopRequest { NONE, USER, NOTHING_LEFT, DESTROYED }
     private StopRequest mStopRequest = StopRequest.NONE;
     private int mLatestStartId = -1;
+    private boolean mActivityBound;
+
+    // The Activity starts us before binding so we survive when it leaves. Do not idle-stop
+    // this start in the interval before its bind arrives. A failed or abandoned bind reconciles it.
+    static final String EXTRA_ACTIVITY_START = "com.termux.ACTIVITY_START";
+    static final String ACTION_RECONCILE_IDLE = "com.termux.action.RECONCILE_IDLE";
 
     private static final String LOG_TAG = "TermuxService";
 
@@ -172,16 +179,25 @@ public final class TermuxService extends Service implements AppShell.AppShellCli
         Logger.logDebug(LOG_TAG, "onStartCommand");
         mLatestStartId = startId;
 
-        // A stopped service may still be bound when a new start arrives.
-        runStartForeground();
-
-        String action = null;
-        if (intent != null) {
+        if (intent != null && Logger.getLogLevel() >= Logger.LOG_LEVEL_VERBOSE)
             Logger.logVerboseExtended(LOG_TAG, "Intent Received:\n" + IntentUtils.getIntentString(intent));
-            action = intent.getAction();
+        String action = intent == null ? null : intent.getAction();
+        if (ACTION_RECONCILE_IDLE.equals(action)) {
+            stopIfUnboundAndIdle();
+            return Service.START_NOT_STICKY;
         }
 
-        if (action != null) {
+        // A stopped service may still be bound when a new start arrives.
+        runStartForeground();
+        if (!TERMUX_SERVICE.ACTION_STOP_SERVICE.equals(action)) cancelUserStop();
+
+        if (action == null) {
+            if (!mActivityBound && (intent == null || !intent.getBooleanExtra(EXTRA_ACTIVITY_START, false))) {
+                mHandler.post(() -> {
+                    if (mLatestStartId == startId) stopIfUnboundAndIdle();
+                });
+            }
+        } else {
             switch (action) {
                 case TERMUX_SERVICE.ACTION_STOP_SERVICE:
                     Logger.logDebug(LOG_TAG, "ACTION_STOP_SERVICE intent received");
@@ -240,7 +256,13 @@ public final class TermuxService extends Service implements AppShell.AppShellCli
     @Override
     public IBinder onBind(Intent intent) {
         Logger.logVerbose(LOG_TAG, "onBind");
+        mActivityBound = true;
         return mBinder;
+    }
+
+    @Override
+    public void onRebind(Intent intent) {
+        mActivityBound = true;
     }
 
     @Override
@@ -252,7 +274,18 @@ public final class TermuxService extends Service implements AppShell.AppShellCli
         // clients with references to the activity.
         if (mTermuxTerminalSessionActivityClient != null)
             unsetTermuxTerminalSessionClient();
-        return false;
+        mActivityBound = false;
+        stopIfUnboundAndIdle();
+        return true;
+    }
+
+    private void stopIfUnboundAndIdle() {
+        if (mStopRequest == StopRequest.DESTROYED || mActivityBound || mWakeLocks != null || mPendingFileResults != 0 ||
+            !mShellManager.mTermuxSessions.isEmpty() || !mShellManager.mTermuxTasks.isEmpty() ||
+            !mShellManager.mPendingPluginExecutionCommands.isEmpty()) return;
+
+        // Even with no foreground notification left, a reconcile intent is a new service start.
+        if (requestStopService(false) && mStopRequest != StopRequest.USER) mStopRequest = StopRequest.NOTHING_LEFT;
     }
 
     /** Make service run in foreground mode. */
@@ -290,8 +323,13 @@ public final class TermuxService extends Service implements AppShell.AppShellCli
     /** Process action to stop service. */
     private void actionStopService() {
         mStopRequest = StopRequest.USER;
+        actionReleaseWakeLock(false);
         killAllTermuxExecutionCommands();
         updateNotification();
+    }
+
+    private void cancelUserStop() {
+        if (mStopRequest == StopRequest.USER) mStopRequest = StopRequest.NONE;
     }
 
     /** Kill all TermuxSessions and TermuxTasks by sending SIGKILL to their processes.
@@ -483,6 +521,16 @@ public final class TermuxService extends Service implements AppShell.AppShellCli
             executionCommand.resultConfig.resultFileOutputFormat = IntentUtils.getStringExtraIfSet(intent, TERMUX_SERVICE.EXTRA_RESULT_FILE_OUTPUT_FORMAT, null);
             executionCommand.resultConfig.resultFileErrorFormat = IntentUtils.getStringExtraIfSet(intent, TERMUX_SERVICE.EXTRA_RESULT_FILE_ERROR_FORMAT, null);
             executionCommand.resultConfig.resultFilesSuffix = IntentUtils.getStringExtraIfSet(intent, TERMUX_SERVICE.EXTRA_RESULT_FILES_SUFFIX, null);
+
+            // Enforce admission before accepting a file-result command so an accepted command's
+            // completion can never overflow RESULT_WRITER and silently lose its result.
+            if (countActiveFileResultCommands() >= MAX_PENDING_FILE_RESULTS) {
+                executionCommand.resultConfig.resultDirectoryPath = null;
+                executionCommand.setStateFailed(Errno.ERRNO_FAILED.getCode(),
+                    "File result writer queue is full; retry after pending file results finish");
+                deliverPluginError(executionCommand);
+                return;
+            }
         }
 
         if (Runner.runnerOf(executionCommand.runner) == null) {
@@ -587,6 +635,7 @@ public final class TermuxService extends Service implements AppShell.AppShellCli
 
         // The task now owns the command; it leaves the pending list in the same step.
         mShellManager.trackTask(newTermuxTask);
+        cancelUserStop();
 
         updateNotification();
 
@@ -599,8 +648,25 @@ public final class TermuxService extends Service implements AppShell.AppShellCli
         return false;
     }
 
-    private static final ExecutorService RESULT_WRITER = TermuxExecutors.newSingleDaemonExecutor("TermuxResultWriter");
+    private static final int MAX_PENDING_FILE_RESULTS = 256;
+    private static final ExecutorService RESULT_WRITER = TermuxExecutors.newSingleDaemonExecutor("TermuxResultWriter", MAX_PENDING_FILE_RESULTS);
     private int mPendingFileResults;
+
+    private int countActiveFileResultCommands() {
+        int count = mPendingFileResults;
+        for (AppShell task : mShellManager.mTermuxTasks) {
+            ExecutionCommand cmd = task.getExecutionCommand();
+            if (cmd != null && cmd.resultConfig.resultDirectoryPath != null) count++;
+        }
+        for (TermuxSession session : mShellManager.mTermuxSessions) {
+            ExecutionCommand cmd = session.getExecutionCommand();
+            if (cmd != null && cmd.resultConfig.resultDirectoryPath != null) count++;
+        }
+        for (ExecutionCommand cmd : mShellManager.mPendingPluginExecutionCommands) {
+            if (cmd != null && cmd.resultConfig.resultDirectoryPath != null) count++;
+        }
+        return count;
+    }
 
     // Called on main after the runner claims delivery and finishes producing output.
     private void deliverResult(ExecutionCommand command) {
@@ -616,20 +682,39 @@ public final class TermuxService extends Service implements AppShell.AppShellCli
     // All file deliveries, including rejection and cancellation, share one ordering and lifetime.
     private void deliver(ExecutionCommand command, Runnable delivery) {
         if (command.resultConfig.resultDirectoryPath == null) {
-            delivery.run();
+            runDelivery(command, delivery);
             return;
         }
         mPendingFileResults++;
-        RESULT_WRITER.execute(() -> {
-            try {
-                delivery.run();
-            } finally {
-                mHandler.post(() -> {
-                    mPendingFileResults--;
-                    updateNotification();
-                });
+        try {
+            RESULT_WRITER.execute(() -> {
+                try {
+                    runDelivery(command, delivery);
+                } finally {
+                    mHandler.post(() -> {
+                        mPendingFileResults--;
+                        updateNotification();
+                    });
+                }
+            });
+        } catch (RejectedExecutionException e) {
+            mPendingFileResults--;
+            Logger.logStackTraceWithMessage(LOG_TAG, "File result writer rejected " + command.getCommandIdAndLabelLogString(), e);
+            if (command.isPluginExecutionCommand) {
+                command.resultConfig.resultDirectoryPath = null;
+                command.setStateFailed(com.termux.shared.errors.Errno.ERRNO_FAILED.getCode(),
+                    "File result writer queue is full; result could not be written to directory");
+                runDelivery(command, () -> TermuxPluginUtils.processPluginExecutionCommandError(this, LOG_TAG, command, true));
             }
-        });
+        }
+    }
+
+    private void runDelivery(ExecutionCommand command, Runnable delivery) {
+        try {
+            delivery.run();
+        } catch (RuntimeException e) {
+            Logger.logStackTraceWithMessage(LOG_TAG, "Result delivery failed for " + command.getCommandIdAndLabelLogString(), e);
+        }
     }
 
     /** Callback received when a TermuxTask finishes. */
@@ -729,6 +814,7 @@ public final class TermuxService extends Service implements AppShell.AppShellCli
 
         // The session now owns the command; it leaves the pending list in the same step.
         mShellManager.trackSession(newTermuxSession);
+        cancelUserStop();
 
         // Notify {@link TermuxSessionsListViewController} that sessions list has been updated if
         // activity in is foreground

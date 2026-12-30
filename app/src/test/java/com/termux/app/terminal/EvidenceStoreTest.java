@@ -233,4 +233,64 @@ public class EvidenceStoreTest {
         assertNotNull(store.takeNotice());
         assertNull(store.takeNotice());
     }
+
+    @Test public void aDraftCanFlushWhileInterruptedBatchRecoveryHasNotRun() throws Exception {
+        Context context = RuntimeEnvironment.getApplication();
+        var preferences = context.getSharedPreferences("evidence-drafts", Context.MODE_PRIVATE);
+        String id = java.util.UUID.randomUUID().toString();
+        preferences.edit().putString("import_pending", id).commit();
+        File directory = new File(context.getCacheDir(), "recovery-not-run");
+        var interrupted = Files.createDirectories(directory.toPath().resolve(".pending-" + id));
+        Files.writeString(interrupted.resolve("partial"), "unfinished");
+        var imports = new java.util.ArrayDeque<Runnable>();
+        EvidenceStore store = new EvidenceStore(context, directory, imports::add, Runnable::run);
+        assertTrue(Files.isDirectory(interrupted));
+        store.get("agent").text = "new draft";
+        store.save("agent");
+        store.flush();
+        assertTrue(preferences.getString("draft:agent", "").contains("new draft"));
+        assertTrue(Files.isDirectory(interrupted));
+        imports.remove().run();
+        assertFalse(Files.exists(interrupted));
+        assertFalse(preferences.contains("import_pending"));
+    }
+
+    @Test public void malformedRecoveryMarkerDoesNotPoisonFlushOrFutureImports() {
+        Context context = RuntimeEnvironment.getApplication();
+        var preferences = context.getSharedPreferences("evidence-drafts", Context.MODE_PRIVATE);
+        preferences.edit().putString("import_pending", "not-a-uuid").commit();
+        EvidenceStore store = new EvidenceStore(context, context.getCacheDir(), Runnable::run, Runnable::run);
+        store.flush();
+        assertFalse(preferences.contains("import_pending"));
+        store.importEvidence("agent", "Agent", "new note", new ArrayList<>());
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+        store.flush();
+        assertFalse(preferences.contains("import_pending"));
+        assertEquals("new note", store.get("agent").text);
+    }
+
+    @Test public void publishingNewEvidenceKeepsFailedCleanupOwnedUntilItCanBeRetried() throws Exception {
+        Context context = RuntimeEnvironment.getApplication();
+        var preferences = context.getSharedPreferences("evidence-drafts", Context.MODE_PRIVATE);
+        String id = java.util.UUID.randomUUID().toString();
+        preferences.edit().putString("import_pending", id).commit();
+        File directory = new File(context.getCacheDir(), "uncleaned");
+        var interrupted = Files.createDirectories(directory.toPath().resolve("batch-" + id));
+        var nonEmpty = Files.createDirectory(interrupted.resolve("nested"));
+        var obstruction = Files.writeString(nonEmpty.resolve("attachment"), "not deletable by flat batch cleanup");
+        EvidenceStore store = new EvidenceStore(context, directory, Runnable::run, Runnable::run);
+        store.importEvidence("a", "Agent", "new note", new ArrayList<>());
+        var main = org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper());
+        main.idle();
+        assertFalse(store.isImporting());
+        assertEquals(java.util.Set.of(id), preferences.getStringSet("import_pending", java.util.Set.of()));
+        assertTrue(Files.exists(interrupted));
+        assertEquals("new note", store.get("a").text);
+
+        Files.delete(obstruction);
+        EvidenceStore restarted = new EvidenceStore(context, directory, Runnable::run, Runnable::run);
+        assertFalse(preferences.contains("import_pending"));
+        assertFalse(Files.exists(interrupted));
+        assertEquals("new note", restarted.get("a").text);
+    }
 }

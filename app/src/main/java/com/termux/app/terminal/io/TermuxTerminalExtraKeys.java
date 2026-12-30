@@ -186,15 +186,17 @@ public class TermuxTerminalExtraKeys extends TerminalExtraKeys {
                 drawerLayout.openDrawer(drawerGravity);
         } else if (ExtraKeysConstants.ACTION_TEXTBAR.equals(key)) {
             mActivity.toggleTerminalToolbarTextInput();
+        } else if (ExtraKeysConstants.ACTION_SCROLL.equals(key)) {
+            TerminalView terminalView = mTermuxTerminalViewClient != null
+                ? mTermuxTerminalViewClient.getActivity().getTerminalView()
+                : mActivity.getTerminalView();
+            if (terminalView != null && terminalView.mEmulator != null)
+                terminalView.mEmulator.toggleAutoScrollDisabled();
         } else if (editor != null) {
             if (!ctrlDown && !altDown && !fnDown) editDraft(editor, key);
         } else if (ExtraKeysConstants.ACTION_PASTE.equals(key)) {
             if(mTermuxTerminalSessionActivityClient != null)
                 mTermuxTerminalSessionActivityClient.onPasteTextFromClipboard(null);
-        } else if (ExtraKeysConstants.ACTION_SCROLL.equals(key)) {
-            TerminalView terminalView = mTermuxTerminalViewClient.getActivity().getTerminalView();
-            if (terminalView != null && terminalView.mEmulator != null)
-                terminalView.mEmulator.toggleAutoScrollDisabled();
         } else {
             super.onTerminalExtraKeyButtonClick(view, key, ctrlDown, altDown, shiftDown, fnDown);
         }

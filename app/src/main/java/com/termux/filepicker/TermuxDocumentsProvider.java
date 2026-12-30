@@ -3,6 +3,8 @@ package com.termux.filepicker;
 import android.content.res.AssetFileDescriptor;
 import android.database.Cursor;
 import android.database.MatrixCursor;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Point;
 import android.os.CancellationSignal;
 import android.os.ParcelFileDescriptor;
@@ -17,11 +19,16 @@ import com.termux.shared.termux.TermuxConstants;
 import java.io.File;
 import java.io.FileNotFoundException;
 import java.io.IOException;
+import java.nio.file.DirectoryIteratorException;
 import java.nio.file.FileAlreadyExistsException;
+import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.SimpleFileVisitor;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayDeque;
 import java.util.HashSet;
 import java.util.Locale;
@@ -40,6 +47,8 @@ import java.util.Locale;
 public class TermuxDocumentsProvider extends DocumentsProvider {
 
     private static final String ALL_MIME_TYPES = "*/*";
+    private static final int MAX_SEARCH_RESULTS = 50;
+    private static final int MAX_SEARCH_ENTRIES = 4096;
 
     private final File baseDir;
 
@@ -124,16 +133,73 @@ public class TermuxDocumentsProvider extends DocumentsProvider {
 
     @Override
     public ParcelFileDescriptor openDocument(final String documentId, String mode, CancellationSignal signal) throws FileNotFoundException {
-        final File file = getFileForDocId(realPath(baseDir.toPath()), documentId).toFile();
+        if (signal != null) signal.throwIfCanceled();
+        final File file = getRegularFileForDocId(documentId).toFile();
         final int accessMode = ParcelFileDescriptor.parseMode(mode);
         return ParcelFileDescriptor.open(file, accessMode);
     }
 
     @Override
     public AssetFileDescriptor openDocumentThumbnail(String documentId, Point sizeHint, CancellationSignal signal) throws FileNotFoundException {
-        final File file = getFileForDocId(realPath(baseDir.toPath()), documentId).toFile();
-        final ParcelFileDescriptor pfd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY);
-        return new AssetFileDescriptor(pfd, 0, file.length());
+        if (signal != null) signal.throwIfCanceled();
+        File file = getRegularFileForDocId(documentId).toFile();
+        if (sizeHint == null || sizeHint.x <= 0 || sizeHint.y <= 0 ||
+            !supportsThumbnail(getMimeType(file, new File(documentId).getName()))) {
+            throw new FileNotFoundException("Thumbnail not supported: " + documentId);
+        }
+
+        BitmapFactory.Options options = new BitmapFactory.Options();
+        int width;
+        int height;
+        Bitmap image;
+        try (ParcelFileDescriptor source = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)) {
+            options.inJustDecodeBounds = true;
+            BitmapFactory.decodeFileDescriptor(source.getFileDescriptor(), null, options);
+            if (options.outWidth <= 0 || options.outHeight <= 0 || !supportsThumbnail(options.outMimeType))
+                throw new FileNotFoundException("Cannot decode image: " + documentId);
+
+            final int maxTargetWidth = Math.min(sizeHint.x, 1024);
+            final int maxTargetHeight = Math.min(sizeHint.y, 1024);
+            double scale = Math.min(1.0, Math.min((double) maxTargetWidth / options.outWidth, (double) maxTargetHeight / options.outHeight));
+            width = Math.max(1, (int) Math.round(options.outWidth * scale));
+            height = Math.max(1, (int) Math.round(options.outHeight * scale));
+            int sampleSize = Math.max(1, Integer.highestOneBit((int) (1.0 / scale)));
+            while (((long) (options.outWidth / sampleSize) * (options.outHeight / sampleSize)) > 4_000_000L
+                    && sampleSize < (1 << 20)) {
+                sampleSize <<= 1;
+            }
+            options.inJustDecodeBounds = false;
+            options.inSampleSize = sampleSize;
+            if (signal != null) signal.throwIfCanceled();
+            image = BitmapFactory.decodeFileDescriptor(source.getFileDescriptor(), null, options);
+        } catch (IOException e) {
+            throw documentError("Cannot open image: " + documentId, e);
+        }
+        if (image == null) throw new FileNotFoundException("Cannot decode image: " + documentId);
+
+        Path thumbnail = null;
+        try {
+            if (image.getWidth() > width || image.getHeight() > height) {
+                Bitmap scaled = Bitmap.createScaledBitmap(image, width, height, true);
+                if (scaled != image) image.recycle();
+                image = scaled;
+            }
+            thumbnail = Files.createTempFile(getContext().getCacheDir().toPath(), "thumbnail-", ".png");
+            try (var output = Files.newOutputStream(thumbnail)) {
+                if (!image.compress(Bitmap.CompressFormat.PNG, 100, output))
+                    throw new IOException("Cannot encode thumbnail");
+            }
+            if (signal != null) signal.throwIfCanceled();
+            long length = Files.size(thumbnail);
+            ParcelFileDescriptor pfd = ParcelFileDescriptor.open(thumbnail.toFile(), ParcelFileDescriptor.MODE_READ_ONLY);
+            return new AssetFileDescriptor(pfd, 0, length);
+        } catch (IOException e) {
+            throw documentError("Cannot open thumbnail: " + documentId, e);
+        } finally {
+            image.recycle();
+            // The open descriptor, not the cache entry, owns the returned data.
+            if (thumbnail != null) thumbnail.toFile().delete();
+        }
     }
 
     @Override
@@ -148,11 +214,15 @@ public class TermuxDocumentsProvider extends DocumentsProvider {
             throw new FileNotFoundException("Invalid document name: " + displayName);
         }
         final Path parent = getDirectoryForDocId(realPath(baseDir.toPath()), parentDocumentId);
+        final boolean directory = Document.MIME_TYPE_DIR.equals(mimeType);
+        final int dot = directory ? -1 : displayName.lastIndexOf('.');
+        final int suffixPosition = dot > 0 ? dot : displayName.length();
         for (int suffix = 1; ; suffix++) {
-            final Path file = parent.resolve(suffix == 1 ? displayName : displayName + " (" + suffix + ")");
+            final Path file = parent.resolve(suffix == 1 ? displayName :
+                displayName.substring(0, suffixPosition) + " (" + suffix + ")" + displayName.substring(suffixPosition));
             try {
                 // Neither creation operation follows an existing link at file.
-                if (Document.MIME_TYPE_DIR.equals(mimeType)) Files.createDirectory(file);
+                if (directory) Files.createDirectory(file);
                 else Files.createFile(file);
                 return file.toString();
             } catch (FileAlreadyExistsException ignored) {
@@ -172,8 +242,19 @@ public class TermuxDocumentsProvider extends DocumentsProvider {
         final Path path = Paths.get(documentId);
         final Path parent = getDirectoryForDocId(root, path.getParent().toString());
         try {
-            // Delete the named entry, not the target of a link with that name.
-            Files.delete(parent.resolve(path.getFileName()));
+            // The default walk does not follow links, including links to other directories.
+            Files.walkFileTree(parent.resolve(path.getFileName()), new SimpleFileVisitor<>() {
+                @Override public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
+                    Files.delete(file);
+                    return FileVisitResult.CONTINUE;
+                }
+
+                @Override public FileVisitResult postVisitDirectory(Path dir, IOException error) throws IOException {
+                    if (error != null) throw error;
+                    Files.delete(dir);
+                    return FileVisitResult.CONTINUE;
+                }
+            });
         } catch (IOException e) {
             throw documentError("Failed to delete document " + documentId, e);
         }
@@ -195,7 +276,7 @@ public class TermuxDocumentsProvider extends DocumentsProvider {
         pending.add(new File(rootId));
 
         final String normalizedQuery = query == null ? "" : query.toLowerCase(Locale.ROOT);
-        final int MAX_SEARCH_RESULTS = 50;
+        int remaining = MAX_SEARCH_ENTRIES - 1; // The root is already queued.
         while (!pending.isEmpty() && result.getCount() < MAX_SEARCH_RESULTS) {
             final File entry = pending.removeFirst();
             final String id = entry.getAbsolutePath();
@@ -207,9 +288,16 @@ public class TermuxDocumentsProvider extends DocumentsProvider {
             }
             if (!path.startsWith(parent)) continue;
             if (Files.isDirectory(path)) {
-                if (visited.add(path)) {
-                    final String[] children = path.toFile().list();
-                    if (children != null) for (String name : children) pending.add(new File(entry, name));
+                if (remaining > 0 && visited.add(path)) {
+                    try (var children = Files.newDirectoryStream(path)) {
+                        var iterator = children.iterator();
+                        while (remaining > 0 && iterator.hasNext()) {
+                            pending.add(new File(entry, iterator.next().getFileName().toString()));
+                            remaining--;
+                        }
+                    } catch (IOException | DirectoryIteratorException ignored) {
+                        // An unreadable directory must not cut the search short in other branches.
+                    }
                 }
             } else if (entry.getName().toLowerCase(Locale.ROOT).contains(normalizedQuery) && visited.add(path)) {
                 includeFile(result, root, id, path);
@@ -262,6 +350,23 @@ public class TermuxDocumentsProvider extends DocumentsProvider {
         return path;
     }
 
+    private Path getRegularFileForDocId(String docId) throws FileNotFoundException {
+        Path path = getFileForDocId(realPath(baseDir.toPath()), docId);
+        if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS))
+            throw new FileNotFoundException("Not a regular file: " + docId);
+        return path;
+    }
+
+    private static boolean supportsThumbnail(String mimeType) {
+        if (mimeType == null) return false;
+        return switch (mimeType) {
+            case "image/jpeg", "image/png", "image/gif", "image/webp", "image/bmp",
+                 "image/x-ms-bmp", "image/x-icon", "image/x-ico", "image/vnd.microsoft.icon",
+                 "image/heic", "image/heif", "image/avif" -> true;
+            default -> false;
+        };
+    }
+
     private static Path realPath(Path path) throws FileNotFoundException {
         try {
             return path.toRealPath();
@@ -295,14 +400,15 @@ public class TermuxDocumentsProvider extends DocumentsProvider {
         int flags = 0;
         if (file.isDirectory()) {
             if (file.canWrite()) flags |= Document.FLAG_DIR_SUPPORTS_CREATE;
-        } else if (file.canWrite()) {
+        } else if (Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS) && file.canWrite()) {
             flags |= Document.FLAG_SUPPORTS_WRITE;
         }
         if (!path.equals(root) && new File(docId).getParentFile().canWrite()) flags |= Document.FLAG_SUPPORTS_DELETE;
 
         final String displayName = new File(docId).getName();
         final String mimeType = getMimeType(file, displayName);
-        if (mimeType.startsWith("image/")) flags |= Document.FLAG_SUPPORTS_THUMBNAIL;
+        if (supportsThumbnail(mimeType) && Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS))
+            flags |= Document.FLAG_SUPPORTS_THUMBNAIL;
 
         final MatrixCursor.RowBuilder row = result.newRow();
         row.add(Document.COLUMN_DOCUMENT_ID, docId);

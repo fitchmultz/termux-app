@@ -9,6 +9,7 @@ import android.net.Uri;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
+import com.termux.app.TermuxExecutors;
 import com.termux.app.TermuxService;
 import com.termux.shared.data.IntentUtils;
 import com.termux.shared.logger.Logger;
@@ -22,15 +23,31 @@ import com.termux.shared.termux.shell.TermuxShellManager;
 
 import java.io.File;
 import java.util.Arrays;
+import java.util.concurrent.Executor;
 
 public class SystemEventReceiver extends BroadcastReceiver {
 
     private static SystemEventReceiver mInstance;
 
     private static final String LOG_TAG = "SystemEventReceiver";
+    private static final Executor sDefaultEnvUpdateExecutor = TermuxExecutors.newSingleDaemonExecutor("TermuxEnvUpdate");
 
     /** The Termux:Boot plugin's scripts directory, {@code ~/.termux/boot}. */
     private static final File BOOT_SCRIPTS_DIR = new File(TermuxConstants.TERMUX_DATA_HOME_DIR, "boot");
+
+    private final Executor mEnvUpdateExecutor;
+    private final Object mEnvUpdateLock = new Object();
+    private boolean mEnvUpdateRunning;
+    private boolean mEnvUpdatePending;
+    private Context mPendingEnvContext;
+
+    public SystemEventReceiver() {
+        this(sDefaultEnvUpdateExecutor);
+    }
+
+    SystemEventReceiver(@NonNull Executor envUpdateExecutor) {
+        mEnvUpdateExecutor = envUpdateExecutor;
+    }
 
     public static synchronized SystemEventReceiver getInstance() {
         if (mInstance == null) {
@@ -102,10 +119,73 @@ public class SystemEventReceiver extends BroadcastReceiver {
     public synchronized void onActionPackageUpdated(@NonNull Context context, @NonNull Intent intent) {
         Uri data = intent.getData();
         if (data != null && TermuxUtils.isUriDataForTermuxPluginPackage(data)) {
-            Logger.logDebug(LOG_TAG, intent.getAction().replaceAll("^android.intent.action.", "") +
+            String action = intent.getAction();
+            String shortAction = action != null ? action.replaceAll("^android.intent.action.", "") : "";
+            Logger.logDebug(LOG_TAG, shortAction +
                 " event received for \"" + data.toString().replaceAll("^package:", "") + "\"");
-            if (TermuxFileUtils.isTermuxFilesDirectoryAccessible(context, false, false) == null)
-                TermuxShellEnvironment.writeEnvironmentToFile(context);
+            Context resolvedContext = context.getApplicationContext();
+            scheduleEnvironmentUpdate(resolvedContext != null ? resolvedContext : context);
+        }
+    }
+
+    private void scheduleEnvironmentUpdate(@NonNull Context appContext) {
+        boolean shouldSubmit = false;
+        synchronized (mEnvUpdateLock) {
+            mPendingEnvContext = appContext;
+            if (mEnvUpdateRunning) {
+                mEnvUpdatePending = true;
+            } else {
+                mEnvUpdateRunning = true;
+                mEnvUpdatePending = false;
+                shouldSubmit = true;
+            }
+        }
+        if (shouldSubmit) {
+            try {
+                mEnvUpdateExecutor.execute(this::drainEnvironmentUpdates);
+            } catch (RuntimeException e) {
+                synchronized (mEnvUpdateLock) {
+                    mEnvUpdateRunning = false;
+                    mEnvUpdatePending = false;
+                    mPendingEnvContext = null;
+                }
+                throw e;
+            }
+        }
+    }
+
+    private void drainEnvironmentUpdates() {
+        while (true) {
+            Context appContext;
+            synchronized (mEnvUpdateLock) {
+                appContext = mPendingEnvContext;
+                mEnvUpdatePending = false;
+            }
+            boolean completed = false;
+            try {
+                if (appContext != null && TermuxFileUtils.isTermuxFilesDirectoryAccessible(appContext, false, false) == null) {
+                    TermuxShellEnvironment.writeEnvironmentToFile(appContext);
+                }
+                completed = true;
+            } catch (Exception e) {
+                Logger.logStackTraceWithMessage(LOG_TAG, "Failed to update Termux shell environment file", e);
+                completed = true;
+            } finally {
+                if (!completed) {
+                    synchronized (mEnvUpdateLock) {
+                        mEnvUpdateRunning = false;
+                        mEnvUpdatePending = false;
+                        mPendingEnvContext = null;
+                    }
+                }
+            }
+            synchronized (mEnvUpdateLock) {
+                if (!mEnvUpdatePending) {
+                    mEnvUpdateRunning = false;
+                    mPendingEnvContext = null;
+                    return;
+                }
+            }
         }
     }
 

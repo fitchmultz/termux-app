@@ -21,7 +21,6 @@ import com.termux.view.textselection.TerminalSelectionSnapshot.CapturedFrameRow;
 import org.json.JSONException;
 import org.json.JSONObject;
 
-import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
@@ -36,10 +35,9 @@ import java.security.NoSuchAlgorithmException;
 import java.util.Arrays;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.RejectedExecutionException;
-import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
@@ -54,6 +52,7 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 public final class PiSelectionResolver {
     private static final int TIMEOUT_MS = 1200;
     private static final int MAX_REPLY_BYTES = 2 * 1024 * 1024;
+    private static final int MAX_TMUX_OUTPUT_CHARS = 256 * 1024;
     private static final String CLIENT_FORMAT = "#{client_tty}:::#{window_id}:::#{client_width}:::#{client_height}"
         + ":::#{window_width}:::#{window_height}:::#{status}:::#{status-position}"
         + ":::#{window_offset_x}:::#{window_offset_y}";
@@ -71,8 +70,8 @@ public final class PiSelectionResolver {
     private final SocketClient socketClient;
     private final Consumer<Runnable> mainPoster;
     private final LongSupplier clock;
-    private final ExecutorService worker = Executors.newSingleThreadExecutor(r -> daemon(r, "PiSelection"));
-    private final ScheduledExecutorService watchdog = Executors.newSingleThreadScheduledExecutor(
+    private final ExecutorService worker = TermuxExecutors.newSingleDaemonExecutor("PiSelection");
+    private final ScheduledThreadPoolExecutor watchdog = new ScheduledThreadPoolExecutor(1,
         r -> daemon(r, "PiSelectionTimeout"));
     private final ExecutorService closer = TermuxExecutors.newSingleDaemonExecutor("PiSelectionClose");
     private final AtomicLong generation = new AtomicLong();
@@ -90,6 +89,9 @@ public final class PiSelectionResolver {
         this.socketClient = socketClient;
         this.mainPoster = mainPoster;
         this.clock = clock;
+        watchdog.setRemoveOnCancelPolicy(true);
+        watchdog.setKeepAliveTime(5L, TimeUnit.SECONDS);
+        watchdog.allowCoreThreadTimeOut(true);
     }
 
     private static Thread daemon(Runnable runnable, String name) {
@@ -239,16 +241,25 @@ public final class PiSelectionResolver {
         builder.command().addAll(Arrays.asList(args));
         builder.environment().put("PREFIX", TERMUX_PREFIX_DIR_PATH);
         builder.environment().putIfAbsent("TMUX_TMPDIR", TERMUX_PREFIX_DIR_PATH + "/var/run");
-        builder.redirectErrorStream(true);
+        return runTmux(lookup, builder);
+    }
+
+    static String runTmux(Lookup lookup, ProcessBuilder builder) throws IOException, InterruptedException {
+        // Android does not expose Redirect.DISCARD.
+        builder.redirectError(ProcessBuilder.Redirect.to(new File("/dev/null")));
         lookup.remainingMs();
         Process process = builder.start();
         try {
             lookup.onCancel(process::destroyForcibly);
             StringBuilder output = new StringBuilder();
             // Drain before waitFor: a large pane list can fill the pipe. The watchdog owns blocked reads.
-            try (BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream(), UTF_8))) {
-                String line;
-                while ((line = reader.readLine()) != null) output.append(line).append('\n');
+            try (InputStreamReader reader = new InputStreamReader(process.getInputStream(), UTF_8)) {
+                char[] chunk = new char[4096];
+                int count;
+                while ((count = reader.read(chunk)) != -1) {
+                    if (count > MAX_TMUX_OUTPUT_CHARS - output.length()) return null;
+                    output.append(chunk, 0, count);
+                }
             }
             if (!process.waitFor(lookup.remainingMs(), TimeUnit.MILLISECONDS) || process.exitValue() != 0) return null;
             return output.toString();
@@ -323,7 +334,8 @@ public final class PiSelectionResolver {
 
     /** PocketMux hashes physical display lines, not TerminalBuffer's joined logical selection. */
     static final class DisplayedSelectionExtractor {
-        private static final Pattern KITTY = Pattern.compile("\uDBFB\uDEEE\\p{M}*");
+        private static final String KITTY_MARKER = "\uDBFB\uDEEE";
+        private static final Pattern KITTY = Pattern.compile(KITTY_MARKER + "\\p{M}*");
 
         private record DisplayedSelection(int startCol, int endCol, String text) {}
 
@@ -362,7 +374,8 @@ public final class PiSelectionResolver {
                 line.setLength(0);
                 row.appendTo(line, start, end);
                 if (y != s.selY1) out.append('\n');
-                out.append(KITTY.matcher(line).replaceAll(""));
+                if (line.indexOf(KITTY_MARKER) >= 0) out.append(KITTY.matcher(line).replaceAll(""));
+                else out.append(line);
                 while (out.length() > 0) {
                     char last = out.charAt(out.length() - 1);
                     if (last != ' ' && last != '\t') break;
@@ -425,19 +438,22 @@ public final class PiSelectionResolver {
         out.write(request);
         out.flush();
         // Pi ends the socket after its reply. Require EOF immediately after the sole LF.
-        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        class ReplyBuffer extends ByteArrayOutputStream {
+            ByteBuffer asByteBuffer() { return ByteBuffer.wrap(buf, 0, count); }
+        }
+        ReplyBuffer bytes = new ReplyBuffer();
         byte[] buffer = new byte[8192];
         int count;
         while ((count = in.read(buffer)) != -1) {
-            if (bytes.size() + count > MAX_REPLY_BYTES) return null;
-            for (int i = 0; i < count; i++) {
-                if (buffer[i] != '\n') continue;
-                if (i != count - 1 || in.read() != -1) return null;
-                bytes.write(buffer, 0, i);
-                String line = UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes.toByteArray())).toString();
+            int payloadLength = 0;
+            while (payloadLength < count && buffer[payloadLength] != '\n') payloadLength++;
+            if (payloadLength > MAX_REPLY_BYTES - bytes.size()) return null;
+            bytes.write(buffer, 0, payloadLength);
+            if (payloadLength < count) {
+                if (payloadLength != count - 1 || in.read() != -1) return null;
+                String line = UTF_8.newDecoder().decode(bytes.asByteBuffer()).toString();
                 return selectedText(line);
             }
-            bytes.write(buffer, 0, count);
         }
         return null;
     }

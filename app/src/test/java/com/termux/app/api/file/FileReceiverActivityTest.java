@@ -81,26 +81,26 @@ public class FileReceiverActivityTest {
         try (var controller = Robolectric.buildActivity(ReceivingActivity.class).create()) {
             ReceivingActivity activity = controller.get();
             ReceivedInput invalid = new ReceivedInput();
-            Assert.assertThrows(IOException.class, () -> activity.saveStreamWithName(invalid, ""));
+            Assert.assertThrows(IOException.class, () -> activity.saveStreamWithName(invalid, "", () -> false));
             Assert.assertEquals(0, invalid.reads);
             Assert.assertEquals(1, invalid.closes);
 
             ReceivedInput saved = new ReceivedInput();
-            File output = activity.saveStreamWithName(saved, "saved");
+            File output = activity.saveStreamWithName(saved, "saved", () -> false);
             Assert.assertEquals(1, saved.closes);
             Assert.assertEquals(new File(activity.receiveDirectory(), "saved").getCanonicalFile(), output);
             Assert.assertEquals(3, output.length());
 
             ReceivedInput failed = new ReceivedInput();
             failed.fail = true;
-            Assert.assertThrows(IOException.class, () -> activity.saveStreamWithName(failed, "failed"));
+            Assert.assertThrows(IOException.class, () -> activity.saveStreamWithName(failed, "failed", () -> false));
             Assert.assertEquals(1, failed.reads);
             Assert.assertEquals(1, failed.closes);
 
             for (String traversal : new String[]{"..", ".", "../escape", "sub/file", "sub\\file", "bad\0name"}) {
                 ReceivedInput rejected = new ReceivedInput();
                 Assert.assertThrows("Expected rejection for " + traversal, IOException.class,
-                    () -> activity.saveStreamWithName(rejected, traversal));
+                    () -> activity.saveStreamWithName(rejected, traversal, () -> false));
                 Assert.assertEquals(0, rejected.reads);
                 Assert.assertEquals(1, rejected.closes);
             }
@@ -125,7 +125,7 @@ public class FileReceiverActivityTest {
                     return 1;
                 }
             };
-            Assert.assertThrows(IOException.class, () -> activity.saveStreamWithName(interrupted, "existing"));
+            Assert.assertThrows(IOException.class, () -> activity.saveStreamWithName(interrupted, "existing", () -> false));
             Assert.assertEquals("previous", java.nio.file.Files.readString(file));
             Assert.assertArrayEquals(new String[]{"existing"}, activity.receiveDirectory().list());
         }

@@ -27,6 +27,10 @@
 
         <!-- Text color. -->
         <item name="android:textColorLink">@color/blue_link_dark</item>
+
+        <!-- Dialog Themes. -->
+        <item name="alertDialogTheme">@style/ThemeOverlay.BaseDialog.DayNight</item>
+        <item name="materialAlertDialogTheme">@style/ThemeOverlay.BaseDialog.DayNight</item>
     </style>
 
     <!-- BaseActivity DayNight NoActionBar theme. -->
@@ -60,6 +64,7 @@
 
         <!-- Dialog title panel style. -->
         <item name="materialAlertDialogTitlePanelStyle">@style/BaseDialog.Title.Panel</item>
+        <item name="materialAlertDialogTitleTextStyle">@style/BaseDialog.Title.Text</item>
 
         <!-- Dialog message text style. -->
         <item name="materialAlertDialogBodyTextStyle">@style/BaseDialog.Message.Text.Dark</item>

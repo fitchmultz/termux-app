@@ -1,5 +1,6 @@
 package com.termux.app.terminal;
 
+import android.os.Looper;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.EditText;
@@ -27,6 +28,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 import static org.junit.Assert.*;
+import static org.robolectric.Shadows.shadowOf;
 
 @RunWith(RobolectricTestRunner.class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -45,6 +47,11 @@ public class ExtraKeysEditorTest {
 
     private View root(ExtraKeysActivity activity) { return activity.findViewById(android.R.id.content); }
     private void tap(ExtraKeysActivity activity, String label) { text(root(activity), label).get(0).performClick(); }
+    private void saveAndAwait(ExtraKeysActivity activity) throws Exception {
+        tap(activity, "Save");
+        ExtraKeysActivity.flushSaveExecutorForTesting();
+        shadowOf(Looper.getMainLooper()).idle();
+    }
     private AlertDialog dialog() { return (AlertDialog) ShadowDialog.getLatestDialog(); }
     private void choose(String label) {
         AlertDialog dialog = dialog();
@@ -100,7 +107,7 @@ public class ExtraKeysEditorTest {
         assertNull("Drafts are not saved implicitly", ExtraKeysLayout.saved(activity));
         controller.recreate();
         activity = controller.get();
-        tap(activity, "Save");
+        saveAndAwait(activity);
         ExtraKeyButton[][] keys = new ExtraKeysInfo(ExtraKeysLayout.saved(activity), "default",
             ExtraKeysConstants.CONTROL_CHARS_ALIASES).getMatrix();
         assertEquals("ALT", keys[0][0].getKey());
@@ -123,7 +130,7 @@ public class ExtraKeysEditorTest {
         activity = controller.get();
         tap(activity, "Reset…");
         choose("Use termux.properties layout");
-        tap(activity, "Save");
+        saveAndAwait(activity);
         assertNull(ExtraKeysLayout.saved(activity));
         controller.pause().stop().destroy();
     }
@@ -133,7 +140,7 @@ public class ExtraKeysEditorTest {
         ActivityController<ExtraKeysActivity> controller = Robolectric.buildActivity(ExtraKeysActivity.class).setup();
         ExtraKeysActivity activity = controller.get();
         tap(activity, "Add row");
-        tap(activity, "Save");
+        saveAndAwait(activity);
         ExtraKeyButton[][] keys = new ExtraKeysInfo(ExtraKeysLayout.saved(activity), "default",
             ExtraKeysConstants.CONTROL_CHARS_ALIASES).getMatrix();
         assertEquals("Empty trailing row must be pruned on Save", 2, keys.length);

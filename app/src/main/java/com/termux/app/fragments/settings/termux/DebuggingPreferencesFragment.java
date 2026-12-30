@@ -13,8 +13,8 @@ import androidx.preference.PreferenceFragmentCompat;
 import androidx.preference.PreferenceManager;
 
 import com.termux.R;
-import com.termux.shared.termux.settings.preferences.TermuxAppSharedPreferences;
 import com.termux.shared.logger.Logger;
+import com.termux.shared.termux.settings.preferences.TermuxAppSharedPreferences;
 
 @Keep
 public class DebuggingPreferencesFragment extends PreferenceFragmentCompat {
@@ -24,25 +24,25 @@ public class DebuggingPreferencesFragment extends PreferenceFragmentCompat {
         Context context = getContext();
         if (context == null) return;
 
+        Context appContext = context.getApplicationContext();
+        Context storeContext = appContext != null ? appContext : context;
+        TermuxAppSharedPreferences preferences = TermuxAppSharedPreferences.build(storeContext);
+
         PreferenceManager preferenceManager = getPreferenceManager();
-        preferenceManager.setPreferenceDataStore(new DebuggingPreferencesDataStore(context));
+        preferenceManager.setPreferenceDataStore(new DebuggingPreferencesDataStore(storeContext, preferences));
 
         setPreferencesFromResource(R.xml.termux_debugging_preferences, rootKey);
 
-        configureLoggingPreferences(context);
+        configureLoggingPreferences(context, preferences);
     }
 
-    private void configureLoggingPreferences(@NonNull Context context) {
+    private void configureLoggingPreferences(@NonNull Context context, @Nullable TermuxAppSharedPreferences preferences) {
         PreferenceCategory loggingCategory = findPreference("logging");
         if (loggingCategory == null) return;
 
         ListPreference logLevelListPreference = findPreference("log_level");
-        if (logLevelListPreference != null) {
-            TermuxAppSharedPreferences preferences = TermuxAppSharedPreferences.build(context, true);
-            if (preferences == null) return;
-
+        if (logLevelListPreference != null && preferences != null) {
             setLogLevelListPreferenceData(logLevelListPreference, context, preferences.getLogLevel());
-            loggingCategory.addPreference(logLevelListPreference);
         }
     }
 
@@ -57,7 +57,7 @@ public class DebuggingPreferencesFragment extends PreferenceFragmentCompat {
         logLevelListPreference.setEntries(logLevelLabels);
 
         logLevelListPreference.setValue(String.valueOf(logLevel));
-        logLevelListPreference.setDefaultValue(Logger.DEFAULT_LOG_LEVEL);
+        logLevelListPreference.setDefaultValue(String.valueOf(Logger.DEFAULT_LOG_LEVEL));
 
         return logLevelListPreference;
     }
@@ -66,39 +66,47 @@ public class DebuggingPreferencesFragment extends PreferenceFragmentCompat {
 
 class DebuggingPreferencesDataStore extends PreferenceDataStore {
 
-    private final Context mContext;
+    private static final String LOG_TAG = "TermuxDebuggingPrefs";
+
+    final Context mContext;
     private final TermuxAppSharedPreferences mPreferences;
 
     DebuggingPreferencesDataStore(Context context) {
-        mContext = context;
-        mPreferences = TermuxAppSharedPreferences.build(context, true);
+        this(context, TermuxAppSharedPreferences.build(
+            context.getApplicationContext() != null ? context.getApplicationContext() : context));
     }
 
-
+    DebuggingPreferencesDataStore(Context context, @Nullable TermuxAppSharedPreferences preferences) {
+        Context appContext = context.getApplicationContext();
+        mContext = appContext != null ? appContext : context;
+        mPreferences = preferences;
+    }
 
     @Override
     @Nullable
     public String getString(String key, @Nullable String defValue) {
-        if (mPreferences == null) return null;
-        if (key == null) return null;
+        if (mPreferences == null || key == null) return defValue;
 
         switch (key) {
             case "log_level":
                 return String.valueOf(mPreferences.getLogLevel());
             default:
-                return null;
+                return defValue;
         }
     }
 
     @Override
     public void putString(String key, @Nullable String value) {
-        if (mPreferences == null) return;
-        if (key == null) return;
+        if (mPreferences == null || key == null) return;
 
         switch (key) {
             case "log_level":
                 if (value != null) {
-                    mPreferences.setLogLevel(mContext, Integer.parseInt(value));
+                    try {
+                        mPreferences.setLogLevel(mContext, Integer.parseInt(value));
+                    } catch (NumberFormatException e) {
+                        Logger.logWarn(LOG_TAG, "Ignoring invalid log level value: " + value);
+                    }
                 }
                 break;
             default:
@@ -106,16 +114,13 @@ class DebuggingPreferencesDataStore extends PreferenceDataStore {
         }
     }
 
-
-
     @Override
     public void putBoolean(String key, boolean value) {
-        if (mPreferences == null) return;
-        if (key == null) return;
+        if (mPreferences == null || key == null) return;
 
         switch (key) {
             case "terminal_view_key_logging_enabled":
-                    mPreferences.setTerminalViewKeyLoggingEnabled(value);
+                mPreferences.setTerminalViewKeyLoggingEnabled(value);
                 break;
             case "plugin_error_notifications_enabled":
                 mPreferences.setPluginErrorNotificationsEnabled(value);
@@ -130,7 +135,7 @@ class DebuggingPreferencesDataStore extends PreferenceDataStore {
 
     @Override
     public boolean getBoolean(String key, boolean defValue) {
-        if (mPreferences == null) return false;
+        if (mPreferences == null || key == null) return defValue;
         switch (key) {
             case "terminal_view_key_logging_enabled":
                 return mPreferences.isTerminalViewKeyLoggingEnabled();
@@ -139,7 +144,7 @@ class DebuggingPreferencesDataStore extends PreferenceDataStore {
             case "crash_report_notifications_enabled":
                 return mPreferences.areCrashReportNotificationsEnabled(false);
             default:
-                return false;
+                return defValue;
         }
     }
 

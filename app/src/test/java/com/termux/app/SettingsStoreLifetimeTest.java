@@ -21,6 +21,7 @@ import org.robolectric.annotation.Config;
 
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNotSame;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 @RunWith(RobolectricTestRunner.class)
@@ -64,12 +65,13 @@ public class SettingsStoreLifetimeTest {
             input.putBoolean("ime_composing_enabled", true);
             PreferenceDataStore debugging = visit(host, new DebuggingPreferencesFragment());
             PreferenceDataStore general = visit(host, new TermuxPreferencesFragment());
+            assertNull(general);
 
             PreferenceDataStore replacement = visit(host, new TerminalIOPreferencesFragment());
             assertNotSame(input, replacement);
             assertTrue(replacement.getBoolean("ime_composing_enabled", false));
             assertNotSame(debugging, visit(host, new DebuggingPreferencesFragment()));
-            assertNotSame(general, visit(host, new TermuxPreferencesFragment()));
+            assertNull(visit(host, new TermuxPreferencesFragment()));
         }
     }
 }

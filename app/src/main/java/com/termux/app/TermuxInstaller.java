@@ -6,12 +6,12 @@ import android.app.ProgressDialog;
 import android.content.Context;
 import android.net.Uri;
 import android.os.Environment;
-import android.system.Os;
 
 import androidx.annotation.MainThread;
 import com.termux.BuildConfig;
 import com.termux.R;
 import com.termux.shared.file.FileUtils;
+import com.termux.shared.file.FileUtilsErrno;
 import com.termux.shared.termux.crash.TermuxCrashUtils;
 import com.termux.shared.termux.file.TermuxFileUtils;
 import com.termux.shared.interact.MessageDialogUtils;
@@ -28,7 +28,14 @@ import java.io.FileInputStream;
 import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.nio.file.StandardCopyOption;
 import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.Executor;
 
 import static com.termux.shared.termux.TermuxConstants.TERMUX_PREFIX_DIR;
@@ -48,6 +55,7 @@ final class TermuxInstaller {
     private static final String LOG_TAG = "TermuxInstaller";
     private static final String BOOTSTRAP = "bootstrap-aarch64.zip";
     private static final String RECOVERY = "termux-fold-bootstrap-aarch64.zip";
+    private static final Executor sStorageExecutor = TermuxExecutors.newSingleDaemonExecutor("TermuxStorageSetup");
     private final Context mContext;
     private final Executor mBootstrapExecutor = TermuxExecutors.newSingleDaemonExecutor("TermuxBootstrap");
     private BootstrapJob mJob;
@@ -273,13 +281,17 @@ final class TermuxInstaller {
                 if (error != null) { fail(Error.getErrorMarkdownString(error)); return false; }
                 error = TermuxFileUtils.isTermuxPrefixStagingDirectoryAccessible(true, true);
                 if (error != null) { fail(Error.getErrorMarkdownString(error)); return false; }
-                error = FileUtils.deleteFile("termux prefix directory", TERMUX_PREFIX_DIR_PATH, true);
-                if (error != null) { fail(Error.getErrorMarkdownString(error)); return false; }
-                BootstrapArchive.install(archive, TERMUX_STAGING_PREFIX_DIR, TERMUX_PREFIX_DIR);
+                BootstrapArchive.install(archive, TERMUX_STAGING_PREFIX_DIR, TERMUX_PREFIX_DIR, () -> {
+                    Error deleteError = FileUtils.deleteFile("termux prefix directory", TERMUX_PREFIX_DIR_PATH, true);
+                    if (deleteError != null) throw new PrefixDeleteException(deleteError);
+                });
 
                 Logger.logInfo(LOG_TAG, "Bootstrap packages installed successfully.");
                 TermuxShellEnvironment.writeEnvironmentToFile(mContext);
                 return true;
+            } catch (PrefixDeleteException e) {
+                fail(Error.getErrorMarkdownString(e.error));
+                return false;
             } catch (Exception e) {
                 fail(Logger.getStackTracesMarkdownString(null, Logger.getStackTracesStringArray(e)));
                 return false;
@@ -295,8 +307,17 @@ final class TermuxInstaller {
         }
     }
 
+    private static final class PrefixDeleteException extends IOException {
+        final Error error;
+
+        PrefixDeleteException(Error error) {
+            super(error.getMessage());
+            this.error = error;
+        }
+    }
+
     /** What the prefix directory on disk says about the last install. */
-    private enum BootstrapState {
+    enum BootstrapState {
         /** A usable prefix is installed. */
         INSTALLED,
         /** The prefix directory exists but holds nothing useful, so it must be installed again. */
@@ -311,11 +332,50 @@ final class TermuxInstaller {
         return readBootstrapState() == BootstrapState.INSTALLED;
     }
 
+    static boolean isBootstrapInstalled(String prefixPath) {
+        return readBootstrapState(prefixPath) == BootstrapState.INSTALLED;
+    }
+
     private static BootstrapState readBootstrapState() {
-        // A prefix directory that is a symlink to a valid directory counts as installed.
-        if (FileUtils.directoryFileExists(TERMUX_PREFIX_DIR_PATH, true))
-            return TermuxFileUtils.isTermuxPrefixDirectoryEmpty() ? BootstrapState.EMPTY_PREFIX : BootstrapState.INSTALLED;
-        return FileUtils.fileExists(TERMUX_PREFIX_DIR_PATH, false) ? BootstrapState.PATH_NOT_DIRECTORY : BootstrapState.MISSING;
+        return readBootstrapState(TERMUX_PREFIX_DIR_PATH);
+    }
+
+    static BootstrapState readBootstrapState(String prefixPath) {
+        // A prefix directory that is a symlink to a valid non-empty directory counts as installed.
+        if (FileUtils.directoryFileExists(prefixPath, true))
+            return isPrefixDirectoryEmpty(prefixPath) ? BootstrapState.EMPTY_PREFIX : BootstrapState.INSTALLED;
+        return Files.exists(Paths.get(prefixPath), LinkOption.NOFOLLOW_LINKS)
+            ? BootstrapState.PATH_NOT_DIRECTORY : BootstrapState.MISSING;
+    }
+
+    private static boolean isPrefixDirectoryEmpty(String prefixPath) {
+        boolean isSymlink = Files.isSymbolicLink(Paths.get(prefixPath));
+        if (!isSymlink && TERMUX_PREFIX_DIR_PATH.equals(prefixPath))
+            return TermuxFileUtils.isTermuxPrefixDirectoryEmpty();
+
+        String resolvedPath = prefixPath;
+        if (isSymlink) {
+            try {
+                resolvedPath = new File(prefixPath).getCanonicalPath();
+            } catch (IOException e) {
+                Logger.logStackTraceWithMessage(LOG_TAG, "Failed to resolve symlinked prefix directory", e);
+                return false;
+            }
+        }
+
+        List<String> ignored = new ArrayList<>();
+        String basePrefix = TERMUX_PREFIX_DIR_PATH + "/";
+        for (String ignoredPath : TermuxConstants.TERMUX_PREFIX_DIR_IGNORED_SUB_FILES_PATHS_TO_CONSIDER_AS_EMPTY) {
+            if (ignoredPath.startsWith(basePrefix)) {
+                ignored.add(resolvedPath + "/" + ignoredPath.substring(basePrefix.length()));
+            }
+        }
+        Error error = FileUtils.validateDirectoryFileEmptyOrOnlyContainsSpecificFiles(
+            "termux prefix", resolvedPath, ignored, true);
+        if (error == null) return true;
+        if (!FileUtilsErrno.ERRNO_NON_EMPTY_DIRECTORY_FILE.equalsErrorTypeAndCode(error))
+            Logger.logErrorExtended(LOG_TAG, "Failed to check if termux prefix directory is empty:\n" + error.getErrorLogString());
+        return false;
     }
 
     private static void sendBootstrapCrashReportNotification(Context context, String message) {
@@ -329,99 +389,144 @@ final class TermuxInstaller {
             true, false, TermuxUtils.AppInfoMode.TERMUX_AND_PLUGIN_PACKAGES, true);
     }
 
+    @FunctionalInterface
+    interface PathMover {
+        void move(Path source, Path target) throws IOException;
+    }
+
+    private static final PathMover ATOMIC_PATH_MOVER =
+        (source, target) -> Files.move(source, target, StandardCopyOption.ATOMIC_MOVE);
+
     static void setupStorageSymlinks(final Context context) {
+        setupStorageSymlinks(context, TermuxConstants.TERMUX_STORAGE_HOME_DIR, sStorageExecutor);
+    }
+
+    static void setupStorageSymlinks(final Context context, final File storageDir, final Executor executor) {
+        setupStorageSymlinks(context, storageDir, executor, ATOMIC_PATH_MOVER);
+    }
+
+    static void setupStorageSymlinks(final Context context, final File storageDir, final Executor executor, final PathMover mover) {
         final String LOG_TAG = "termux-storage";
-        final String title = TermuxConstants.TERMUX_APP_NAME + " Setup Storage Error";
+        final Context resolvedContext = context.getApplicationContext();
+        final Context appContext = resolvedContext != null ? resolvedContext : context;
 
         Logger.logInfo(LOG_TAG, "Setting up storage symlinks.");
 
-        new Thread() {
-            public void run() {
-                try {
-                    Error error;
-                    File storageDir = TermuxConstants.TERMUX_STORAGE_HOME_DIR;
+        executor.execute(() -> runSetupStorageSymlinks(appContext, storageDir, mover));
+    }
 
-                    error = FileUtils.clearDirectory("~/storage", storageDir.getAbsolutePath());
-                    if (error != null) {
-                        Logger.logErrorAndShowToast(context, LOG_TAG, error.getMessage());
-                        Logger.logErrorExtended(LOG_TAG, "Setup Storage Error\n" + error.toString());
-                        TermuxCrashUtils.sendCrashReportNotification(context, LOG_TAG, title, null,
-                            "## " + title + "\n\n" + Error.getErrorMarkdownString(error),
-                            true, false, TermuxUtils.AppInfoMode.TERMUX_PACKAGE, true);
-                        return;
-                    }
+    private static void runSetupStorageSymlinks(final Context appContext, final File storageDir, final PathMover mover) {
+        final String LOG_TAG = "termux-storage";
+        final String title = TermuxConstants.TERMUX_APP_NAME + " Setup Storage Error";
+        Path stagingPath = null;
+        Path backupPath = null;
+        boolean movedStaging = false;
 
-                    Logger.logInfo(LOG_TAG, "Setting up storage symlinks at ~/storage/shared, ~/storage/downloads, ~/storage/dcim, ~/storage/pictures, ~/storage/music and ~/storage/movies for directories in \"" + Environment.getExternalStorageDirectory().getAbsolutePath() + "\".");
+        try {
+            Path storagePath = storageDir.toPath();
+            if (Files.exists(storagePath, LinkOption.NOFOLLOW_LINKS)
+                && !Files.isDirectory(storagePath, LinkOption.NOFOLLOW_LINKS)) {
+                Error error = FileUtilsErrno.ERRNO_NON_DIRECTORY_FILE_FOUND
+                    .getError("~/storage directory", storageDir.getAbsolutePath())
+                    .setLabel("~/storage directory");
+                Logger.logErrorAndShowToast(appContext, LOG_TAG, error.getMessage());
+                Logger.logErrorExtended(LOG_TAG, "Setup Storage Error\n" + error.toString());
+                TermuxCrashUtils.sendCrashReportNotification(appContext, LOG_TAG, title, null,
+                    "## " + title + "\n\n" + Error.getErrorMarkdownString(error),
+                    true, false, TermuxUtils.AppInfoMode.TERMUX_PACKAGE, true);
+                return;
+            }
 
-                    // Get primary storage root "/storage/emulated/0" symlink
-                    File sharedDir = Environment.getExternalStorageDirectory();
-                    Os.symlink(sharedDir.getAbsolutePath(), new File(storageDir, "shared").getAbsolutePath());
+            File parentDir = storageDir.getParentFile();
+            if (parentDir == null) {
+                throw new IOException("Storage directory has no parent: " + storageDir);
+            }
+            if (!parentDir.isDirectory() && !parentDir.mkdirs()) {
+                throw new IOException("Cannot create parent directory: " + parentDir);
+            }
 
-                    File documentsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS);
-                    Os.symlink(documentsDir.getAbsolutePath(), new File(storageDir, "documents").getAbsolutePath());
+            stagingPath = Files.createTempDirectory(parentDir.toPath(), ".storage-tmp-");
+            File stagingDir = stagingPath.toFile();
 
-                    File downloadsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
-                    Os.symlink(downloadsDir.getAbsolutePath(), new File(storageDir, "downloads").getAbsolutePath());
+            Logger.logInfo(LOG_TAG, "Setting up storage symlinks at ~/storage/shared, ~/storage/downloads, ~/storage/dcim, ~/storage/pictures, ~/storage/music and ~/storage/movies for directories in \"" + Environment.getExternalStorageDirectory().getAbsolutePath() + "\".");
 
-                    File dcimDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DCIM);
-                    Os.symlink(dcimDir.getAbsolutePath(), new File(storageDir, "dcim").getAbsolutePath());
+            // Get primary storage root "/storage/emulated/0" symlink
+            createStorageSymlink(stagingDir, "shared", Environment.getExternalStorageDirectory());
+            createStorageSymlink(stagingDir, "documents", Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS));
+            createStorageSymlink(stagingDir, "downloads", Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS));
+            createStorageSymlink(stagingDir, "dcim", Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DCIM));
+            createStorageSymlink(stagingDir, "pictures", Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES));
+            createStorageSymlink(stagingDir, "music", Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC));
+            createStorageSymlink(stagingDir, "movies", Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES));
+            createStorageSymlink(stagingDir, "podcasts", Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PODCASTS));
+            createStorageSymlink(stagingDir, "audiobooks", Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_AUDIOBOOKS));
 
-                    File picturesDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES);
-                    Os.symlink(picturesDir.getAbsolutePath(), new File(storageDir, "pictures").getAbsolutePath());
-
-                    File musicDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC);
-                    Os.symlink(musicDir.getAbsolutePath(), new File(storageDir, "music").getAbsolutePath());
-
-                    File moviesDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES);
-                    Os.symlink(moviesDir.getAbsolutePath(), new File(storageDir, "movies").getAbsolutePath());
-
-                    File podcastsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PODCASTS);
-                    Os.symlink(podcastsDir.getAbsolutePath(), new File(storageDir, "podcasts").getAbsolutePath());
-
-                    File audiobooksDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_AUDIOBOOKS);
-                    Os.symlink(audiobooksDir.getAbsolutePath(), new File(storageDir, "audiobooks").getAbsolutePath());
-
-                    // Dir 0 should ideally be for primary storage
-                    // https://cs.android.com/android/platform/superproject/+/android-12.0.0_r32:frameworks/base/core/java/android/app/ContextImpl.java;l=818
-                    // https://cs.android.com/android/platform/superproject/+/android-12.0.0_r32:frameworks/base/core/java/android/os/Environment.java;l=219
-                    // https://cs.android.com/android/platform/superproject/+/android-12.0.0_r32:frameworks/base/core/java/android/os/Environment.java;l=181
-                    // https://cs.android.com/android/platform/superproject/+/android-12.0.0_r32:frameworks/base/services/core/java/com/android/server/StorageManagerService.java;l=3796
-                    // https://cs.android.com/android/platform/superproject/+/android-7.0.0_r36:frameworks/base/services/core/java/com/android/server/MountService.java;l=3053
-
-                    // Create "Android/data/com.termux" symlinks
-                    File[] dirs = context.getExternalFilesDirs(null);
-                    if (dirs != null && dirs.length > 0) {
-                        for (int i = 0; i < dirs.length; i++) {
-                            File dir = dirs[i];
-                            if (dir == null) continue;
-                            String symlinkName = "external-" + i;
-                            Logger.logInfo(LOG_TAG, "Setting up storage symlinks at ~/storage/" + symlinkName + " for \"" + dir.getAbsolutePath() + "\".");
-                            Os.symlink(dir.getAbsolutePath(), new File(storageDir, symlinkName).getAbsolutePath());
-                        }
-                    }
-
-                    // Create "Android/media/com.termux" symlinks
-                    dirs = context.getExternalMediaDirs();
-                    if (dirs != null && dirs.length > 0) {
-                        for (int i = 0; i < dirs.length; i++) {
-                            File dir = dirs[i];
-                            if (dir == null) continue;
-                            String symlinkName = "media-" + i;
-                            Logger.logInfo(LOG_TAG, "Setting up storage symlinks at ~/storage/" + symlinkName + " for \"" + dir.getAbsolutePath() + "\".");
-                            Os.symlink(dir.getAbsolutePath(), new File(storageDir, symlinkName).getAbsolutePath());
-                        }
-                    }
-
-                    Logger.logInfo(LOG_TAG, "Storage symlinks created successfully.");
-                } catch (Exception e) {
-                    Logger.logErrorAndShowToast(context, LOG_TAG, e.getMessage());
-                    Logger.logStackTraceWithMessage(LOG_TAG, "Setup Storage Error: Error setting up link", e);
-                    TermuxCrashUtils.sendCrashReportNotification(context, LOG_TAG, title, null,
-                        "## " + title + "\n\n" + Logger.getStackTracesMarkdownString(null, Logger.getStackTracesStringArray(e)),
-                        true, false, TermuxUtils.AppInfoMode.TERMUX_PACKAGE, true);
+            // Create "Android/data/com.termux" symlinks
+            File[] dirs = appContext.getExternalFilesDirs(null);
+            if (dirs != null && dirs.length > 0) {
+                for (int i = 0; i < dirs.length; i++) {
+                    File dir = dirs[i];
+                    if (dir == null) continue;
+                    String symlinkName = "external-" + i;
+                    Logger.logInfo(LOG_TAG, "Setting up storage symlinks at ~/storage/" + symlinkName + " for \"" + dir.getAbsolutePath() + "\".");
+                    createStorageSymlink(stagingDir, symlinkName, dir);
                 }
             }
-        }.start();
+
+            // Create "Android/media/com.termux" symlinks
+            dirs = appContext.getExternalMediaDirs();
+            if (dirs != null && dirs.length > 0) {
+                for (int i = 0; i < dirs.length; i++) {
+                    File dir = dirs[i];
+                    if (dir == null) continue;
+                    String symlinkName = "media-" + i;
+                    Logger.logInfo(LOG_TAG, "Setting up storage symlinks at ~/storage/" + symlinkName + " for \"" + dir.getAbsolutePath() + "\".");
+                    createStorageSymlink(stagingDir, symlinkName, dir);
+                }
+            }
+
+            if (Files.exists(storagePath, LinkOption.NOFOLLOW_LINKS)) {
+                backupPath = parentDir.toPath().resolve(".storage-old-" + stagingPath.getFileName());
+                mover.move(storagePath, backupPath);
+                try {
+                    mover.move(stagingPath, storagePath);
+                    movedStaging = true;
+                } catch (IOException moveError) {
+                    try {
+                        mover.move(backupPath, storagePath);
+                        backupPath = null;
+                    } catch (IOException rollbackError) {
+                        moveError.addSuppressed(rollbackError);
+                    }
+                    throw moveError;
+                }
+            } else {
+                mover.move(stagingPath, storagePath);
+                movedStaging = true;
+            }
+
+            Logger.logInfo(LOG_TAG, "Storage symlinks created successfully.");
+        } catch (Exception e) {
+            Logger.logErrorAndShowToast(appContext, LOG_TAG, e.getMessage());
+            Logger.logStackTraceWithMessage(LOG_TAG, "Setup Storage Error: Error setting up link", e);
+            TermuxCrashUtils.sendCrashReportNotification(appContext, LOG_TAG, title, null,
+                "## " + title + "\n\n" + Logger.getStackTracesMarkdownString(null, Logger.getStackTracesStringArray(e)),
+                true, false, TermuxUtils.AppInfoMode.TERMUX_PACKAGE, true);
+        } finally {
+            if (!movedStaging && stagingPath != null) {
+                BootstrapArchive.deleteQuietly(stagingPath);
+            }
+            if (movedStaging && backupPath != null) {
+                BootstrapArchive.deleteQuietly(backupPath);
+            }
+        }
+    }
+
+    private static void createStorageSymlink(File stagingDir, String name, File target) throws IOException {
+        if (target == null) {
+            throw new IOException("Storage target directory is null for " + name);
+        }
+        Files.createSymbolicLink(new File(stagingDir, name).toPath(), target.toPath());
     }
 
 }

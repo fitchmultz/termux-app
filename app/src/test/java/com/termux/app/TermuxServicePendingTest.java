@@ -4,9 +4,14 @@ import android.app.Application;
 import android.app.PendingIntent;
 import android.content.Intent;
 import android.net.Uri;
+import android.net.wifi.WifiManager;
+import android.os.Looper;
+import android.os.PowerManager;
 
 import com.termux.app.event.SystemEventReceiver;
+import com.termux.shared.data.IntentUtils;
 import com.termux.shared.file.FileUtils;
+import com.termux.shared.logger.Logger;
 import com.termux.shared.shell.command.ExecutionCommand;
 import com.termux.shared.termux.TermuxConstants.TERMUX_APP.TERMUX_SERVICE;
 import com.termux.shared.termux.settings.properties.TermuxAppSharedProperties;
@@ -32,6 +37,7 @@ import java.nio.file.Path;
 import java.time.Instant;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 
@@ -278,6 +284,155 @@ public class TermuxServicePendingTest {
         assertFalse(Shadows.shadowOf(service).isForegroundStopped());
         assertFalse(Shadows.shadowOf(service).isStoppedBySelf());
         assertFalse(service.wantsToStop());
+    }
+
+    @Test public void activityStartupKeepsEmptyBootstrapBoundButLastUnbindStopsIt() {
+        Intent start = new Intent().putExtra(TermuxService.EXTRA_ACTIVITY_START, true);
+        service.onStartCommand(start, 0, 1);
+        var main = Shadows.shadowOf(Looper.getMainLooper());
+        var shadow = Shadows.shadowOf(service);
+        main.idle();
+        assertFalse(shadow.isStoppedBySelf()); // Start arrives before Activity's bind.
+        service.onBind(start);
+        service.onStartCommand(null, 0, 2);
+        service.onStartCommand(new Intent(TermuxService.ACTION_RECONCILE_IDLE), 0, 3);
+        main.idle();
+        assertFalse(shadow.isForegroundStopped());
+        service.onUnbind(start);
+        assertTrue(shadow.isForegroundStopped());
+        assertTrue(shadow.isStoppedBySelf());
+    }
+
+    @Test public void anUnboundNullActionStartRetiresAnEmptyForegroundService() {
+        service.onStartCommand(new Intent(), 0, 1);
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+        assertTrue(Shadows.shadowOf(service).isForegroundStopped());
+        assertTrue(Shadows.shadowOf(service).isStoppedBySelf());
+    }
+
+    @Test public void notificationExitReleasesBothLocksBeforeTheActivityUnbinds() throws Exception {
+        service.onBind(new Intent());
+        var power = service.getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "test");
+        var wifi = service.getSystemService(WifiManager.class).createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "test");
+        power.acquire();
+        wifi.acquire();
+        Class<?> type = Class.forName(TermuxService.class.getName() + "$WakeLocks");
+        ReflectionHelpers.setField(service, "mWakeLocks", ReflectionHelpers.callConstructor(type,
+            ClassParameter.from(PowerManager.WakeLock.class, power), ClassParameter.from(WifiManager.WifiLock.class, wifi)));
+        try {
+            service.onStartCommand(new Intent(TERMUX_SERVICE.ACTION_STOP_SERVICE), 0, 1);
+            assertFalse(power.isHeld());
+            assertFalse(wifi.isHeld());
+            assertTrue((boolean) ReflectionHelpers.getField(service, "mActivityBound"));
+        } finally {
+            if (power.isHeld()) power.release();
+            if (wifi.isHeld()) wifi.release();
+        }
+    }
+
+    @Test public void aNewStartOrSessionClearsExitWhileFileResultsAreDraining() throws Exception {
+        service.onBind(new Intent());
+        var release = new CompletableFuture<Void>();
+        ExecutionCommand command = new ExecutionCommand(100);
+        command.resultConfig.resultDirectoryPath = service.getCacheDir().getAbsolutePath();
+        injectDelivery(command, release::join);
+        try {
+            Intent exit = new Intent(TERMUX_SERVICE.ACTION_STOP_SERVICE);
+            service.onStartCommand(exit, 0, 1);
+            assertTrue(service.wantsToStop());
+            service.onStartCommand(new Intent(), 0, 2);
+            assertFalse(service.wantsToStop());
+            service.onStartCommand(exit, 0, 3);
+            assertTrue(service.wantsToStop());
+            assertNotNull(service.createTermuxSession(null, null, null, "/", true, "restart"));
+            assertFalse(service.wantsToStop());
+        } finally {
+            release.complete(null);
+            drainResultWriter();
+        }
+        assertFalse(Shadows.shadowOf(service).isForegroundStopped());
+    }
+
+    @Implements(value = IntentUtils.class, isInAndroidSdk = false)
+    public static class IntentSerialization {
+        static int calls;
+        @Implementation protected static String getIntentString(Intent intent) {
+            calls++;
+            return intent.toString();
+        }
+    }
+
+    @Test @Config(shadows = IntentSerialization.class)
+    public void startLoggingSerializesIntentOnlyAtVerboseLevel() {
+        int previous = Logger.getLogLevel();
+        try {
+            Intent start = new Intent().putExtra(TERMUX_SERVICE.EXTRA_ARGUMENTS, new String[]{"arg"})
+                .putExtra(TERMUX_SERVICE.EXTRA_STDIN, "stdin");
+            Logger.setLogLevel(service, Logger.LOG_LEVEL_NORMAL);
+            service.onStartCommand(start, 0, 1);
+            assertEquals(0, IntentSerialization.calls);
+            Logger.setLogLevel(service, Logger.LOG_LEVEL_VERBOSE);
+            service.onStartCommand(start, 0, 2);
+            assertEquals(1, IntentSerialization.calls);
+        } finally {
+            Logger.setLogLevel(service, previous);
+        }
+    }
+
+    @Test public void deliveryExceptionsKeepMainAndTheSameWriterThreadAliveAndRetireTheRequest() throws Exception {
+        ExecutionCommand command = new ExecutionCommand(101);
+        var failure = new java.util.concurrent.atomic.AtomicReference<Thread>();
+        injectDelivery(command, () -> { throw new IllegalStateException("direct result failed"); });
+        command.resultConfig.resultDirectoryPath = service.getCacheDir().getAbsolutePath();
+        injectDelivery(command, () -> {
+            failure.set(Thread.currentThread());
+            throw new IllegalStateException("file result failed");
+        });
+        var next = new CompletableFuture<Thread>();
+        injectDelivery(command, () -> next.complete(Thread.currentThread()));
+        assertSame(next.get(5, TimeUnit.SECONDS), failure.get());
+        drainResultWriter();
+        assertEquals(0, (int) ReflectionHelpers.getField(service, "mPendingFileResults"));
+    }
+
+    @Test public void aFullResultWriterRejectsWithoutKeepingTheServiceAlive() throws Exception {
+        ThreadPoolExecutor writer = ReflectionHelpers.getStaticField(TermuxService.class, "RESULT_WRITER");
+        var release = new CompletableFuture<Void>();
+        var blocked = new CompletableFuture<Void>();
+        var lastAccepted = new CompletableFuture<Void>();
+        writer.execute(() -> {
+            blocked.complete(null);
+            release.join();
+        });
+        var written = new java.util.concurrent.atomic.AtomicInteger();
+        try {
+            blocked.get(5, TimeUnit.SECONDS);
+            ExecutionCommand command = new ExecutionCommand(102);
+            command.resultConfig.resultDirectoryPath = service.getCacheDir().getAbsolutePath();
+            for (int i = 0; i < 256; i++) injectDelivery(command, () -> {
+                if (written.incrementAndGet() == 256) lastAccepted.complete(null);
+            });
+            injectDelivery(command, () -> written.incrementAndGet());
+            assertEquals(256, writer.getQueue().size());
+            assertEquals(256, (int) ReflectionHelpers.getField(service, "mPendingFileResults"));
+        } finally {
+            release.complete(null);
+        }
+        lastAccepted.get(5, TimeUnit.SECONDS);
+        drainResultWriter();
+        assertEquals(256, written.get());
+        assertEquals(0, (int) ReflectionHelpers.getField(service, "mPendingFileResults"));
+    }
+
+    private void injectDelivery(ExecutionCommand command, Runnable delivery) {
+        ReflectionHelpers.callInstanceMethod(service, "deliver", ClassParameter.from(ExecutionCommand.class, command),
+            ClassParameter.from(Runnable.class, delivery));
+    }
+
+    private void drainResultWriter() throws Exception {
+        Executor writer = ReflectionHelpers.getStaticField(TermuxService.class, "RESULT_WRITER");
+        CompletableFuture.runAsync(() -> {}, writer).get(5, TimeUnit.SECONDS);
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
     }
 
     @Test public void failedServiceExecuteWithPendingFileResultWaitsBeforeStopping() throws Exception {

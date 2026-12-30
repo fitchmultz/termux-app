@@ -18,6 +18,7 @@ public final class ExtraKeysLayout {
     private final List<List<Object>> rows = new ArrayList<>();
 
     public ExtraKeysLayout(String json) throws JSONException {
+        if (json == null) throw new JSONException("Extra keys layout JSON is null");
         new ExtraKeysInfo(json, "default", ExtraKeysConstants.CONTROL_CHARS_ALIASES);
         JSONArray matrix = new JSONArray(json);
         for (int r = 0; r < matrix.length(); r++) {
@@ -37,15 +38,41 @@ public final class ExtraKeysLayout {
     public void removeRow(int row) { rows.remove(row); }
     public void pruneEmptyRows() { rows.removeIf(List::isEmpty); }
 
-    public void move(int row, int column, int targetRow, int targetColumn) {
+    public boolean isValidPosition(int row, int column) {
+        return row >= 0 && row < rows.size() && column >= 0 && column < rows.get(row).size();
+    }
+
+    public boolean isValidInsertPosition(int row, int column) {
+        return row >= 0 && row < rows.size() && column >= 0 && column <= rows.get(row).size();
+    }
+
+    public boolean move(int row, int column, int targetRow, int targetColumn) {
+        if (!isValidPosition(row, column)) {
+            throw new IndexOutOfBoundsException("Invalid source position: (" + row + ", " + column + ")");
+        }
+        if (!isValidInsertPosition(targetRow, targetColumn)) {
+            throw new IndexOutOfBoundsException("Invalid target position: (" + targetRow + ", " + targetColumn + ")");
+        }
+        int insertColumn = (row == targetRow && column < targetColumn) ? targetColumn - 1 : targetColumn;
+        if (row == targetRow && column == insertColumn) {
+            return false;
+        }
         Object key = rows.get(row).remove(column);
-        if (row == targetRow && column < targetColumn) targetColumn--;
-        rows.get(targetRow).add(targetColumn, key);
+        rows.get(targetRow).add(insertColumn, key);
+        return true;
     }
 
     public String json() {
         JSONArray matrix = new JSONArray();
         for (List<Object> row : rows) matrix.put(new JSONArray(row));
+        return matrix.toString();
+    }
+
+    public String prunedJson() {
+        JSONArray matrix = new JSONArray();
+        for (List<Object> row : rows) {
+            if (!row.isEmpty()) matrix.put(new JSONArray(row));
+        }
         return matrix.toString();
     }
 
@@ -60,10 +87,19 @@ public final class ExtraKeysLayout {
         return saved == null ? fileLayout : saved;
     }
 
-    public boolean save(Context context) {
-        pruneEmptyRows();
-        return preferences(context).edit().putString("layout", json()).commit();
+    public static boolean saveJson(Context context, String json) {
+        return preferences(context).edit().putString("layout", json).commit();
     }
+
+    public boolean save(Context context) {
+        String snapshot = prunedJson();
+        boolean committed = saveJson(context, snapshot);
+        if (committed) {
+            pruneEmptyRows();
+        }
+        return committed;
+    }
+
     public static boolean useFile(Context context) { return preferences(context).edit().remove("layout").commit(); }
     public static ExtraKeysLayout defaults() throws JSONException {
         return new ExtraKeysLayout(TermuxPropertyConstants.DEFAULT_IVALUE_EXTRA_KEYS);

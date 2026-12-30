@@ -2,4 +2,5 @@
 <resources>
     <color name="background_markdown_code_inline">#1FFFFFFF</color>
     <color name="background_markdown_code_block">#0FFFFFFF</color>
+    <color name="red_error_link">#FF758F</color>
 </resources>

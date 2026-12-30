@@ -2,8 +2,10 @@ package com.termux.app;
 
 import android.app.Application;
 import android.app.AlertDialog;
+import android.app.Instrumentation;
 import android.content.ComponentName;
 import android.content.Intent;
+import android.content.ServiceConnection;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.InsetDrawable;
@@ -82,6 +84,114 @@ public class TermuxActivityTest {
         Assert.assertFalse(TermuxInstaller.isBootstrapInstalled());
         StartupFiles.empty = false;
         Assert.assertTrue(TermuxInstaller.isBootstrapInstalled());
+    }
+
+    @Implements(value = TermuxFileUtils.class, isInAndroidSdk = false)
+    public static class InaccessibleSocketDirectory {
+        @Implementation protected static com.termux.shared.errors.Error isTermuxFilesDirectoryAccessible(
+            android.content.Context context, boolean create, boolean permissions) { return null; }
+        @Implementation protected static com.termux.shared.errors.Error isAppsTermuxAppDirectoryAccessible(
+            boolean create, boolean permissions) { return new com.termux.shared.errors.Error("apps directory is unavailable"); }
+    }
+
+    @Implements(value = TermuxAmSocketServer.class, isInAndroidSdk = false)
+    public static class UnexpectedSocket {
+        @Implementation protected static void setupTermuxAmSocketServer(android.content.Context context) {
+            throw new AssertionError("Startup must skip an inaccessible socket directory");
+        }
+    }
+
+    @Test @Config(application = TermuxApplication.class,
+        shadows = {Prefix.class, InaccessibleSocketDirectory.class, UnexpectedSocket.class, StartupEnvironment.class})
+    public void anUnavailableSocketDirectoryDoesNotSkipShellEnvironmentPreparation() {
+        Prefix.exists = false;
+        StartupEnvironment.write = null;
+        RuntimeEnvironment.getApplication().onCreate();
+        Assert.assertEquals(Boolean.FALSE, StartupEnvironment.write);
+    }
+
+    @Test
+    public void failedBindingRetiresAnEmptyForegroundServiceAndFinishesTheActivity() {
+        verifyFailedBinding(false);
+    }
+
+    @Test
+    public void failedBindingFinishesTheActivityWithoutStoppingAnExistingSession() {
+        verifyFailedBinding(true);
+    }
+
+    private void verifyFailedBinding(boolean hasSession) {
+        Application app = RuntimeEnvironment.getApplication();
+        TermuxAppSharedProperties.init(app);
+        TermuxShellManager manager = TermuxShellManager.init(app);
+        var serviceController = Robolectric.buildService(TermuxService.class).create();
+        TermuxService runningService = serviceController.get();
+        var existing = hasSession ? runningService.createTermuxSession(null, null, null, "/", true, "existing") : null;
+        if (hasSession) Assert.assertNotNull(existing);
+        var shadow = Shadows.shadowOf(app);
+        ComponentName component = new ComponentName(app, TermuxService.class);
+        shadow.declareComponentUnbindable(component);
+        try (var controller = Robolectric.buildActivity(TermuxActivity.class).create()) {
+            Assert.assertTrue(controller.get().isFinishing());
+            Assert.assertNull(shadow.getNextStoppedService());
+            Assert.assertTrue(shadow.getUnboundServiceConnections().isEmpty());
+            Intent start = shadow.getNextStartedService();
+            Assert.assertTrue(start.getBooleanExtra(TermuxService.EXTRA_ACTIVITY_START, false));
+            runningService.onStartCommand(start, 0, 1);
+            var serviceShadow = Shadows.shadowOf(runningService);
+            Assert.assertFalse(serviceShadow.isForegroundStopped());
+            Intent reconcile = shadow.getNextStartedService();
+            Assert.assertEquals(TermuxService.ACTION_RECONCILE_IDLE, reconcile.getAction());
+            runningService.onStartCommand(reconcile, 0, 2);
+            Assert.assertEquals(!hasSession, serviceShadow.isStoppedBySelf());
+            Assert.assertEquals(!hasSession, serviceShadow.isForegroundStopped());
+            if (hasSession) Assert.assertSame(existing, runningService.getTermuxSession(0));
+        } finally {
+            manager.mTermuxSessions.clear();
+            serviceController.destroy();
+        }
+    }
+
+    @Implements(Instrumentation.class)
+    public static class PendingBind extends org.robolectric.shadows.ShadowInstrumentation {
+        static ServiceConnection pending;
+
+        @Implementation @Override protected boolean bindService(Intent intent, ServiceConnection connection, int flags) {
+            Assert.assertEquals(0, flags);
+            pending = connection;
+            return true;
+        }
+
+        @Implementation @Override protected void unbindService(ServiceConnection connection) {
+            Assert.assertSame(pending, connection);
+            pending = null;
+        }
+    }
+
+    @Test @Config(shadows = PendingBind.class)
+    public void destroyingTheActivityBeforeBindingCompletesReconcilesItsEmptyService() {
+        Application app = RuntimeEnvironment.getApplication();
+        TermuxAppSharedProperties.init(app);
+        TermuxShellManager.init(app);
+        var serviceController = Robolectric.buildService(TermuxService.class).create();
+        try {
+            var shadow = Shadows.shadowOf(app);
+            TermuxService service = serviceController.get();
+            try (var controller = Robolectric.buildActivity(TermuxActivity.class).create()) {
+                Assert.assertNull(controller.get().getTermuxService());
+                Assert.assertSame(controller.get(), PendingBind.pending);
+                service.onStartCommand(shadow.getNextStartedService(), 0, 1);
+                Assert.assertFalse(Shadows.shadowOf(service).isStoppedBySelf());
+            }
+            Assert.assertNull(PendingBind.pending);
+            Intent reconcile = shadow.getNextStartedService();
+            Assert.assertEquals(TermuxService.ACTION_RECONCILE_IDLE, reconcile.getAction());
+            service.onStartCommand(reconcile, 0, 2);
+            Assert.assertTrue(Shadows.shadowOf(service).isStoppedBySelf());
+            Assert.assertTrue(Shadows.shadowOf(service).isForegroundStopped());
+        } finally {
+            serviceController.destroy();
+        }
     }
 
     @Test

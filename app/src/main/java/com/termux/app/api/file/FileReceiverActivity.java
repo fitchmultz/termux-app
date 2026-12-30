@@ -31,15 +31,16 @@ import com.termux.shared.termux.settings.properties.TermuxPropertyConstants;
 
 import java.io.ByteArrayInputStream;
 import java.io.File;
-import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InterruptedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.concurrent.Callable;
 import java.util.concurrent.Executor;
+import java.util.function.BooleanSupplier;
 import java.util.regex.Pattern;
 
 import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
@@ -81,7 +82,6 @@ public class FileReceiverActivity extends AppCompatActivity {
         final Intent intent = getIntent();
         final String action = intent.getAction();
         final String type = intent.getType();
-        final String scheme = intent.getScheme();
 
         if (Logger.getLogLevel() >= Logger.LOG_LEVEL_VERBOSE)
             Logger.logVerbose(LOG_TAG, "Intent Received:\n" + IntentUtils.getIntentString(intent));
@@ -90,16 +90,18 @@ public class FileReceiverActivity extends AppCompatActivity {
 
         if (Intent.ACTION_SEND.equals(action) && type != null) {
             final String sharedText = intent.getStringExtra(Intent.EXTRA_TEXT);
-            final Uri sharedUri = intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri.class);
+            Uri sharedUri = intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri.class);
+            if (sharedUri == null && intent.getClipData() != null && intent.getClipData().getItemCount() > 0)
+                sharedUri = intent.getClipData().getItemAt(0).getUri();
 
             if (sharedUri != null) {
-                handleContentUri(sharedUri, sharedTitle);
+                handleIncomingUri(sharedUri, sharedTitle);
             } else if (sharedText != null) {
                 if (isSharedTextAnUrl(sharedText)) {
                     handleUrlAndFinish(sharedText);
                 } else {
-                    String subject = IntentUtils.getStringExtraIfSet(intent, Intent.EXTRA_SUBJECT, null);
-                    if (subject == null) subject = sharedTitle;
+                    String subject = sanitizeTextName(IntentUtils.getStringExtraIfSet(intent, Intent.EXTRA_SUBJECT, null));
+                    if (subject == null) subject = sanitizeTextName(sharedTitle);
                     if (subject != null) subject += ".txt";
                     promptNameAndSave(new ByteArrayInputStream(sharedText.getBytes(StandardCharsets.UTF_8)), subject);
                 }
@@ -114,23 +116,33 @@ public class FileReceiverActivity extends AppCompatActivity {
                 return;
             }
 
-            if (UriScheme.SCHEME_CONTENT.equals(scheme)) {
-                handleContentUri(dataUri, sharedTitle);
-            } else if (UriScheme.SCHEME_FILE.equals(scheme)) {
-                Logger.logVerbose(LOG_TAG, "uri: \"" + dataUri + "\", path: \"" + dataUri.getPath() + "\", fragment: \"" + dataUri.getFragment() + "\"");
+            handleIncomingUri(dataUri, sharedTitle);
+        }
+    }
 
-                // Get full path including fragment (anything after last "#")
-                String path = UriUtils.getUriFilePathWithFragment(dataUri);
-                if (DataUtils.isNullOrEmpty(path)) {
-                    showErrorDialogAndQuit("File path from data uri is null, empty or invalid.");
-                    return;
-                }
-
-                File file = new File(path);
-                openReceivedFile(() -> new IncomingFile(new FileInputStream(file), file.getName()), "Cannot open file: ");
-            } else {
-                showErrorDialogAndQuit("Unable to receive any file or URL.");
+    private void handleIncomingUri(Uri uri, String title) {
+        String scheme = uri.getScheme();
+        if (UriScheme.SCHEME_CONTENT.equals(scheme)) {
+            handleContentUri(uri, title);
+        } else if (UriScheme.SCHEME_FILE.equals(scheme)) {
+            String path = UriUtils.getUriFilePathWithFragment(uri);
+            if (DataUtils.isNullOrEmpty(path)) {
+                showErrorDialogAndQuit("File path from data uri is null, empty or invalid.");
+                return;
             }
+            openReceivedFile(() -> {
+                File incoming = new File(path);
+                Path file = incoming.toPath().toRealPath();
+                if (!Files.isRegularFile(file, NOFOLLOW_LINKS)) throw new IOException("Not a regular file.");
+                Path privateData = getDataDir().getCanonicalFile().toPath();
+                Path deviceData = createDeviceProtectedStorageContext().getDataDir().getCanonicalFile().toPath();
+                if ((file.startsWith(privateData) || file.startsWith(deviceData)) &&
+                    !file.startsWith(TermuxConstants.TERMUX_HOME_DIR.getCanonicalFile().toPath()))
+                    throw new IOException("Cannot receive a private Termux file outside $HOME.");
+                return new IncomingFile(Files.newInputStream(file, NOFOLLOW_LINKS), incoming.getName());
+            }, "Cannot open file: ");
+        } else {
+            showErrorDialogAndQuit("Unable to receive any file or URL.");
         }
     }
 
@@ -237,7 +249,10 @@ public class FileReceiverActivity extends AppCompatActivity {
             }
             final File outFile;
             try {
-                outFile = saveStreamWithName(in, name);
+                outFile = saveStreamWithName(in, name, () -> request != mRequestGeneration);
+            } catch (InterruptedIOException e) {
+                if (request == mRequestGeneration) postError(request, "Error saving file:\n\n", e);
+                return;
             } catch (IOException | RuntimeException e) {
                 postError(request, "Error saving file:\n\n", e);
                 return;
@@ -308,8 +323,14 @@ public class FileReceiverActivity extends AppCompatActivity {
         return true;
     }
 
+    private static String sanitizeTextName(String name) {
+        if (name == null) return null;
+        String safe = name.replace('/', '_').replace('\\', '_').replaceAll("\\p{Cntrl}", "_").strip();
+        return isSafeAttachmentFileName(safe) ? safe : null;
+    }
+
     /** Consumes and closes the input, including when validation or saving fails. */
-    File saveStreamWithName(InputStream in, String attachmentFileName) throws IOException {
+    File saveStreamWithName(InputStream in, String attachmentFileName, BooleanSupplier cancelled) throws IOException {
         Path staging = null;
         try {
             final Path destination;
@@ -326,11 +347,16 @@ public class FileReceiverActivity extends AppCompatActivity {
                 staging = Files.createTempFile(dir, ".termux-receive-", ".partial");
                 try (var output = Files.newOutputStream(staging, WRITE, NOFOLLOW_LINKS)) {
                     byte[] buffer = new byte[8192];
-                    int count;
-                    while ((count = input.read(buffer)) != -1) output.write(buffer, 0, count);
+                    while (!cancelled.getAsBoolean()) {
+                        int count = input.read(buffer);
+                        if (count == -1) break;
+                        if (cancelled.getAsBoolean()) throw new InterruptedIOException("File receive was superseded.");
+                        output.write(buffer, 0, count);
+                    }
                 }
             }
             // Publish the new entry without opening (or following) the previous destination.
+            if (cancelled.getAsBoolean()) throw new InterruptedIOException("File receive was superseded.");
             try {
                 Files.move(staging, destination, ATOMIC_MOVE, REPLACE_EXISTING);
             } catch (AtomicMoveNotSupportedException e) {
