@@ -23,6 +23,10 @@ public class ShellEnvironmentVariable implements Comparable<ShellEnvironmentVari
 
     @Override
     public int compareTo(ShellEnvironmentVariable other) {
+        if (this == other) return 0;
+        if (other == null) return 1;
+        if (this.name == null) return other.name == null ? 0 : -1;
+        if (other.name == null) return 1;
         return this.name.compareTo(other.name);
     }
 }

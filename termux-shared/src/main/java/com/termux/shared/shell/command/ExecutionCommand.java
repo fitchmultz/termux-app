@@ -271,6 +271,16 @@ public class ExecutionCommand {
 
 
     public synchronized boolean setState(ExecutionState newState) {
+        if (newState == null || newState == ExecutionState.FAILED) {
+            if (Logger.getLogLevel() >= Logger.LOG_LEVEL_NORMAL)
+                Logger.logError(LOG_TAG, "Invalid " + getCommandIdAndLabelLogString() + " state transition from \"" + currentState.getName() + "\" to \"" + (newState != null ? newState.getName() : "null") + "\"");
+            return false;
+        }
+
+        return transitionState(newState);
+    }
+
+    private boolean transitionState(ExecutionState newState) {
         // The state transition cannot go back or change if already at {@link ExecutionState#SUCCESS}
         if (!canTransitionTo(newState)) {
             if (Logger.getLogLevel() >= Logger.LOG_LEVEL_NORMAL)
@@ -285,7 +295,7 @@ public class ExecutionCommand {
             previousState = currentState;
 
         currentState = newState;
-        return  true;
+        return true;
     }
 
     /** Whether {@link #currentState} may still move to {@code newState}. */
@@ -347,7 +357,7 @@ public class ExecutionCommand {
                 Logger.logWarn(LOG_TAG, "setStateFailed for "  + getCommandIdAndLabelLogString() + " resultData encountered an error.");
         }
 
-        return setState(ExecutionState.FAILED);
+        return transitionState(ExecutionState.FAILED);
     }
 
     /**

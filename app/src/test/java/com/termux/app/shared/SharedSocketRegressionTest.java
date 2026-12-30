@@ -62,6 +62,7 @@ public class SharedSocketRegressionTest {
         AmExecution.checkDisplayPermission = false;
         AmExecution.stdout = "";
         AmExecution.stderr = "";
+        AmExecution.exitCode = 0;
         AmExecution.error = null;
 
         config = new AmSocketServerRunConfig("socket regression", "\0shared-regression",
@@ -372,6 +373,19 @@ public class SharedSocketRegressionTest {
     }
 
     @Test
+    public void amExecutionNonZeroExitCodeIsPropagatedToClient() {
+        RecordingClient client = new RecordingClient(manager);
+        AmExecution.stdout = "partial\n";
+        AmExecution.stderr = "usage error\n";
+        AmExecution.exitCode = 7;
+
+        AmSocketServer.processAmClient(manager, client);
+
+        assertOnlyResponse(client, "7\0partial\n\0usage error\n");
+        assertEquals(1, AmExecution.calls);
+    }
+
+    @Test
     public void amReadFailureSendsOneFailureWithoutRunningCommand() {
         RecordingClient client = new RecordingClient(manager);
         client.readError = new Error(1, "input read failed");
@@ -563,18 +577,23 @@ public class SharedSocketRegressionTest {
         static boolean checkDisplayPermission;
         static String stdout;
         static String stderr;
+        static int exitCode;
         static Error error;
 
         @Implementation
         protected static Error runAmCommand(Context commandContext, String[] commandArguments,
                                             StringBuilder commandStdout, StringBuilder commandStderr,
-                                            boolean checkDisplayOverAppsPermission) {
+                                            boolean checkDisplayOverAppsPermission,
+                                            int[] exitCodeOut) {
             calls++;
             context = commandContext;
             arguments = commandArguments.clone();
             checkDisplayPermission = checkDisplayOverAppsPermission;
             commandStdout.append(stdout);
             commandStderr.append(stderr);
+            if (exitCodeOut != null && exitCodeOut.length > 0) {
+                exitCodeOut[0] = exitCode;
+            }
             return error;
         }
     }

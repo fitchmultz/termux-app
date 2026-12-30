@@ -1,9 +1,6 @@
 package com.termux.shared.shell.command.runner.app;
 
 import android.content.Context;
-import android.system.ErrnoException;
-import android.system.Os;
-import android.system.OsConstants;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -28,6 +25,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 
 /**
  * A class that maintains info for background app shells run with {@link Runtime#exec(String[], String[], File)}.
@@ -41,6 +39,8 @@ public final class AppShell {
     private final AppShellClient mAppShellClient;
     /** A failed command may suppress delivery, but its worker still owns cleanup and output. */
     private boolean mProcessResultOnExit = true;
+    /** Set under {@code synchronized (this)} immediately after {@link Process#waitFor()} returns. */
+    private boolean mProcessReaped;
 
     private static final String LOG_TAG = "AppShell";
 
@@ -142,23 +142,21 @@ public final class AppShell {
 
         final AppShell appShell = new AppShell(process, executionCommand, appShellClient);
         if (isSynchronous) {
-            try {
-                appShell.executeInner(currentPackageContext, true);
-            } catch (IllegalThreadStateException | InterruptedException e) {
-                // TODO: Should either of these be handled or returned?
-            }
+            appShell.executeInner(currentPackageContext, true, 0);
         } else {
             new Thread() {
                 @Override
                 public void run() {
-                    try {
-                        boolean capture = executionCommand.resultConfig.isCommandWithPendingResult() ||
-                            (appShellClient != null && appShellClient.needsOutput()) ||
-                            Logger.shouldEnableLoggingForCustomLogLevel(executionCommand.backgroundCustomLogLevel);
-                        appShell.executeInner(currentPackageContext, capture);
-                    } catch (IllegalThreadStateException | InterruptedException e) {
-                        // TODO: Should either of these be handled or returned?
-                    }
+                    boolean needsOutput = appShellClient != null && appShellClient.needsOutput();
+                    boolean capture = executionCommand.resultConfig.isCommandWithPendingResult() ||
+                        needsOutput ||
+                        Logger.shouldEnableLoggingForCustomLogLevel(executionCommand.backgroundCustomLogLevel);
+                    int maxRetainedChars = (executionCommand.resultConfig.resultPendingIntent != null &&
+                        executionCommand.resultConfig.resultDirectoryPath == null &&
+                        !needsOutput)
+                        ? DataUtils.TRANSACTION_SIZE_LIMIT_IN_BYTES / 2
+                        : 0;
+                    appShell.executeInner(currentPackageContext, capture, maxRetainedChars);
                 }
             }.start();
         }
@@ -175,7 +173,7 @@ public final class AppShell {
      *
      * @param context The {@link Context} for operations.
      */
-    private void executeInner(@NonNull final Context context, boolean capture) throws IllegalThreadStateException, InterruptedException {
+    private void executeInner(@NonNull final Context context, boolean capture, int maxRetainedChars) {
         mExecutionCommand.mPid = ShellUtils.getPid(mProcess);
 
         Logger.logDebug(LOG_TAG, "Running \"" + mExecutionCommand.getCommandIdAndLabelLogString() + "\" AppShell with pid " + mExecutionCommand.mPid);
@@ -183,78 +181,182 @@ public final class AppShell {
         // setup stdin, and stdout and stderr gobblers
         DataOutputStream STDIN = new DataOutputStream(mProcess.getOutputStream());
         StreamGobbler STDOUT = new StreamGobbler(mExecutionCommand.mPid + "-stdout", mProcess.getInputStream(),
-            capture ? mExecutionCommand.resultData.stdout : null, mExecutionCommand.backgroundCustomLogLevel);
+            capture ? mExecutionCommand.resultData.stdout : null, mExecutionCommand.backgroundCustomLogLevel,
+            capture ? maxRetainedChars : 0,
+            (capture && maxRetainedChars > 0) ? total -> mExecutionCommand.resultData.stdoutOriginalLength = total : null);
         StreamGobbler STDERR = new StreamGobbler(mExecutionCommand.mPid + "-stderr", mProcess.getErrorStream(),
-            capture ? mExecutionCommand.resultData.stderr : null, mExecutionCommand.backgroundCustomLogLevel);
+            capture ? mExecutionCommand.resultData.stderr : null, mExecutionCommand.backgroundCustomLogLevel,
+            capture ? maxRetainedChars : 0,
+            (capture && maxRetainedChars > 0) ? total -> mExecutionCommand.resultData.stderrOriginalLength = total : null);
 
-        // start gobbling
-        STDOUT.start();
-        STDERR.start();
-
+        boolean interrupted = false;
+        boolean deliverResult = false;
         try {
-            if (!DataUtils.isNullOrEmpty(mExecutionCommand.stdin)) {
-                STDIN.write((mExecutionCommand.stdin + "\n").getBytes(StandardCharsets.UTF_8));
-                STDIN.flush();
+            // start gobbling
+            STDOUT.start();
+            STDERR.start();
+
+            try {
+                if (!DataUtils.isNullOrEmpty(mExecutionCommand.stdin)) {
+                    STDIN.write((mExecutionCommand.stdin + "\n").getBytes(StandardCharsets.UTF_8));
+                    STDIN.flush();
+                }
+                STDIN.close();
+            } catch (IOException e) {
+                if (e.getMessage() != null && (e.getMessage().contains("EPIPE") || e.getMessage().contains("Stream closed"))) {
+                    // Method most horrid to catch broken pipe, in which case we
+                    // do nothing. The command is not a shell, the shell closed
+                    // STDIN, the script already contained the exit command, etc.
+                    // these cases we want the output instead of returning null.
+                } else {
+                    synchronized (this) {
+                        if (!mExecutionCommand.isStateFailed()) {
+                            mExecutionCommand.setStateFailed(Errno.ERRNO_FAILED.getCode(), context.getString(R.string.error_exception_received_while_executing_app_shell_command, mExecutionCommand.getCommandIdAndLabelLogString(), e.getMessage()), e);
+                            mExecutionCommand.resultData.exitCode = 1;
+                        }
+                    }
+                    kill();
+                }
             }
-            STDIN.close();
-        } catch(IOException e) {
-            if (e.getMessage() != null && (e.getMessage().contains("EPIPE") || e.getMessage().contains("Stream closed"))) {
-                // Method most horrid to catch broken pipe, in which case we
-                // do nothing. The command is not a shell, the shell closed
-                // STDIN, the script already contained the exit command, etc.
-                // these cases we want the output instead of returning null.
-            } else {
+
+            // wait for our process to finish, while we gobble away in the background
+            int exitCode = mProcess.waitFor();
+            synchronized (this) {
+                mProcessReaped = true;
+            }
+
+            // make sure our threads are done gobbling
+            // and the process is destroyed - while the latter shouldn't be
+            // needed in theory, and may even produce warnings, in "normal" Java
+            // they are required for guaranteed cleanup of resources, so lets be
+            // safe and do this on Android as well
+            try {
+                STDIN.close();
+            } catch (IOException e) {
+                // might be closed already
+            }
+            synchronized (this) {
+                if (mExecutionCommand.isStateFailed()) closeProcessOutputStreams();
+            }
+            STDOUT.join();
+            STDERR.join();
+            mProcess.destroy();
+
+            // Process result
+            if (exitCode == 0)
+                Logger.logDebug(LOG_TAG, "The \"" + mExecutionCommand.getCommandIdAndLabelLogString() + "\" AppShell with pid " + mExecutionCommand.mPid + " exited normally");
+            else
+                Logger.logDebug(LOG_TAG, "The \"" + mExecutionCommand.getCommandIdAndLabelLogString() + "\" AppShell with pid " + mExecutionCommand.mPid + " exited with code: " + exitCode);
+
+            synchronized (this) {
+                if (mExecutionCommand.isStateFailed()) {
+                    deliverResult = mProcessResultOnExit;
+                } else {
+                    mExecutionCommand.resultData.exitCode = exitCode;
+                    deliverResult = mExecutionCommand.setState(ExecutionState.EXECUTED);
+                }
+            }
+        } catch (InterruptedException e) {
+            interrupted = true;
+            try {
                 synchronized (this) {
                     if (!mExecutionCommand.isStateFailed()) {
-                        mExecutionCommand.setStateFailed(Errno.ERRNO_FAILED.getCode(), context.getString(R.string.error_exception_received_while_executing_app_shell_command, mExecutionCommand.getCommandIdAndLabelLogString(), e.getMessage()), e);
-                        mExecutionCommand.resultData.exitCode = 1;
+                        mExecutionCommand.setStateFailed(Errno.ERRNO_CANCELLED.getCode(),
+                            context.getString(R.string.error_exception_received_while_executing_app_shell_command,
+                                mExecutionCommand.getCommandIdAndLabelLogString(), e.getMessage()), e);
+                        mExecutionCommand.resultData.exitCode = 137;
                     }
+                    deliverResult = mProcessResultOnExit;
                 }
-                kill();
+            } finally {
+                interrupted |= cleanupAfterAbnormalExit(STDIN, STDOUT, STDERR);
+            }
+        } catch (IllegalThreadStateException e) {
+            try {
+                synchronized (this) {
+                    if (!mExecutionCommand.isStateFailed()) {
+                        mExecutionCommand.setStateFailed(Errno.ERRNO_FAILED.getCode(),
+                            context.getString(R.string.error_exception_received_while_executing_app_shell_command,
+                                mExecutionCommand.getCommandIdAndLabelLogString(), e.getMessage()), e);
+                        mExecutionCommand.resultData.exitCode = 137;
+                    }
+                    deliverResult = mProcessResultOnExit;
+                }
+            } finally {
+                interrupted |= cleanupAfterAbnormalExit(STDIN, STDOUT, STDERR);
+            }
+        } finally {
+            try {
+                STDIN.close();
+            } catch (IOException ignored) {
+                // might be closed already
+            }
+            try {
+                if (deliverResult) {
+                    AppShell.processAppShellResult(this, null);
+                }
+            } finally {
+                if (interrupted) {
+                    Thread.currentThread().interrupt();
+                }
             }
         }
+    }
 
-        // wait for our process to finish, while we gobble away in the background
-        int exitCode = mProcess.waitFor();
-
-        // make sure our threads are done gobbling
-        // and the process is destroyed - while the latter shouldn't be
-        // needed in theory, and may even produce warnings, in "normal" Java
-        // they are required for guaranteed cleanup of resources, so lets be
-        // safe and do this on Android as well
+    private boolean cleanupAfterAbnormalExit(@NonNull DataOutputStream stdin,
+                                             @NonNull StreamGobbler stdout,
+                                             @NonNull StreamGobbler stderr) {
+        boolean interrupted = false;
+        kill();
         try {
-            STDIN.close();
-        } catch (IOException e) {
+            stdin.close();
+        } catch (IOException ignored) {
             // might be closed already
         }
+        closeProcessOutputStreams();
+        if (stdout.getState() != Thread.State.NEW) stdout.interrupt();
+        if (stderr.getState() != Thread.State.NEW) stderr.interrupt();
+        interrupted |= joinGobblerUninterruptibly(stdout);
+        interrupted |= joinGobblerUninterruptibly(stderr);
+
+        boolean reaped;
         synchronized (this) {
-            if (mExecutionCommand.isStateFailed()) closeProcessOutputStreams();
+            reaped = mProcessReaped;
         }
-        STDOUT.join();
-        STDERR.join();
-        mProcess.destroy();
-
-        // Process result
-        if (exitCode == 0)
-            Logger.logDebug(LOG_TAG, "The \"" + mExecutionCommand.getCommandIdAndLabelLogString() + "\" AppShell with pid " + mExecutionCommand.mPid + " exited normally");
-        else
-            Logger.logDebug(LOG_TAG, "The \"" + mExecutionCommand.getCommandIdAndLabelLogString() + "\" AppShell with pid " + mExecutionCommand.mPid + " exited with code: " + exitCode);
-
-        synchronized (this) {
-            if (mExecutionCommand.isStateFailed()) {
-                if (!mProcessResultOnExit) return;
-            } else {
-                mExecutionCommand.resultData.exitCode = exitCode;
-                if (!mExecutionCommand.setState(ExecutionState.EXECUTED)) return;
+        if (!reaped) {
+            mProcess.destroyForcibly();
+            try {
+                if (mProcess.waitFor(2, TimeUnit.SECONDS)) {
+                    synchronized (this) {
+                        mProcessReaped = true;
+                    }
+                }
+            } catch (InterruptedException ignored) {
+                interrupted = true;
             }
         }
+        mProcess.destroy();
+        return interrupted;
+    }
 
-        AppShell.processAppShellResult(this, null);
+    private static boolean joinGobblerUninterruptibly(@NonNull StreamGobbler gobbler) {
+        if (gobbler.getState() == Thread.State.NEW) return false;
+        boolean interrupted = false;
+        long deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+        while (gobbler.isAlive()) {
+            long remainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime());
+            if (remainingMs <= 0) break;
+            try {
+                gobbler.join(remainingMs);
+            } catch (InterruptedException ignored) {
+                interrupted = true;
+            }
+        }
+        return interrupted;
     }
 
     /**
-     * Kill this {@link AppShell} by sending a {@link OsConstants#SIGILL} to its {@link #mProcess}
-     * if its still executing.
+     * Kill this {@link AppShell} by forcibly terminating {@link #mProcess} if it is still executing.
      *
      * @param context The {@link Context} for operations.
      * @param processResult If set to {@code true}, then the {@link #processAppShellResult(AppShell, ExecutionCommand)}
@@ -305,16 +407,13 @@ public final class AppShell {
     }
 
     /**
-     * Kill this {@link AppShell} by sending a {@link OsConstants#SIGILL} to its {@link #mProcess}.
+     * Kill this {@link AppShell} by forcibly terminating {@link #mProcess}.
+     * Uses {@link Process#destroyForcibly()} instead of raw {@code Os.kill(pid, SIGKILL)} so the
+     * runtime synchronizes against process reaping and cannot signal a recycled PID.
      */
-    public void kill() {
-        int pid = ShellUtils.getPid(mProcess);
-        try {
-            // Send SIGKILL to process
-            Os.kill(pid, OsConstants.SIGKILL);
-        } catch (ErrnoException e) {
-            Logger.logWarn(LOG_TAG, "Failed to send SIGKILL to \"" + mExecutionCommand.getCommandIdAndLabelLogString() + "\" AppShell with pid " + pid + ": " + e.getMessage());
-        }
+    public synchronized void kill() {
+        if (mProcessReaped || !mProcess.isAlive()) return;
+        mProcess.destroyForcibly();
     }
 
     /**

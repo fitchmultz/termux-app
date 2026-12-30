@@ -72,14 +72,20 @@ public class ShellEnvironmentUtils {
      */
     @NonNull
     public static String convertEnvironmentToDotEnvFile(@NonNull List<ShellEnvironmentVariable> environmentList) {
-        StringBuilder environment = new StringBuilder();
-        Collections.sort(environmentList);
+        List<ShellEnvironmentVariable> validVariables = new ArrayList<>(environmentList.size());
         for (ShellEnvironmentVariable variable : environmentList) {
+            if (variable == null) continue;
             if (isValidEnvironmentVariableNameValuePair(variable.name, variable.value, true) && variable.value != null) {
-                environment.append("export ").append(variable.name).append("=\"")
-                    .append(variable.escaped ? variable.value : variable.value.replaceAll("([\"`\\\\$])", "\\\\$1"))
-                    .append("\"\n");
+                validVariables.add(variable);
             }
+        }
+        Collections.sort(validVariables);
+
+        StringBuilder environment = new StringBuilder();
+        for (ShellEnvironmentVariable variable : validVariables) {
+            environment.append("export ").append(variable.name).append("=\"")
+                .append(variable.escaped ? variable.value : variable.value.replaceAll("([\"`\\\\$])", "\\\\$1"))
+                .append("\"\n");
         }
         return environment.toString();
     }
