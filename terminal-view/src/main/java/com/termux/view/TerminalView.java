@@ -14,6 +14,7 @@ import android.text.InputType;
 import android.text.Selection;
 import android.text.TextUtils;
 import android.util.AttributeSet;
+import android.util.TypedValue;
 import android.view.ActionMode;
 import android.view.HapticFeedbackConstants;
 import android.view.InputDevice;
@@ -142,6 +143,9 @@ public final class TerminalView extends View {
 
     final Scroller mScroller;
     private final Runnable mFlingFrame = this::advanceFling;
+    private static final int DEFAULT_TEXT_SIZE_SP = 14;
+    private final int[] mMouseColumnAndRow = new int[2];
+    private int mFlingLastTopRow;
 
     /** What was left in from scrolling movement. */
     float mScrollRemainder;
@@ -180,8 +184,8 @@ public final class TerminalView extends View {
         private boolean composingEnabled;
         private boolean hadBoundSession;
         private boolean initialUnboundEligible;
-        private boolean initialCharBased;
-        private boolean initialHoneyboard;
+        private boolean charBased;
+        private boolean honeyboard;
         /** Every served connection is session-bound, including ordinary OFF editors. */
         private boolean restartAfterSessionChange;
         /** Only composing editors need invalidation on window-focus loss alone. */
@@ -201,6 +205,8 @@ public final class TerminalView extends View {
             acceptedWriteConnection = null;
             generation++;
             composingEnabled = false;
+            charBased = false;
+            honeyboard = false;
             setComposingTextPreview(null, -1);
         }
 
@@ -212,8 +218,8 @@ public final class TerminalView extends View {
             acceptedWriteConnection = null;
             composingEnabled = composing;
             initialUnboundEligible = unboundEligible;
-            initialCharBased = charBased;
-            initialHoneyboard = honeyboard;
+            this.charBased = charBased;
+            this.honeyboard = honeyboard;
             restartAfterSessionChange = served != null;
             invalidateOnWindowFocusLoss = composing;
         }
@@ -223,8 +229,8 @@ public final class TerminalView extends View {
             if (connection == null || composingEnabled || hadBoundSession || !initialUnboundEligible ||
                 mClient == null || mClient.shouldEnableImeComposing() || !hasFocus() ||
                 !mClient.isTerminalViewSelected() ||
-                initialCharBased != mClient.shouldEnforceCharBasedInput() ||
-                initialHoneyboard != isSamsungHoneyboardInputMethod()) return false;
+                charBased != mClient.shouldEnforceCharBasedInput() ||
+                honeyboard != isSamsungHoneyboardInputMethod()) return false;
             connection.getEditable().clear();
             adoptedInitialSession = session;
             return true;
@@ -234,8 +240,10 @@ public final class TerminalView extends View {
             return connection != null && acceptedWriteConnection == connection;
         }
 
-        boolean needsRestart(boolean enableComposing) {
-            return connection == null ? restartAfterSessionChange : composingEnabled != enableComposing;
+        boolean needsRestart(boolean enableComposing, boolean charBased, boolean honeyboard) {
+            if (connection == null) return restartAfterSessionChange;
+            if (composingEnabled != enableComposing) return true;
+            return !enableComposing && (this.charBased != charBased || this.honeyboard != honeyboard);
         }
 
         /** Queue at most one restart per generation. @return whether a restart was queued. */
@@ -256,7 +264,10 @@ public final class TerminalView extends View {
     }
 
     private boolean needsImeRestart(boolean invalidateCurrent) {
-        if (invalidateCurrent) return mIme.needsRestart(mClient.shouldEnableImeComposing());
+        if (invalidateCurrent) {
+            return mIme.needsRestart(mClient.shouldEnableImeComposing(),
+                mClient.shouldEnforceCharBasedInput(), isSamsungHoneyboardInputMethod());
+        }
         return mIme.missedRebind && !mIme.hasConfirmedReplacement() && mIme.previewText == null;
     }
 
@@ -625,6 +636,7 @@ public final class TerminalView extends View {
 
                 float SCALE = 0.25f;
                 mScroller.fling(0, mTopRow, 0, -(int) (velocityY * SCALE), 0, 0, -mEmulator.getScreen().getActiveTranscriptRows(), 0);
+                mFlingLastTopRow = mTopRow;
 
                 postOnAnimation(mFlingFrame);
 
@@ -757,12 +769,13 @@ public final class TerminalView extends View {
             setFrameContentVelocity(0f);
             return;
         }
-        if (!canFlingTranscript()) {
+        if (!canFlingTranscript() || mTopRow != mFlingLastTopRow) {
             stopFling();
             return;
         }
         boolean more = mScroller.computeScrollOffset();
         doScroll(null, mScroller.getCurrY() - mTopRow);
+        mFlingLastTopRow = mTopRow;
         if (more && !mScroller.isFinished()) {
             // The scroller runs in transcript rows; Android expects pixels per second.
             setFrameContentVelocity(Math.abs(mScroller.getCurrVelocity()) * mRenderer.getFontLineSpacing());
@@ -1158,6 +1171,9 @@ public final class TerminalView extends View {
                             case 28:
                                 codePoint = '\\';
                                 break;
+                            case 0:
+                                codePoint = ' ';
+                                break;
                             default:
                                 codePoint += 96;
                                 break;
@@ -1245,6 +1261,7 @@ public final class TerminalView extends View {
                 // of one row at a time.
                 awakenScrollBars();
             }
+            stopFling();
             setTopRow(0);
         }
 
@@ -1261,6 +1278,18 @@ public final class TerminalView extends View {
         unsetStoredSelectedText();
     }
 
+    private int defaultTextSizePx() {
+        return Math.max(1, Math.round(TypedValue.applyDimension(
+            TypedValue.COMPLEX_UNIT_SP, DEFAULT_TEXT_SIZE_SP, getResources().getDisplayMetrics())));
+    }
+
+    private TerminalRenderer ensureRenderer() {
+        if (mRenderer == null) {
+            mRenderer = new TerminalRenderer(defaultTextSizePx(), Typeface.MONOSPACE);
+        }
+        return mRenderer;
+    }
+
     /**
      * Sets the text size, which in turn sets the number of rows and columns.
      *
@@ -1274,6 +1303,12 @@ public final class TerminalView extends View {
     }
 
     public void setTypeface(Typeface newTypeface) {
+        if (mRenderer == null) {
+            mRenderer = new TerminalRenderer(defaultTextSizePx(), newTypeface);
+            updateSize();
+            invalidate();
+            return;
+        }
         if (Objects.equals(mRenderer.mTypeface, newTypeface)) return;
         mRenderer = new TerminalRenderer(mRenderer.mTextSize, newTypeface);
         updateSize();
@@ -1302,21 +1337,32 @@ public final class TerminalView extends View {
      * @return Array with the column and row.
      */
     public int[] getColumnAndRow(MotionEvent event, boolean relativeToScroll) {
+        int[] result = new int[2];
+        fillColumnAndRow(event, relativeToScroll, result);
+        return result;
+    }
+
+    private void fillColumnAndRow(MotionEvent event, boolean relativeToScroll, int[] out) {
         int column = (int) (event.getX() / mRenderer.mFontWidth);
         int row = (int) ((event.getY() - mRenderer.mFontLineSpacingAndAscent) / mRenderer.mFontLineSpacing);
         if (relativeToScroll) {
             row += getPresentedTopRow();
         }
-        return new int[] { column, row };
+        out[0] = column;
+        out[1] = row;
+    }
+
+    private static boolean isPointerScrollSource(MotionEvent event) {
+        return event.isFromSource(InputDevice.SOURCE_MOUSE) || event.isFromSource(InputDevice.SOURCE_TOUCHPAD);
     }
 
     /** Send a single mouse event code to the terminal. */
     void sendMouseEventCode(MotionEvent e, int button, boolean pressed) {
-        int[] columnAndRow = getColumnAndRow(e, false);
-        int x = columnAndRow[0] + 1;
-        int y = columnAndRow[1] + 1;
+        fillColumnAndRow(e, false, mMouseColumnAndRow);
+        int x = mMouseColumnAndRow[0] + 1;
+        int y = mMouseColumnAndRow[1] + 1;
         if (pressed && button >= TerminalEmulator.MOUSE_WHEELUP_BUTTON && button <= TerminalEmulator.MOUSE_WHEELRIGHT_BUTTON &&
-            !e.isFromSource(InputDevice.SOURCE_MOUSE) && e.getDownTime() != 0) {
+            !isPointerScrollSource(e) && e.getDownTime() != 0) {
             if (mMouseScrollAnchor != null && mMouseScrollAnchor.downTime == e.getDownTime()) {
                 x = mMouseScrollAnchor.x;
                 y = mMouseScrollAnchor.y;
@@ -1357,17 +1403,23 @@ public final class TerminalView extends View {
     /** Overriding {@link View#onGenericMotionEvent(MotionEvent)}. */
     @Override
     public boolean onGenericMotionEvent(MotionEvent event) {
-        if (mEmulator != null && event.isFromSource(InputDevice.SOURCE_MOUSE) && event.getAction() == MotionEvent.ACTION_SCROLL) {
+        if (mEmulator != null && isPointerScrollSource(event) && event.getAction() == MotionEvent.ACTION_SCROLL) {
             mVerticalWheelRemainder += event.getAxisValue(MotionEvent.AXIS_VSCROLL);
             int vertical = (int) mVerticalWheelRemainder;
             mVerticalWheelRemainder -= vertical;
-            doScroll(event, -3 * vertical);
+            if (vertical != 0) {
+                stopFling();
+                doScroll(event, -3 * vertical);
+            }
 
             if (mEmulator.isMouseTrackingActive()) {
                 mHorizontalWheelRemainder += event.getAxisValue(MotionEvent.AXIS_HSCROLL);
                 int horizontal = (int) mHorizontalWheelRemainder;
                 mHorizontalWheelRemainder -= horizontal;
-                doMouseScroll(event, horizontal, TerminalEmulator.MOUSE_WHEELLEFT_BUTTON, TerminalEmulator.MOUSE_WHEELRIGHT_BUTTON);
+                if (horizontal != 0) {
+                    stopFling();
+                    doMouseScroll(event, horizontal, TerminalEmulator.MOUSE_WHEELLEFT_BUTTON, TerminalEmulator.MOUSE_WHEELRIGHT_BUTTON);
+                }
             } else {
                 mHorizontalWheelRemainder = 0;
             }
@@ -1812,6 +1864,7 @@ public final class TerminalView extends View {
                 // scrolling command history or changing pages
                 if (shiftDown) {
                     finalizeComposingIfActive();
+                    stopFling();
                     long time = SystemClock.uptimeMillis();
                     MotionEvent motionEvent = MotionEvent.obtain(time, time, MotionEvent.ACTION_DOWN, 0, 0, 0);
                     doScroll(motionEvent, keyCode == KeyEvent.KEYCODE_PAGE_UP ? -mEmulator.mRows : mEmulator.mRows);
@@ -1884,7 +1937,7 @@ public final class TerminalView extends View {
             clearKittyKeyPresses();
             // Android can keep serving the same ordinary OFF editor across a window focus round trip.
             if (mIme.invalidateOnWindowFocusLoss) invalidateInputConnection();
-            else if (mIme.initialHoneyboard && mIme.connection != null) mIme.connection.getEditable().clear();
+            else if (mIme.honeyboard && mIme.connection != null) mIme.connection.getEditable().clear();
         } else {
             mIme.windowFocusLost = false;
             // Non-IME windows can leave Android serving the invalidated connection on return.
@@ -1913,12 +1966,13 @@ public final class TerminalView extends View {
         int viewHeight = getHeight();
         if (viewWidth == 0 || viewHeight == 0 || mTermSession == null) return;
 
+        TerminalRenderer renderer = ensureRenderer();
         // Set to 80 and 24 if you want to enable vttest.
-        int newColumns = Math.max(4, (int) (viewWidth / mRenderer.mFontWidth));
-        int newRows = Math.max(4, (viewHeight - mRenderer.mFontLineSpacingAndAscent) / mRenderer.mFontLineSpacing);
+        int newColumns = Math.max(4, (int) (viewWidth / renderer.mFontWidth));
+        int newRows = Math.max(4, (viewHeight - renderer.mFontLineSpacingAndAscent) / renderer.mFontLineSpacing);
 
-        int cellWidth = Math.max(1, (int) mRenderer.getFontWidth());
-        int cellHeight = mRenderer.getFontLineSpacing();
+        int cellWidth = Math.max(1, (int) renderer.getFontWidth());
+        int cellHeight = renderer.getFontLineSpacing();
         boolean gridChanged = mEmulator == null || newColumns != mEmulator.mColumns || newRows != mEmulator.mRows;
         if (gridChanged || cellWidth != mEmulator.getCellWidthPixels() || cellHeight != mEmulator.getCellHeightPixels()) {
             if (gridChanged && isSelectingText()) stopTextSelectionMode();

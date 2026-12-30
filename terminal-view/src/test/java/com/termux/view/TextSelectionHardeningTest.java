@@ -13,7 +13,7 @@ import android.widget.LinearLayout;
 import com.termux.terminal.TerminalEmulator;
 import com.termux.terminal.TerminalOutput;
 import com.termux.terminal.TerminalSessionClient;
-import com.termux.view.textselection.TextSelectionCursorController;
+import com.termux.view.textselection.TextSelectionCursorController;import com.termux.view.textselection.TerminalSelectionSnapshot;
 import com.termux.view.textselection.TextSelectionHandleView;
 
 import org.junit.After;
@@ -628,6 +628,81 @@ public class TextSelectionHardeningTest {
             assertFalse("Off-bounds handle must hide after release/cancel", endHandle.isShowing());
             view.stopTextSelectionMode();
         }
+    }
+
+    // R21-6: DEC 2026 synchronized output reads scrollback rows from live buffer while preserving presented visible rows.
+    @Test
+    public void scrollbackSelectionReadsLiveTranscriptDuringDec2026WhilePreservingPresentedVisibleRows() {
+        view.mEmulator = newEmulator(20, 5, 50);
+        append(view.mEmulator, "hist0\r\nhist1\r\nvis0\r\nvis1\r\nvis2\r\nvis3\r\nvis4");
+        assertTrue(view.mEmulator.getScreen().getActiveTranscriptRows() >= 2);
+
+        TextSelectionCursorController controller = view.getTextSelectionCursorController();
+        // Start synchronized output and mutate visible rows in the live buffer.
+        append(view.mEmulator, "\033[?2026h\033[HMODIFIED");
+        assertTrue(view.mEmulator.isSynchronizedOutputActive());
+        assertEquals(0, view.mEmulator.getRendererState().getScreen().getActiveTranscriptRows());
+
+        // Case 1: Pure scrollback selection (-2..-1) reads from live scrollback instead of returning "".
+        ReflectionHelpers.setField(controller, "mSelY1", -2);
+        ReflectionHelpers.setField(controller, "mSelY2", -1);
+        ReflectionHelpers.setField(controller, "mSelX1", 0);
+        ReflectionHelpers.setField(controller, "mSelX2", 4);
+        assertEquals("hist0\nhist1", controller.getSelectedText());
+
+        // Case 2: Selection spanning scrollback (-1) into visible row (0) joins live scrollback with presented visible row.
+        ReflectionHelpers.setField(controller, "mSelY1", -1);
+        ReflectionHelpers.setField(controller, "mSelY2", 0);
+        ReflectionHelpers.setField(controller, "mSelX1", 0);
+        ReflectionHelpers.setField(controller, "mSelX2", 3);
+        assertEquals("hist1\nvis0", controller.getSelectedText());
+
+        // Case 3: Pure visible selection (0..0) stays on presented snapshot (never exposes "MODIFIED").
+        ReflectionHelpers.setField(controller, "mSelY1", 0);
+        ReflectionHelpers.setField(controller, "mSelY2", 0);
+        ReflectionHelpers.setField(controller, "mSelX1", 0);
+        ReflectionHelpers.setField(controller, "mSelX2", 3);
+        assertEquals("vis0", controller.getSelectedText());
+
+        // Case 4: TerminalSelectionSnapshot.rawFallbackText matches for scrollback and spanning selections.
+        TerminalSelectionSnapshot pureScrollback = ReflectionHelpers.callConstructor(
+            TerminalSelectionSnapshot.class,
+            ReflectionHelpers.ClassParameter.from(TerminalSelectionSnapshot.Action.class, TerminalSelectionSnapshot.Action.COPY),
+            ReflectionHelpers.ClassParameter.from(com.termux.terminal.TerminalSession.class, null),
+            ReflectionHelpers.ClassParameter.from(com.termux.terminal.TerminalRendererState.class, view.mEmulator.getRendererState()),
+            ReflectionHelpers.ClassParameter.from(com.termux.terminal.TerminalBuffer.class, view.mEmulator.getScreen()),
+            ReflectionHelpers.ClassParameter.from(int.class, view.getPresentedTopRow()),
+            ReflectionHelpers.ClassParameter.from(boolean.class, false),
+            ReflectionHelpers.ClassParameter.from(int.class, 0),
+            ReflectionHelpers.ClassParameter.from(int.class, -2),
+            ReflectionHelpers.ClassParameter.from(int.class, 4),
+            ReflectionHelpers.ClassParameter.from(int.class, -1));
+        assertEquals("hist0\nhist1", pureScrollback.rawFallbackText);
+
+        TerminalSelectionSnapshot spanning = ReflectionHelpers.callConstructor(
+            TerminalSelectionSnapshot.class,
+            ReflectionHelpers.ClassParameter.from(TerminalSelectionSnapshot.Action.class, TerminalSelectionSnapshot.Action.COPY),
+            ReflectionHelpers.ClassParameter.from(com.termux.terminal.TerminalSession.class, null),
+            ReflectionHelpers.ClassParameter.from(com.termux.terminal.TerminalRendererState.class, view.mEmulator.getRendererState()),
+            ReflectionHelpers.ClassParameter.from(com.termux.terminal.TerminalBuffer.class, view.mEmulator.getScreen()),
+            ReflectionHelpers.ClassParameter.from(int.class, view.getPresentedTopRow()),
+            ReflectionHelpers.ClassParameter.from(boolean.class, false),
+            ReflectionHelpers.ClassParameter.from(int.class, 0),
+            ReflectionHelpers.ClassParameter.from(int.class, -1),
+            ReflectionHelpers.ClassParameter.from(int.class, 3),
+            ReflectionHelpers.ClassParameter.from(int.class, 0));
+        assertEquals("hist1\nvis0", spanning.rawFallbackText);
+
+        // Case 5: Wrapped line crossing row -1 into row 0 joins without inserting an extra newline.
+        view.mEmulator = newEmulator(6, 3, 20);
+        append(view.mEmulator, "aaaaaaWRAP00\r\nline1\r\nline2");
+        assertTrue(view.mEmulator.getScreen().getLineWrap(-1));
+        append(view.mEmulator, "\033[?2026h\033[HXXXXXX");
+        ReflectionHelpers.setField(controller, "mSelY1", -1);
+        ReflectionHelpers.setField(controller, "mSelY2", 0);
+        ReflectionHelpers.setField(controller, "mSelX1", 0);
+        ReflectionHelpers.setField(controller, "mSelX2", 5);
+        assertEquals("aaaaaaWRAP00", controller.getSelectedText());
     }
 
     // S14-12: checkChangedOrientation uses uptimeMillis() and ACTION_UP forces a final orientation check.

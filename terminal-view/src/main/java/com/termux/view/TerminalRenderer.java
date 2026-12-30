@@ -467,6 +467,17 @@ public final class TerminalRenderer {
         canvas.drawRect(left, bottom - height, right, bottom, mTextPaint);
     }
 
+    private static int dimColor(int color) {
+        int red = ((color >> 16) & 0xff) * 2 / 3;
+        int green = ((color >> 8) & 0xff) * 2 / 3;
+        int blue = (color & 0xff) * 2 / 3;
+        return 0xff000000 | (red << 16) | (green << 8) | blue;
+    }
+
+    private static int effectiveForeground(TextRun run) {
+        return (run.effect & TextStyle.CHARACTER_ATTRIBUTE_DIM) != 0 ? dimColor(run.foreground) : run.foreground;
+    }
+
     private void drawTextRun(Canvas canvas, char[] text, TextRun run, float bottom, int cursorStyle) {
         int effect = run.effect;
         boolean underline = (effect & TextStyle.CHARACTER_ATTRIBUTE_UNDERLINE) != 0;
@@ -477,13 +488,6 @@ public final class TerminalRenderer {
         if ((effect & TextStyle.CHARACTER_ATTRIBUTE_INVISIBLE) != 0 ||
             (run.spaces && !underline && !strike && run.cursor == 0)) return;
 
-        int foreground = run.foreground;
-        if ((effect & TextStyle.CHARACTER_ATTRIBUTE_DIM) != 0) {
-            int red = ((foreground >> 16) & 0xff) * 2 / 3;
-            int green = ((foreground >> 8) & 0xff) * 2 / 3;
-            int blue = (foreground & 0xff) * 2 / 3;
-            foreground = 0xff000000 | (red << 16) | (green << 8) | blue;
-        }
         setFontStyle(fontStyle(effect));
         if (underline != mUnderline) {
             mTextPaint.setUnderlineText(underline);
@@ -493,7 +497,7 @@ public final class TerminalRenderer {
             mTextPaint.setStrikeThruText(strike);
             mStrikeThrough = strike;
         }
-        setColor(foreground);
+        setColor(effectiveForeground(run));
 
         // Scale fallback glyphs to their grid width, without changing the cell backgrounds.
         int columns = run.endColumn - run.column;
@@ -594,7 +598,7 @@ public final class TerminalRenderer {
                 : mTextPaint.getRunAdvance(text, start, end, start, end, false, start + cursorOffsetInChars);
             float cursorX = left + prefixAdvance * textScale;
             float barW = Math.max(2.0f, mFontWidth * 0.12f);
-            setColor(mPreview.foreground);
+            setColor(effectiveForeground(mPreview));
             canvas.drawRect(cursorX, heightOffset - mFontLineSpacing, cursorX + barW, heightOffset, mTextPaint);
         }
     }

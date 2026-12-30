@@ -24,6 +24,15 @@ public final class TerminalSelectionSnapshot {
     public TerminalSelectionSnapshot(Action action, TerminalSession session, TerminalRendererState state,
                                      int presentedTopRow, boolean mouseTrackingActive,
                                      int selX1, int selY1, int selX2, int selY2) {
+        this(action, session, state,
+            session != null && session.getEmulator() != null ? session.getEmulator().getScreen() : null,
+            presentedTopRow, mouseTrackingActive, selX1, selY1, selX2, selY2);
+    }
+
+    TerminalSelectionSnapshot(Action action, TerminalSession session, TerminalRendererState state,
+                              @Nullable TerminalBuffer liveScreen,
+                              int presentedTopRow, boolean mouseTrackingActive,
+                              int selX1, int selY1, int selX2, int selY2) {
         this.action = action;
         this.session = session;
         this.selX1 = selX1;
@@ -35,7 +44,7 @@ public final class TerminalSelectionSnapshot {
         columns = state.getColumns();
         rows = state.getRows();
         TerminalBuffer screen = state.getScreen();
-        rawFallbackText = screen.getSelectedText(selX1, selY1, selX2, selY2);
+        rawFallbackText = extractSelectedText(screen, liveScreen, selX1, selY1, selX2, selY2);
         if (mouseTrackingActive && presentedTopRow == 0 && selY1 >= 0 && selY2 < rows) {
             visibleRows = new CapturedFrameRow[rows];
             for (int y = 0; y < rows; y++) {
@@ -45,6 +54,25 @@ public final class TerminalSelectionSnapshot {
         } else {
             visibleRows = null;
         }
+    }
+
+    /**
+     * Read selected text using presented snapshot rows for non-negative screen rows, while falling
+     * back to the live screen buffer for scrollback rows ({@code selY < 0}) omitted from a DEC 2026
+     * synchronized-output snapshot.
+     */
+    static String extractSelectedText(TerminalBuffer presentedScreen, @Nullable TerminalBuffer liveScreen,
+                                      int selX1, int selY1, int selX2, int selY2) {
+        if (selY1 >= 0 || liveScreen == null || liveScreen == presentedScreen ||
+            presentedScreen.getActiveTranscriptRows() > 0 || liveScreen.getActiveTranscriptRows() == 0) {
+            return presentedScreen.getSelectedText(selX1, selY1, selX2, selY2);
+        }
+        if (selY2 < 0) {
+            return liveScreen.getSelectedText(selX1, selY1, selX2, selY2);
+        }
+        String scrollback = liveScreen.getSelectedText(selX1, selY1, Integer.MAX_VALUE, -1);
+        String visible = presentedScreen.getSelectedText(0, 0, selX2, selY2);
+        return liveScreen.getLineWrap(-1) ? scrollback + visible : scrollback + '\n' + visible;
     }
 
     public boolean hasVisibleRows() {
