@@ -30,7 +30,7 @@ HSPLcom/termux/app/terminal/TerminalPaneLayout;->openBeside(Lcom/termux/terminal
 HSPLcom/termux/app/terminal/TerminalPaneLayout;->refreshTitles()V
 HSPLcom/termux/app/terminal/TerminalPaneLayout;->onMeasure(II)V
 HSPLcom/termux/app/terminal/TerminalPaneLayout;->updateLayout()V
-HSPLcom/termux/app/terminal/TerminalPaneLayout;->setGeometry(Landroid/view/View;IIF)V
+HSPLcom/termux/app/terminal/TerminalPaneLayout;->setGeometry(Landroid/view/View;IIFZ)V
 Lcom/termux/shared/termux/extrakeys/ExtraKeysView;
 HSPLcom/termux/shared/termux/extrakeys/ExtraKeysView;-><init>(Landroid/content/Context;Landroid/util/AttributeSet;)V
 HSPLcom/termux/shared/termux/extrakeys/ExtraKeysView;->reload(Lcom/termux/shared/termux/extrakeys/ExtraKeysInfo;)V

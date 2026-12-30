@@ -673,6 +673,12 @@ public final class TermuxService extends Service implements AppShell.AppShellCli
         } catch (RejectedExecutionException e) {
             mPendingFileResults--;
             Logger.logStackTraceWithMessage(LOG_TAG, "File result writer rejected " + command.getCommandIdAndLabelLogString(), e);
+            if (command.isPluginExecutionCommand) {
+                command.resultConfig.resultDirectoryPath = null;
+                command.setStateFailed(com.termux.shared.errors.Errno.ERRNO_FAILED.getCode(),
+                    "File result writer queue is full; result could not be written to directory");
+                runDelivery(command, () -> TermuxPluginUtils.processPluginExecutionCommandError(this, LOG_TAG, command, true));
+            }
         }
     }
 

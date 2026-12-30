@@ -158,11 +158,18 @@ public class TermuxDocumentsProvider extends DocumentsProvider {
             if (options.outWidth <= 0 || options.outHeight <= 0 || !supportsThumbnail(options.outMimeType))
                 throw new FileNotFoundException("Cannot decode image: " + documentId);
 
-            double scale = Math.min(1, Math.min((double) sizeHint.x / options.outWidth, (double) sizeHint.y / options.outHeight));
+            final int maxTargetWidth = Math.min(sizeHint.x, 1024);
+            final int maxTargetHeight = Math.min(sizeHint.y, 1024);
+            double scale = Math.min(1.0, Math.min((double) maxTargetWidth / options.outWidth, (double) maxTargetHeight / options.outHeight));
             width = Math.max(1, (int) Math.round(options.outWidth * scale));
             height = Math.max(1, (int) Math.round(options.outHeight * scale));
+            int sampleSize = Math.max(1, Integer.highestOneBit((int) (1.0 / scale)));
+            while (((long) (options.outWidth / sampleSize) * (options.outHeight / sampleSize)) > 4_000_000L
+                    && sampleSize < (1 << 20)) {
+                sampleSize <<= 1;
+            }
             options.inJustDecodeBounds = false;
-            options.inSampleSize = Integer.highestOneBit((int) (1 / scale));
+            options.inSampleSize = sampleSize;
             if (signal != null) signal.throwIfCanceled();
             image = BitmapFactory.decodeFileDescriptor(source.getFileDescriptor(), null, options);
         } catch (IOException e) {

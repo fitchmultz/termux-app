@@ -51,7 +51,9 @@ public final class ExtraKeysActivity extends AppCompatActivity {
     private static volatile Executor sSaveExecutor = DEFAULT_SAVE_EXECUTOR;
 
     private ExtraKeysLayout layout;
+    private LinearLayout editorBody;
     private LinearLayout rows;
+    private Button cancelButton;
     private Button saveButton;
     private String initial;
     private String fileLayout;
@@ -188,14 +190,14 @@ public final class ExtraKeysActivity extends AppCompatActivity {
         });
         ViewCompat.requestApplyInsets(screen);
         ScrollView scroll = new ScrollView(this);
-        LinearLayout body = column();
-        body.setPadding(0, 0, 0, 0);
+        editorBody = column();
+        editorBody.setPadding(0, 0, 0, 0);
         TextView help = new TextView(this);
         help.setText(R.string.controls_instructions);
-        body.addView(help);
+        editorBody.addView(help);
         rows = column();
         rows.setPadding(0, 0, 0, 0);
-        body.addView(rows);
+        editorBody.addView(rows);
         LinearLayout actions = new LinearLayout(this);
         actions.addView(button(getString(R.string.controls_add_row), v -> { layout.addRow(); changed(); }));
         actions.addView(button(getString(R.string.controls_reset), v -> showDialog(new AlertDialog.Builder(this)
@@ -206,11 +208,14 @@ public final class ExtraKeysActivity extends AppCompatActivity {
                     render();
                 } catch (JSONException e) { message(R.string.controls_invalid); }
             }).create())));
-        body.addView(actions);
-        scroll.addView(body);
+        editorBody.addView(actions);
+        scroll.addView(editorBody);
         screen.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
         LinearLayout finish = new LinearLayout(this);
-        finish.addView(button(getString(android.R.string.cancel), v -> finish()), new LinearLayout.LayoutParams(0, -2, 1));
+        cancelButton = button(getString(android.R.string.cancel), v -> {
+            if (!saveInFlight) finish();
+        });
+        finish.addView(cancelButton, new LinearLayout.LayoutParams(0, -2, 1));
         saveButton = button(getString(R.string.controls_save), v -> saveChanges());
         finish.addView(saveButton, new LinearLayout.LayoutParams(0, -2, 1));
         screen.addView(finish);
@@ -226,10 +231,28 @@ public final class ExtraKeysActivity extends AppCompatActivity {
         }
     }
 
+    private void setViewTreeEnabled(@Nullable View view, boolean enabled) {
+        if (view == null) return;
+        view.setEnabled(enabled);
+        if (view instanceof android.view.ViewGroup group) {
+            for (int i = 0; i < group.getChildCount(); i++) {
+                setViewTreeEnabled(group.getChildAt(i), enabled);
+            }
+        }
+    }
+
+    private void setEditorControlsEnabled(boolean enabled) {
+        setViewTreeEnabled(editorBody, enabled);
+        if (cancelButton != null) cancelButton.setEnabled(enabled);
+        if (saveButton != null) saveButton.setEnabled(enabled);
+    }
+
     private void saveChanges() {
         if (saveInFlight || layout == null) return;
         saveInFlight = true;
-        if (saveButton != null) saveButton.setEnabled(false);
+        dismissActiveDialog();
+        setEditorControlsEnabled(false);
+        discardChanges.setEnabled(true);
         final boolean clearOverride = useFile;
         final String snapshot = clearOverride ? null : layout.prunedJson();
         final Context appContext = getApplicationContext();
@@ -247,7 +270,8 @@ public final class ExtraKeysActivity extends AppCompatActivity {
             mainExecutor.execute(() -> {
                 saveInFlight = false;
                 if (isFinishing() || isDestroyed()) return;
-                if (saveButton != null) saveButton.setEnabled(true);
+                setEditorControlsEnabled(true);
+                discardChanges.setEnabled(useFile || !layout.json().equals(initial));
                 if (finalSaved) {
                     if (!clearOverride && layout != null) {
                         layout.pruneEmptyRows();
@@ -484,6 +508,7 @@ public final class ExtraKeysActivity extends AppCompatActivity {
 
     private final OnBackPressedCallback discardChanges = new OnBackPressedCallback(false) {
         @Override public void handleOnBackPressed() {
+            if (saveInFlight) return;
             showDialog(new AlertDialog.Builder(ExtraKeysActivity.this).setMessage(R.string.controls_discard)
                 .setNegativeButton(android.R.string.cancel, null)
                 .setPositiveButton(R.string.controls_discard_action, (d, w) -> finish()).create());
