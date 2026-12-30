@@ -67,12 +67,18 @@ public class LocalServerSocket implements Closeable {
         if (path == null || path.isEmpty()) {
             return LocalSocketErrno.ERRNO_SERVER_SOCKET_PATH_NULL_OR_EMPTY.getError(mLocalSocketRunConfig.getTitle());
         }
-        if (!mLocalSocketRunConfig.isAbstractNamespaceSocket()) {
+
+        boolean isAbstract = mLocalSocketRunConfig.isAbstractNamespaceSocket();
+        if (!isAbstract) {
+            if (!path.startsWith("/")) {
+                return LocalSocketErrno.ERRNO_SERVER_SOCKET_PATH_NOT_ABSOLUTE.getError(mLocalSocketRunConfig.getTitle(), path);
+            }
             path = FileUtils.getCanonicalPath(path, null);
         }
 
-        // Match JNI: reserve the last byte of sun_path before creating any directories.
-        if (path.getBytes(StandardCharsets.UTF_8).length >= 108) {
+        // Match JNI: abstract sockets may use all 108 bytes of sun_path; filesystem paths reserve 1 byte for NUL.
+        int maxPathBytes = isAbstract ? 108 : 107;
+        if (path.getBytes(StandardCharsets.UTF_8).length > maxPathBytes) {
             return LocalSocketErrno.ERRNO_SERVER_SOCKET_PATH_TOO_LONG.getError(mLocalSocketRunConfig.getTitle(), path);
         }
 
@@ -84,9 +90,7 @@ public class LocalServerSocket implements Closeable {
         Error error;
 
         // If server socket is not in abstract namespace
-        if (!mLocalSocketRunConfig.isAbstractNamespaceSocket()) {
-            if (!path.startsWith("/"))
-                return LocalSocketErrno.ERRNO_SERVER_SOCKET_PATH_NOT_ABSOLUTE.getError(mLocalSocketRunConfig.getTitle(), path);
+        if (!isAbstract) {
 
             // Create the server socket file parent directory and set SERVER_SOCKET_PARENT_DIRECTORY_PERMISSIONS if missing
             String socketParentPath = new File(path).getParent();
@@ -127,6 +131,7 @@ public class LocalServerSocket implements Closeable {
         } catch (RuntimeException | OutOfMemoryError e) {
             mLocalSocketRunConfig.setFD(-1);
             LocalSocketManager.closeSocket(mLogTitle, fd);
+            deleteServerSocketFile();
             mClientSocketListener = null;
             return LocalSocketErrno.ERRNO_CREATE_SERVER_SOCKET_FAILED.getError(
                 e, mLocalSocketRunConfig.getTitle(), e.getMessage());
@@ -139,12 +144,9 @@ public class LocalServerSocket implements Closeable {
     public synchronized Error stop() {
         Logger.logDebug(LOG_TAG, "stop");
 
-
-        Error error = closeServerSocket(false);
-        if (error != null)
-            return error;
-
-        return deleteServerSocketFile();
+        Error closeError = closeServerSocket(false);
+        Error deleteError = deleteServerSocketFile();
+        return closeError != null ? closeError : deleteError;
     }
 
     /** Close server socket. */

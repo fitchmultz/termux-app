@@ -11,6 +11,7 @@ import com.termux.shared.errors.Error;
 import com.termux.shared.android.AndroidUtils;
 
 import java.nio.charset.Charset;
+import java.util.function.Function;
 
 /**
  * Catches uncaught exceptions and logs them.
@@ -21,24 +22,28 @@ public class CrashHandler implements Thread.UncaughtExceptionHandler {
     private final CrashHandlerClient mCrashHandlerClient;
     private final Thread.UncaughtExceptionHandler mDefaultUEH;
     private final boolean mIsDefaultHandler;
+    private final Function<Context, String> mDeviceInfoProvider;
 
     private static final String LOG_TAG = "CrashUtils";
+    private static final ThreadLocal<Boolean> HANDLING_CRASH = new ThreadLocal<>();
 
     private CrashHandler(@NonNull final Context context, @NonNull final CrashHandlerClient crashHandlerClient,
                          boolean isDefaultHandler) {
+        this(context, crashHandlerClient, isDefaultHandler, AndroidUtils::getDeviceInfoMarkdownString);
+    }
+
+    CrashHandler(@NonNull final Context context, @NonNull final CrashHandlerClient crashHandlerClient,
+                 boolean isDefaultHandler, @NonNull final Function<Context, String> deviceInfoProvider) {
         mContext = context;
         mCrashHandlerClient = crashHandlerClient;
         mDefaultUEH = Thread.getDefaultUncaughtExceptionHandler();
         mIsDefaultHandler = isDefaultHandler;
+        mDeviceInfoProvider = deviceInfoProvider;
     }
 
+    @Override
     public void uncaughtException(@NonNull Thread thread, @NonNull Throwable throwable) {
-        Logger.logInfo(LOG_TAG, "uncaughtException() for " + thread +  ": " + throwable.getMessage());
-        logCrash(thread, throwable);
-
-        // Don't stop the app if not on the main thread
-        if (mIsDefaultHandler)
-            mDefaultUEH.uncaughtException(thread, throwable);
+        handleCrash(thread, throwable, true);
     }
 
     /**
@@ -75,14 +80,30 @@ public class CrashHandler implements Thread.UncaughtExceptionHandler {
     public static void logCrash(@NonNull Context context,
                                 @NonNull CrashHandlerClient crashHandlerClient,
                                 @NonNull Thread thread,  @NonNull Throwable throwable) {
-        Logger.logInfo(LOG_TAG, "logCrash() for " + thread +  ": " + throwable.getMessage());
         new CrashHandler(context, crashHandlerClient, false).logCrash(thread, throwable);
     }
 
     public void logCrash(@NonNull Thread thread, @NonNull Throwable throwable) {
-        if (!mCrashHandlerClient.onPreLogCrash(mContext, thread, throwable)) {
-            logCrashToFile(mContext, mCrashHandlerClient, thread, throwable);
-            mCrashHandlerClient.onPostLogCrash(mContext, thread, throwable);
+        handleCrash(thread, throwable, false);
+    }
+
+    private void handleCrash(Thread thread, Throwable throwable, boolean uncaught) {
+        if (Boolean.TRUE.equals(HANDLING_CRASH.get())) return;
+        try {
+            HANDLING_CRASH.set(true);
+            if (!mCrashHandlerClient.onPreLogCrash(mContext, thread, throwable)) {
+                logCrashToFile(mContext, mCrashHandlerClient, thread, throwable);
+                mCrashHandlerClient.onPostLogCrash(mContext, thread, throwable);
+            }
+        } catch (Throwable ignored) {
+            // Crash reporting must not prevent the original exception from reaching the default handler.
+        } finally {
+            try {
+                if (uncaught && mIsDefaultHandler && mDefaultUEH != null)
+                    mDefaultUEH.uncaughtException(thread, throwable);
+            } finally {
+                HANDLING_CRASH.remove();
+            }
         }
     }
 
@@ -94,24 +115,48 @@ public class CrashHandler implements Thread.UncaughtExceptionHandler {
         reportString.append("## Crash Details\n");
         reportString.append("\n").append(MarkdownUtils.getSingleLineMarkdownStringEntry("Crash Thread", thread.toString(), "-"));
         reportString.append("\n").append(MarkdownUtils.getSingleLineMarkdownStringEntry("Crash Timestamp", AndroidUtils.getCurrentMilliSecondUTCTimeStamp(), "-"));
-        reportString.append("\n\n").append(MarkdownUtils.getMultiLineMarkdownStringEntry("Crash Message", throwable.getMessage(), "-"));
-        reportString.append("\n\n").append(Logger.getStackTracesMarkdownString("Stacktrace", Logger.getStackTracesStringArray(throwable)));
 
-        String appInfoMarkdownString = crashHandlerClient.getAppInfoMarkdownString(context);
-        if (appInfoMarkdownString != null && !appInfoMarkdownString.isEmpty())
-            reportString.append("\n\n").append(appInfoMarkdownString);
-
-        reportString.append("\n\n").append(AndroidUtils.getDeviceInfoMarkdownString(context));
-
-        // Log report string to logcat
-        Logger.logError(reportString.toString());
-
-        // Write report string to crash log file
-        Error error = FileUtils.writeTextToFile("crash log", crashHandlerClient.getCrashLogFilePath(context),
-                        Charset.defaultCharset(), reportString.toString(), false);
-        if (error != null) {
-            Logger.logErrorExtended(LOG_TAG, error.toString());
+        boolean collectDiagnostics = canCollectDiagnostics(throwable);
+        try {
+            reportString.append("\n\n").append(MarkdownUtils.getMultiLineMarkdownStringEntry("Crash Message", throwable.getMessage(), "-"));
+            reportString.append("\n\n").append(Logger.getStackTracesMarkdownString("Stacktrace", Logger.getStackTracesStringArray(throwable)));
+        } catch (Throwable failure) {
+            reportString.append("\n\n").append(throwable.getClass().getName()).append(" (stacktrace unavailable)");
+            collectDiagnostics &= canCollectDiagnostics(failure);
         }
+
+        if (collectDiagnostics) {
+            try {
+                String appInfo = crashHandlerClient.getAppInfoMarkdownString(context);
+                if (appInfo != null && !appInfo.isEmpty())
+                    reportString.append("\n\n").append(appInfo);
+            } catch (Throwable failure) {
+                collectDiagnostics = canCollectDiagnostics(failure);
+            }
+        }
+
+        if (collectDiagnostics) {
+            try {
+                reportString.append("\n\n").append(mDeviceInfoProvider.apply(context));
+            } catch (Throwable ignored) {
+                // Device diagnostics are optional, including if the getprop process cannot start.
+            }
+        }
+
+        String report = reportString.toString();
+        try {
+            Logger.logErrorExtended(LOG_TAG, report);
+        } finally {
+            Error error = FileUtils.writeTextToFile("crash log", crashHandlerClient.getCrashLogFilePath(context),
+                Charset.defaultCharset(), report, false);
+            if (error != null) {
+                Logger.logErrorExtended(LOG_TAG, error.toString());
+            }
+        }
+    }
+
+    private static boolean canCollectDiagnostics(Throwable throwable) {
+        return !(throwable instanceof OutOfMemoryError || throwable instanceof StackOverflowError);
     }
 
     public interface CrashHandlerClient {

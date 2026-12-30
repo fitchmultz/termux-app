@@ -8,13 +8,13 @@ import com.termux.shared.logger.Logger;
 
 import java.util.Arrays;
 import java.util.Collections;
-import java.util.HashMap;
 import java.util.List;
+import java.util.concurrent.ConcurrentHashMap;
 
 /** The {@link Class} that defines error messages and codes. */
 public class Errno {
 
-    private static final HashMap<String, Errno> map = new HashMap<>();
+    private static final ConcurrentHashMap<String, Errno> map = new ConcurrentHashMap<>();
 
     public static final String TYPE = "Error";
 

@@ -72,7 +72,6 @@ public class ReportActivity extends AppCompatActivity {
 
     private ReportInfo mReportInfo;
     private String mReportInfoFilePath;
-    private Bundle mBundle;
     private final ActivityResultLauncher<Intent> mStorageSettings = registerForActivityResult(
         new ActivityResultContracts.StartActivityForResult(), result -> {
             // All-files access settings do not return a grant result. Recheck without prompting again.
@@ -100,15 +99,9 @@ public class ReportActivity extends AppCompatActivity {
             setSupportActionBar(toolbar);
         }
 
-        mBundle = null;
         Intent intent = getIntent();
-        if (intent != null)
-            mBundle = intent.getExtras();
-        else if (savedInstanceState != null)
-            mBundle = savedInstanceState;
-
-        updateUI();
-
+        Bundle extras = intent == null ? null : intent.getExtras();
+        updateUI(extras == null ? savedInstanceState : extras);
     }
 
     @Override
@@ -119,23 +112,26 @@ public class ReportActivity extends AppCompatActivity {
         setIntent(intent);
 
         if (intent != null) {
-            deleteReportInfoFile(this, mReportInfoFilePath);
-            mBundle = intent.getExtras();
-            updateUI();
+            String previousPath = mReportInfoFilePath;
+            String incomingPath = intent.getStringExtra(EXTRA_REPORT_INFO_OBJECT_FILE_PATH);
+            if (previousPath != null && (incomingPath == null ||
+                !FileUtils.getCanonicalPath(previousPath, null).equals(FileUtils.getCanonicalPath(incomingPath, null)))) {
+                deleteReportInfoFile(this, previousPath);
+            }
+            updateUI(intent.getExtras());
         }
     }
 
-    private void updateUI() {
-
-        if (mBundle == null) {
-            finish(); return;
-        }
-
+    private void updateUI(Bundle extras) {
         mReportInfo = null;
         mReportInfoFilePath = null;
 
-        if (mBundle.containsKey(EXTRA_REPORT_INFO_OBJECT_FILE_PATH)) {
-            mReportInfoFilePath = mBundle.getString(EXTRA_REPORT_INFO_OBJECT_FILE_PATH);
+        if (extras == null) {
+            finish(); return;
+        }
+
+        if (extras.containsKey(EXTRA_REPORT_INFO_OBJECT_FILE_PATH)) {
+            mReportInfoFilePath = extras.getString(EXTRA_REPORT_INFO_OBJECT_FILE_PATH);
             Logger.logVerbose(LOG_TAG, ReportInfo.class.getSimpleName() + " serialized object will be read from file at path \"" + mReportInfoFilePath + "\"");
             if (mReportInfoFilePath != null) {
                 try {
@@ -154,7 +150,7 @@ public class ReportActivity extends AppCompatActivity {
                 }
             }
         } else {
-            mReportInfo = mBundle.getSerializable(EXTRA_REPORT_INFO_OBJECT, ReportInfo.class);
+            mReportInfo = extras.getSerializable(EXTRA_REPORT_INFO_OBJECT, ReportInfo.class);
         }
 
         if (mReportInfo == null) {
@@ -190,9 +186,9 @@ public class ReportActivity extends AppCompatActivity {
     @Override
     public void onSaveInstanceState(@NonNull Bundle outState) {
         super.onSaveInstanceState(outState);
-        if (mBundle.containsKey(EXTRA_REPORT_INFO_OBJECT_FILE_PATH)) {
+        if (mReportInfoFilePath != null) {
             outState.putString(EXTRA_REPORT_INFO_OBJECT_FILE_PATH, mReportInfoFilePath);
-        } else {
+        } else if (mReportInfo != null) {
             outState.putSerializable(EXTRA_REPORT_INFO_OBJECT, mReportInfo);
         }
     }
@@ -208,6 +204,7 @@ public class ReportActivity extends AppCompatActivity {
 
     @Override
     public boolean onCreateOptionsMenu(final Menu menu) {
+        if (mReportInfo == null) return false;
         final MenuInflater inflater = getMenuInflater();
         inflater.inflate(R.menu.menu_report, menu);
 
@@ -222,6 +219,7 @@ public class ReportActivity extends AppCompatActivity {
 
     @Override
     public boolean onOptionsItemSelected(final MenuItem item) {
+        if (mReportInfo == null) return false;
         int id = item.getItemId();
         if (id == R.id.menu_item_share_report) {
             ShareUtils.shareText(this, getString(R.string.title_report_text), ReportInfo.getReportInfoMarkdownString(mReportInfo));
@@ -235,6 +233,7 @@ public class ReportActivity extends AppCompatActivity {
     }
 
     private void saveReport(ActivityResultLauncher<Intent> storageSettingsLauncher) {
+        if (mReportInfo == null) return;
         ShareUtils.saveTextToFile(this, mReportInfo.reportSaveFileLabel, mReportInfo.reportSaveFilePath,
             ReportInfo.getReportInfoMarkdownString(mReportInfo), true, storageSettingsLauncher);
     }
@@ -292,12 +291,27 @@ public class ReportActivity extends AppCompatActivity {
     public static NewInstanceResult newInstance(@NonNull final Context context, @NonNull final ReportInfo reportInfo) {
 
         long size = DataUtils.getSerializedSize(reportInfo);
+        if (size < 0) {
+            Logger.logError(LOG_TAG, "Could not serialize report \"" + reportInfo.reportTitle + "\"");
+            return new NewInstanceResult(null, null);
+        }
         if (size > DataUtils.TRANSACTION_SIZE_LIMIT_IN_BYTES) {
             String reportInfoDirectoryPath = getReportInfoDirectoryPath(context);
-            String reportInfoFilePath = reportInfoDirectoryPath + "/" + CACHE_FILE_BASENAME_PREFIX + reportInfo.reportTimestamp;
+            String timestamp = reportInfo.reportTimestamp.replaceAll("[^A-Za-z0-9._-]", "_");
+            String reportInfoFilePath;
+            try {
+                Path directory = Files.createDirectories(Path.of(reportInfoDirectoryPath));
+                reportInfoFilePath = Files.createTempFile(directory,
+                    CACHE_FILE_BASENAME_PREFIX + timestamp + "-", null).toString();
+            } catch (IOException e) {
+                Logger.logStackTraceWithMessage(LOG_TAG, "Could not create report cache file", e);
+                Logger.showToast(context, e.getMessage(), true);
+                return new NewInstanceResult(null, null);
+            }
             Logger.logVerbose(LOG_TAG, reportInfo.reportTitle + " " + ReportInfo.class.getSimpleName() + " serialized object size " + size + " is greater than " + DataUtils.TRANSACTION_SIZE_LIMIT_IN_BYTES + " and it will be written to file at path \"" + reportInfoFilePath + "\"");
             Error error = FileUtils.writeSerializableObjectToFile(ReportInfo.class.getSimpleName(), reportInfoFilePath, reportInfo);
             if (error != null) {
+                deleteReportInfoFile(context, reportInfoFilePath);
                 Logger.logErrorExtended(LOG_TAG, error.toString());
                 Logger.showToast(context, Error.getMinimalErrorString(error), true);
                 return new NewInstanceResult(null, null);

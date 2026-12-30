@@ -10,6 +10,7 @@ import androidx.annotation.NonNull;
 
 import com.termux.shared.R;
 import com.termux.shared.data.DataUtils;
+import com.termux.shared.markdown.MarkdownUtils;
 
 import java.io.PrintWriter;
 import java.io.StringWriter;
@@ -34,8 +35,7 @@ public class Logger {
      * The maximum size of the log entry payload that can be written to the logger. An attempt to
      * write more than this amount will result in a truncated log entry.
      *
-     * The limit is 4068 but this includes log tag and log level prefix "D/" before log tag and ": "
-     * suffix after it.
+     * The limit includes the priority byte and the NUL-terminated tag and message.
      *
      * #define LOGGER_ENTRY_MAX_PAYLOAD 4068
      * https://cs.android.com/android/_/android/platform/system/core/+/android10-release:liblog/include/log/log_read.h;l=127
@@ -70,34 +70,66 @@ public class Logger {
         if (!isEnabled(logPriority) || message == null || message.isEmpty()) return;
 
         String fullTag = getFullTag(tag);
-        // Allow for the "(xx/xx)" prefix and the "D/" and ": " around the tag.
-        int maxEntrySize = LOGGER_ENTRY_MAX_PAYLOAD - 8 - fullTag.length() - 4;
-        if (message.length() <= maxEntrySize || maxEntrySize <= 0) {
+        int maxEntrySize = LOGGER_ENTRY_MAX_PAYLOAD - 3;
+        for (int i = 0; i < fullTag.length() && maxEntrySize > 0;) {
+            int codePoint = fullTag.codePointAt(i);
+            maxEntrySize -= logUtf8Width(codePoint);
+            i += Character.charCount(codePoint);
+        }
+        if (maxEntrySize <= 0 || getLogEntryEnd(message, 0, maxEntrySize) == message.length()) {
             Log.println(logPriority, fullTag, message);
             return;
         }
 
-        List<String> parts = new ArrayList<>();
-        int start = 0;
-        while (message.length() - start > maxEntrySize) {
-            int end = start + maxEntrySize;
-            for (int i = end; i >= start; i--) {
-                if (message.charAt(i) == '\n') {
-                    end = i + 1;
-                    break;
+        List<Integer> partEnds = new ArrayList<>();
+        for (int totalDigits = 1;;) {
+            partEnds.clear();
+            int start = 0;
+            while (start < message.length()) {
+                int partDigits = Integer.toString(partEnds.size() + 1).length();
+                // "(part/total)\n" contains four non-digit ASCII bytes.
+                int end = getLogEntryEnd(message, start, maxEntrySize - 4 - partDigits - totalDigits);
+                if (end == start) {
+                    // An exceptionally long tag can leave no room for a framed entry.
+                    Log.println(logPriority, fullTag, message);
+                    return;
                 }
+                partEnds.add(end);
+                start = end;
             }
-            parts.add(message.substring(start, end));
-            start = end;
+            int neededDigits = Integer.toString(partEnds.size()).length();
+            if (neededDigits <= totalDigits) break;
+            totalDigits = neededDigits;
         }
-        if (start < message.length()) parts.add(message.substring(start));
 
-        for (int i = 0; i < parts.size(); i++) {
-            String prefix = parts.size() > 1 ? "(" + (i + 1) + "/" + parts.size() + ")\n" : "";
-            Log.println(logPriority, fullTag, prefix + parts.get(i));
+        int start = 0;
+        for (int i = 0; i < partEnds.size(); i++) {
+            int end = partEnds.get(i);
+            Log.println(logPriority, fullTag, "(" + (i + 1) + "/" + partEnds.size() + ")\n" +
+                message.substring(start, end));
+            start = end;
         }
     }
 
+    private static int getLogEntryEnd(String message, int start, int budget) {
+        int end = start;
+        int lastNewline = -1;
+        while (end < message.length()) {
+            int codePoint = message.codePointAt(end);
+            budget -= logUtf8Width(codePoint);
+            if (budget < 0) break;
+            if (codePoint == '\n') lastNewline = end;
+            end += Character.charCount(codePoint);
+        }
+        return end < message.length() && lastNewline >= start ? lastNewline + 1 : end;
+    }
+
+    private static int logUtf8Width(int codePoint) {
+        // Log's JNI encoder uses four bytes for supplementary characters and two for NUL.
+        if (codePoint != 0 && codePoint < 0x80) return 1;
+        if (codePoint < 0x800) return 2;
+        return codePoint < 0x10000 ? 3 : 4;
+    }
 
 
     public static void logError(String tag, String message) {
@@ -331,40 +363,34 @@ public class Logger {
 
 
     public static String getStackTracesString(String label, String[] stackTraceStringArray) {
-        if (label == null) label = "StackTraces:";
-        StringBuilder stackTracesString = new StringBuilder(label);
-
-        if (stackTraceStringArray == null || stackTraceStringArray.length == 0) {
-            stackTracesString.append(" -");
-        } else {
-            for (int i = 0; i != stackTraceStringArray.length; i++) {
-                if (stackTraceStringArray.length > 1)
-                    stackTracesString.append("\n\nStacktrace ").append(i + 1);
-
-                stackTracesString.append("\n```\n").append(stackTraceStringArray[i]).append("\n```\n");
-            }
-        }
-
-        return stackTracesString.toString();
+        return formatStackTraces(label == null ? "StackTraces:" : label, stackTraceStringArray, false);
     }
 
     public static String getStackTracesMarkdownString(String label, String[] stackTraceStringArray) {
-        if (label == null) label = "StackTraces";
-        StringBuilder stackTracesString = new StringBuilder("### " + label);
+        return formatStackTraces("### " + (label == null ? "StackTraces" : label), stackTraceStringArray, true);
+    }
 
-        if (stackTraceStringArray == null || stackTraceStringArray.length == 0) {
-            stackTracesString.append("\n\n`-`");
+    private static String formatStackTraces(String label, String[] traces, boolean markdown) {
+        StringBuilder stackTracesString = new StringBuilder(label);
+        int count = 0;
+        if (traces != null) {
+            for (String trace : traces)
+                if (trace != null) count++;
+        }
+        if (count == 0) {
+            stackTracesString.append(markdown ? "\n\n`-`" : " -");
         } else {
-            for (int i = 0; i != stackTraceStringArray.length; i++) {
-                if (stackTraceStringArray.length > 1)
-                    stackTracesString.append("\n\n\n#### Stacktrace ").append(i + 1);
-
-                stackTracesString.append("\n\n```\n").append(stackTraceStringArray[i]).append("\n```");
+            int index = 0;
+            for (String trace : traces) {
+                if (trace == null) continue;
+                if (count > 1)
+                    stackTracesString.append(markdown ? "\n\n\n#### Stacktrace " : "\n\nStacktrace ").append(++index);
+                stackTracesString.append(markdown ? "\n\n" : "\n")
+                    .append(MarkdownUtils.getMarkdownCodeForString(trace, true));
+                if (!markdown) stackTracesString.append('\n');
             }
         }
-
-        stackTracesString.append("\n##\n");
-
+        if (markdown) stackTracesString.append("\n##\n");
         return stackTracesString.toString();
     }
 

@@ -52,6 +52,7 @@ public class LocalSocketManager {
      */
     protected enum State { STOPPED, RUNNING, CLOSED }
     protected volatile State mState = State.STOPPED;
+    private boolean mStopCleanupPending;
 
 
     /**
@@ -101,11 +102,13 @@ public class LocalSocketManager {
      * Stop the {@link LocalServerSocket} and stop listening for new {@link LocalClientSocket}.
      */
     public synchronized Error stop() {
-        if (mState == State.RUNNING) {
+        if (mState == State.RUNNING || (mState == State.CLOSED && mStopCleanupPending)) {
             if (Logger.getLogLevel() >= Logger.LOG_LEVEL_DEBUG)
                 Logger.logDebugExtended(LOG_TAG, "stop\n" + mLocalSocketRunConfig);
             mState = State.CLOSED;
-            return mServerSocket.stop();
+            Error error = mServerSocket.stop();
+            mStopCleanupPending = (error != null);
+            return error;
         }
         return null;
     }
@@ -354,7 +357,12 @@ public class LocalSocketManager {
     }
 
     public void onDisallowedClientConnected(@NonNull LocalClientSocket clientSocket, @NonNull Error error) {
-        mLocalSocketManagerClient.onDisallowedClientConnected(this, clientSocket, error);
+        try {
+            mLocalSocketManagerClient.onDisallowedClientConnected(this, clientSocket, error);
+        } catch (RuntimeException e) {
+            // A failed notification must not terminate or stall the listener thread.
+            Logger.logStackTraceWithMessage(LOG_TAG, "Disallowed client connection callback failed", e);
+        }
     }
 
     /** Takes ownership even on setup or dispatch failure. Only a started worker inherits the socket. */

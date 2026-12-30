@@ -48,6 +48,8 @@ public class ActivityUtils {
         }
 
         try {
+            if (!(context instanceof Activity) && (intent.getFlags() & Intent.FLAG_ACTIVITY_NEW_TASK) == 0)
+                intent = new Intent(intent).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             context.startActivity(intent);
         } catch (Exception e) {
             error = ActivityErrno.ERRNO_START_ACTIVITY_FAILED_WITH_EXCEPTION.getError(e, activityName, e.getMessage());
@@ -82,9 +84,8 @@ public class ActivityUtils {
      * @param context The context for operations. It must be an instance of {@link Activity} or
      *               {@link AppCompatActivity}. It is ignored if {@code activityResultLauncher}
      *                is not {@code null}.
-     * @param requestCode The request code to use while sending intent. This must be >= 0, otherwise
-     *                    exception will be raised. This is ignored if {@code activityResultLauncher}
-     *                    is {@code null}.
+     * @param requestCode The request code for the legacy API. It must be in [0, 65535] and is
+     *                    ignored if {@code activityResultLauncher} is not {@code null}.
      * @param intent The {@link Intent} to send to start the activity.
      * @param logErrorMessage If an error message should be logged if failed to start activity.
      * @param showErrorMessage If an error message toast should be shown if failed to start activity
@@ -106,6 +107,13 @@ public class ActivityUtils {
             if (activityResultLauncher != null) {
                 activityResultLauncher.launch(intent);
             } else {
+                if (requestCode < 0 || requestCode > 0xFFFF) {
+                    error = ActivityErrno.ERRNO_START_ACTIVITY_FOR_RESULT_FAILED_WITH_EXCEPTION.getError(
+                        activityName, "Request code must be between 0 and 65535: " + requestCode);
+                    if (logErrorMessage)
+                        error.logErrorAndShowToast(showErrorMessage ? context : null, LOG_TAG);
+                    return error;
+                }
                 if (context == null) {
                     error = ActivityErrno.ERRNO_STARTING_ACTIVITY_WITH_NULL_CONTEXT.getError(activityName);
                     if (logErrorMessage)

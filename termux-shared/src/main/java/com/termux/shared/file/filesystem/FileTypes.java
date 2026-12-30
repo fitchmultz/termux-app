@@ -50,9 +50,11 @@ public class FileTypes {
             if (OsConstants.S_ISBLK(mode)) return FileType.BLOCK;
             return FileType.UNKNOWN;
         } catch (Exception e) {
-            if (!(e instanceof ErrnoException cause && cause.errno == OsConstants.ENOENT))
-                Logger.logError("Failed to get file type for file at path \"" + filePath + "\": " + e.getMessage());
-            return FileType.NO_EXIST;
+            if (e instanceof ErrnoException cause &&
+                (cause.errno == OsConstants.ENOENT || cause.errno == OsConstants.ENOTDIR))
+                return FileType.NO_EXIST;
+            Logger.logError("Failed to get file type for file at path \"" + filePath + "\": " + e.getMessage());
+            return FileType.UNKNOWN;
         }
     }
 

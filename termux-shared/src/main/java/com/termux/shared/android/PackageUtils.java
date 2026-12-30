@@ -9,6 +9,7 @@ import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.Signature;
+import android.os.Process;
 import android.os.UserHandle;
 import android.os.UserManager;
 
@@ -440,7 +441,7 @@ public class PackageUtils {
      * Get the {@code SHA-256 digest} of signing certificate for the package associated with the {@code context}.
      *
      * @param context The {@link Context} for the package.
-     * @return Returns the {@code SHA-256 digest}. This will be {@code null} if an exception is raised.
+     * @return Returns the {@code SHA-256 digest}, or {@code null} if there is no unambiguous signer.
      */
     @Nullable
     public static String getSigningCertificateSHA256DigestForPackage(@NonNull final Context context) {
@@ -452,17 +453,17 @@ public class PackageUtils {
      *
      * @param context The {@link Context} for operations.
      * @param packageName The package name of the package.
-     * @return Returns the {@code SHA-256 digest}. This will be {@code null} if an exception is raised.
+     * @return Returns the {@code SHA-256 digest}, or {@code null} if there is no unambiguous signer.
      */
     @Nullable
     public static String getSigningCertificateSHA256DigestForPackage(@NonNull final Context context, @NonNull final String packageName) {
         try {
             PackageInfo packageInfo = getPackageInfoForPackage(context, packageName, PackageManager.GET_SIGNING_CERTIFICATES);
-            if (packageInfo == null || packageInfo.signingInfo == null) return null;
+            if (packageInfo == null || packageInfo.signingInfo == null ||
+                packageInfo.signingInfo.hasMultipleSigners()) return null;
             // Preserve GET_SIGNATURES identity across key rotation: the oldest certificate in the lineage.
-            Signature[] certificates = packageInfo.signingInfo.hasMultipleSigners()
-                ? packageInfo.signingInfo.getApkContentsSigners() : packageInfo.signingInfo.getSigningCertificateHistory();
-            if (certificates == null || certificates.length == 0) return null;
+            Signature[] certificates = packageInfo.signingInfo.getSigningCertificateHistory();
+            if (certificates == null || certificates.length == 0 || certificates[0] == null) return null;
             return DataUtils.bytesToHex(MessageDigest.getInstance("SHA-256").digest(certificates[0].toByteArray()));
         } catch (final Exception e) {
             return null;
@@ -479,21 +480,31 @@ public class PackageUtils {
      */
     @Nullable
     public static Long getUserIdForPackage(@NonNull Context context) {
-        UserManager userManager = (UserManager) context.getSystemService(Context.USER_SERVICE);
-        if (userManager == null) return null;
-        return userManager.getSerialNumberForUser(UserHandle.getUserHandleForUid(getUidForPackage(context)));
+        UserManager userManager = context.getSystemService(UserManager.class);
+        return userManager == null ? null :
+            getUserSerialNumber(userManager, UserHandle.getUserHandleForUid(getUidForPackage(context)));
+    }
+
+    @Nullable
+    private static Long getUserSerialNumber(UserManager userManager, UserHandle user) {
+        long serial = userManager.getSerialNumberForUser(user);
+        return serial < 0 ? null : serial;
     }
 
     /**
-     * Check if the current user is the primary user. This is done by checking if the the serial
-     * number for the current user equals 0.
+     * Check if the context belongs to the system user (the primary user on this device).
      *
      * @param context The {@link Context} for operations.
-     * @return Returns {@code true} if the current user is the primary user, otherwise [@code false}.
+     * @return Returns {@code true} if the current user is the primary user, otherwise {@code false}.
      */
     public static boolean isCurrentUserThePrimaryUser(@NonNull Context context) {
-        Long userId = getUserIdForPackage(context);
-        return userId != null && userId == 0;
+        UserManager userManager = context.getSystemService(UserManager.class);
+        if (userManager == null) return false;
+        UserHandle user = UserHandle.getUserHandleForUid(getUidForPackage(context));
+        Long serial = getUserSerialNumber(userManager, user);
+        if (serial == null) return false;
+        // For target SDK 28, isSystemUser() refers to the process user rather than a foreign context.
+        return user.equals(Process.myUserHandle()) ? userManager.isSystemUser() : serial == 0;
     }
 
     /**
@@ -530,18 +541,20 @@ public class PackageUtils {
      * @return Returns the process if found and running, otherwise {@code null}.
      */
     @Nullable
-    public static String getPackagePID(final Context context, String packageName) {
-        ActivityManager activityManager = (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
-        if (activityManager != null) {
+    public static String getPackagePID(@Nullable final Context context, @Nullable String packageName) {
+        if (context == null || packageName == null) return null;
+        try {
+            ActivityManager activityManager = context.getSystemService(ActivityManager.class);
+            if (activityManager == null) return null;
             List<ActivityManager.RunningAppProcessInfo> processInfos = activityManager.getRunningAppProcesses();
             if (processInfos != null) {
-                ActivityManager.RunningAppProcessInfo processInfo;
-                for (int i = 0; i < processInfos.size(); i++) {
-                    processInfo = processInfos.get(i);
-                    if (processInfo.processName.equals(packageName))
+                for (ActivityManager.RunningAppProcessInfo processInfo : processInfos) {
+                    if (processInfo != null && packageName.equals(processInfo.processName))
                         return String.valueOf(processInfo.pid);
                 }
             }
+        } catch (Exception e) {
+            Logger.logStackTraceWithMessage(LOG_TAG, "Failed to get process ID for \"" + packageName + "\"", e);
         }
         return null;
     }
@@ -597,7 +610,7 @@ public class PackageUtils {
     public static String setComponentState(@NonNull final Context context, @NonNull String packageName,
                                            @NonNull String className, boolean newState, String toastString,
                                            boolean showErrorMessage) {
-        return setComponentState(context, packageName, className, newState, toastString, showErrorMessage, true);
+        return setComponentState(context, packageName, className, newState, toastString, true, showErrorMessage);
     }
 
     /**
@@ -609,8 +622,8 @@ public class PackageUtils {
      * @param className The {@link Class} name of the component.
      * @param newState If component should be enabled or disabled.
      * @param toastString If this is not {@code null} or empty, then a toast before setting state.
-     * @param showErrorMessage If an error message toast should be shown.
      * @param alwaysShowToast If toast should always be shown even if current state matches new state.
+     * @param showErrorMessage If an error message toast should be shown.
      * @return Returns the errmsg if failed to set state, otherwise {@code null}.
      */
     @Nullable
@@ -655,7 +668,7 @@ public class PackageUtils {
     }
 
     /**
-     * Check if state of a {@link ComponentName} is {@link PackageManager#COMPONENT_ENABLED_STATE_DISABLED}
+     * Check if a {@link ComponentName} is explicitly disabled
      * with a call to {@link PackageManager#getComponentEnabledSetting(ComponentName)}.
      *
      * @param context The {@link Context} for operations.
@@ -673,7 +686,12 @@ public class PackageUtils {
                 ComponentName componentName = new ComponentName(packageName, className);
                 // Will throw IllegalArgumentException: Unknown component: ComponentInfo{} if app
                 // for context is not installed or component does not exist.
-                return packageManager.getComponentEnabledSetting(componentName) == PackageManager.COMPONENT_ENABLED_STATE_DISABLED;
+                return switch (packageManager.getComponentEnabledSetting(componentName)) {
+                    case PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                         PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER,
+                         PackageManager.COMPONENT_ENABLED_STATE_DISABLED_UNTIL_USED -> true;
+                    default -> false;
+                };
             }
         } catch (final Exception e) {
             if (logErrorMessage)

@@ -3,7 +3,7 @@ package com.termux.shared.markdown;
 import android.content.Context;
 import android.graphics.Typeface;
 import android.text.Spanned;
-import android.text.style.AbsoluteSizeSpan;
+import android.text.style.RelativeSizeSpan;
 import android.text.style.BackgroundColorSpan;
 import android.text.style.BulletSpan;
 import android.text.style.QuoteSpan;
@@ -125,10 +125,10 @@ public class MarkdownUtils {
     }
 
     public static String getLinkMarkdownString(String label, String url) {
-        if (url != null)
-            return "[" + label.replaceAll("]", "\\\\]") + "](" + url.replaceAll("\\)", "\\\\)") +  ")";
-        else
-            return label;
+        if (url == null) return label;
+        String linkLabel = label == null ? "" : label.replace("\\", "\\\\").replace("[", "\\[").replace("]", "\\]");
+        String destination = url.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)");
+        return "[" + linkLabel + "](" + destination + ")";
     }
 
 
@@ -147,10 +147,11 @@ public class MarkdownUtils {
                         // we actually won't be applying code spans here, as our custom xml view will
                         // draw background and apply mono typeface
                         //
-                        // NB the `trim` operation on literal (as code will have a new line at the end)
+                        String literal = fencedCodeBlock.getLiteral();
+                        if (literal.endsWith("\n")) literal = literal.substring(0, literal.length() - 1);
                         final CharSequence code = visitor.configuration()
                             .syntaxHighlight()
-                            .highlight(fencedCodeBlock.getInfo(), fencedCodeBlock.getLiteral().trim());
+                            .highlight(fencedCodeBlock.getInfo(), literal);
                         visitor.builder().append(code);
                     });
                 }
@@ -189,7 +190,7 @@ public class MarkdownUtils {
                             .setFactory(Code.class, (configuration, props) -> new Object[]{
                                 new BackgroundColorSpan(ContextCompat.getColor(context, R.color.background_markdown_code_inline)),
                                 new TypefaceSpan("monospace"),
-                                new AbsoluteSizeSpan(48)
+                                new RelativeSizeSpan(0.95f)
                             })
                             // NB! both ordered and bullet list items
                             .setFactory(ListItem.class, (configuration, props) -> new BulletSpan());

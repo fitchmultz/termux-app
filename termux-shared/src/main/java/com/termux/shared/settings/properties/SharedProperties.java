@@ -1,7 +1,6 @@
 package com.termux.shared.settings.properties;
 
 import android.content.Context;
-import android.widget.Toast;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -179,9 +178,9 @@ public class SharedProperties {
      * @return Returns the {@link String} object. This will be {@code null} if key is not found.
      */
     public String getProperty(String key, boolean cached) {
-        synchronized (mLock) {
-            return (String) getProperties(cached).get(key);
-        }
+        if (key == null) return null;
+        Properties properties = getProperties(cached);
+        return properties == null ? null : properties.getProperty(key);
     }
 
     /**
@@ -245,8 +244,7 @@ public class SharedProperties {
                 properties.load(new InputStreamReader(in, StandardCharsets.UTF_8));
             }
         } catch (Exception e) {
-            if (context != null)
-                Toast.makeText(context, "Could not open properties file \"" + propertiesFile.getAbsolutePath() + "\": " + e.getMessage(), Toast.LENGTH_LONG).show();
+            Logger.showToast(context, "Could not open properties file \"" + propertiesFile.getAbsolutePath() + "\": " + e.getMessage(), true);
             Logger.logStackTraceWithMessage(LOG_TAG, "Error loading properties file \"" + propertiesFile.getAbsolutePath() + "\"", e);
             return null;
         }
@@ -300,7 +298,8 @@ public class SharedProperties {
      * {@link SharedPropertiesParser#getInternalPropertyValueFromValue(Context,String,String)}.
      */
     public static Object getInternalProperty(Context context, File propertiesFile, String key, @NonNull SharedPropertiesParser sharedPropertiesParser) {
-        String value = (String) getDefaultIfNull(getPropertiesFromFile(context, propertiesFile), new Properties()).get(key);
+        Properties properties = key == null ? null : getPropertiesFromFile(context, propertiesFile);
+        String value = properties == null ? null : properties.getProperty(key);
 
         // Call the {@link SharedPropertiesParser#getInternalPropertyValueFromValue(Context,String,String)}
         // interface method to get the internal value to return.
@@ -517,7 +516,7 @@ public class SharedProperties {
      * @return Returns the {@code value} as is if within range. Otherwise returns default value.
      */
     public static float getDefaultIfNotInRange(String key, float value, float def, float min, float max, boolean logErrorOnInvalidValue, boolean ignoreErrorIfValueZero, String logTag) {
-        if (value < min || value > max) {
+        if (!Float.isFinite(value) || value < min || value > max) {
             if (logErrorOnInvalidValue && (!ignoreErrorIfValueZero || value != 0)) {
                 if (key != null)
                     Logger.logError(logTag, "The value \"" + value + "\" for the key \"" + key + "\" is not within the range " + min +  "-" + max +  " (inclusive). Using default value \"" + def + "\" instead.");

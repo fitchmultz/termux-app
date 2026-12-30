@@ -15,7 +15,7 @@ import java.util.Arrays;
 
 public class ReflectionUtils {
 
-    private static boolean HIDDEN_API_REFLECTION_RESTRICTIONS_BYPASSED;
+    private static volatile boolean HIDDEN_API_REFLECTION_RESTRICTIONS_BYPASSED;
 
     private static final String LOG_TAG = "ReflectionUtils";
 
@@ -24,16 +24,14 @@ public class ReflectionUtils {
      * https://github.com/LSPosed/AndroidHiddenApiBypass
      * https://developer.android.com/guide/app-compatibility/restrictions-non-sdk-interfaces
      */
-    public static void bypassHiddenAPIReflectionRestrictions() {
+    public static synchronized void bypassHiddenAPIReflectionRestrictions() {
         if (!HIDDEN_API_REFLECTION_RESTRICTIONS_BYPASSED) {
             Logger.logDebug(LOG_TAG, "Bypassing android hidden api reflection restrictions");
             try {
-                HiddenApiBypass.addHiddenApiExemptions("");
+                HIDDEN_API_REFLECTION_RESTRICTIONS_BYPASSED = HiddenApiBypass.addHiddenApiExemptions("");
             } catch (Throwable t) {
                 Logger.logStackTraceWithMessage(LOG_TAG, "Failed to bypass hidden API reflection restrictions", t);
             }
-
-            HIDDEN_API_REFLECTION_RESTRICTIONS_BYPASSED = true;
         }
     }
 
@@ -68,7 +66,7 @@ public class ReflectionUtils {
         public Object value;
 
         FieldInvokeResult(boolean success, Object value) {
-            this.value = success;
+            this.success = success;
             this.value = value;
         }
     }
@@ -167,7 +165,7 @@ public class ReflectionUtils {
         public Object value;
 
         MethodInvokeResult(boolean success, Object value) {
-            this.value = success;
+            this.success = success;
             this.value = value;
         }
     }
