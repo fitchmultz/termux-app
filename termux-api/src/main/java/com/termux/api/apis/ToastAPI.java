@@ -5,6 +5,7 @@ import android.content.Intent;
 import android.graphics.Color;
 import android.graphics.drawable.Drawable;
 import android.os.Handler;
+import android.os.Looper;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.TextView;
@@ -32,7 +33,7 @@ public class ToastAPI {
         final int textColor = getColorExtra(intent, "text_color", Color.WHITE);
         final int gravity = getGravityExtra(intent);
 
-        final Handler handler = new Handler();
+        final Handler handler = new Handler(Looper.getMainLooper());
 
         ResultReturner.returnData(apiReceiver != null ? apiReceiver : context, intent, new ResultReturner.WithStringInput() {
             @Override
@@ -60,6 +61,7 @@ public class ToastAPI {
 
         if (intent.hasExtra(extra)) {
             String colorExtra = intent.getStringExtra(extra);
+            if (colorExtra == null) return defaultColor;
 
             try {
                 color = Color.parseColor(colorExtra);

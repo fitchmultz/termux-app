@@ -23,6 +23,7 @@ import java.util.Locale;
 public class CallLogAPI {
 
     private static final String LOG_TAG = "CallLogAPI";
+    private static final int DEFAULT_LIMIT = 50;
 
     public static void onReceive(final Context context, final Intent intent) {
         onReceive(null, context, intent);
@@ -31,8 +32,9 @@ public class CallLogAPI {
     public static void onReceive(TermuxApiReceiver apiReceiver, final Context context, final Intent intent) {
         Logger.logDebug(LOG_TAG, "onReceive");
 
-        final int offset = intent.getIntExtra("offset", 0);
-        final int limit = intent.getIntExtra("limit", 50);
+        final int offset = Math.max(0, intent.getIntExtra("offset", 0));
+        int requestedLimit = intent.getIntExtra("limit", DEFAULT_LIMIT);
+        final int limit = requestedLimit < 0 ? DEFAULT_LIMIT : requestedLimit;
 
         ResultReturner.returnData(apiReceiver != null ? apiReceiver : context, intent, new ResultReturner.ResultJsonWriter() {
             public void writeJson(JsonWriter out) throws Exception {
@@ -50,9 +52,7 @@ public class CallLogAPI {
                 appendQueryParameter(CallLog.Calls.OFFSET_PARAM_KEY, String.valueOf(offset))
                 .build(), null, null, null, "date DESC")) {
             out.beginArray();
-            if (cur != null) {
-                cur.moveToLast();
-
+            if (cur != null && cur.moveToLast()) {
                 int nameIndex = cur.getColumnIndex(CallLog.Calls.CACHED_NAME);
                 int numberIndex = cur.getColumnIndex(CallLog.Calls.NUMBER);
                 int dateIndex = cur.getColumnIndex(CallLog.Calls.DATE);
@@ -60,21 +60,20 @@ public class CallLogAPI {
                 int callTypeIndex = cur.getColumnIndex(CallLog.Calls.TYPE);
                 int simTypeIndex = cur.getColumnIndex(CallLog.Calls.PHONE_ACCOUNT_ID);
 
-                SimpleDateFormat dateFormat = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault());
+                SimpleDateFormat dateFormat = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.ROOT);
 
-                for (int j = 0, count = cur.getCount(); j < count; ++j) {
+                do {
                     out.beginObject();
 
-                    out.name("name").value(getCallerNameString(cur.getString(nameIndex)));
-                    out.name("phone_number").value(cur.getString(numberIndex));
-                    out.name("type").value(getCallTypeString(cur.getInt(callTypeIndex)));
-                    out.name("date").value(getDateString(cur.getLong(dateIndex), dateFormat));
-                    out.name("duration").value(getTimeString(cur.getInt(durationIndex)));
-                    out.name("sim_id").value(cur.getString(simTypeIndex));
+                    if (nameIndex >= 0) out.name("name").value(getCallerNameString(cur.getString(nameIndex)));
+                    if (numberIndex >= 0) out.name("phone_number").value(cur.getString(numberIndex));
+                    if (callTypeIndex >= 0) out.name("type").value(getCallTypeString(cur.getInt(callTypeIndex)));
+                    if (dateIndex >= 0) out.name("date").value(getDateString(cur.getLong(dateIndex), dateFormat));
+                    if (durationIndex >= 0) out.name("duration").value(getTimeString(cur.getInt(durationIndex)));
+                    if (simTypeIndex >= 0) out.name("sim_id").value(cur.getString(simTypeIndex));
 
-                    cur.moveToPrevious();
                     out.endObject();
-                }
+                } while (cur.moveToPrevious());
             }
             out.endArray();
         }
@@ -109,9 +108,9 @@ public class CallLogAPI {
 
         // only show hours if we have them
         if (hours > 0) {
-            result += String.format(Locale.getDefault(), "%02d:", hours);
+            result += String.format(Locale.ROOT, "%02d:", hours);
         }
-        result += String.format(Locale.getDefault(), "%02d:%02d", mins, secs);
+        result += String.format(Locale.ROOT, "%02d:%02d", mins, secs);
         return result;
     }
 }

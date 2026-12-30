@@ -1,6 +1,5 @@
 package com.termux.api.apis;
 
-import android.annotation.SuppressLint;
 import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
@@ -19,9 +18,13 @@ import com.termux.shared.logger.Logger;
 
 import java.io.IOException;
 import java.text.SimpleDateFormat;
+import java.util.ArrayList;
 import java.util.Date;
 import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.regex.Pattern;
 
 import static android.provider.Telephony.TextBasedSmsColumns.*;
 
@@ -37,6 +40,8 @@ import androidx.annotation.Nullable;
 public class SmsInboxAPI {
 
     private static final String[] DISPLAY_NAME_PROJECTION = {PhoneLookup.DISPLAY_NAME};
+    private static final Pattern THREAD_ID_PATTERN =
+            Pattern.compile("\\b" + Pattern.quote(THREAD_ID) + "\\b", Pattern.CASE_INSENSITIVE);
 
     private static final String LOG_TAG = "SmsInboxAPI";
 
@@ -90,10 +95,6 @@ public class SmsInboxAPI {
 
         final boolean messageReturnNoOrderReverse = intent.getBooleanExtra("message-return-no-order-reverse", false);
 
-        Uri contentURI = typeToContentURI(conversationList
-                ? TextBasedSmsColumns.MESSAGE_TYPE_ALL
-                : messageTypeColumn);
-
         ResultReturner.returnData(apiReceiver, intent, new ResultJsonWriter() {
             @Override
             public void writeJson(JsonWriter out) throws Exception {
@@ -109,7 +110,7 @@ public class SmsInboxAPI {
                             messageSortOrder,
                             messageReturnNoOrderReverse);
                 } else {
-                    getAllSms(context, out, contentURI,
+                    getAllSms(context, out, messageTypeColumn,
                             messageOffset, messageLimit,
                             messageSelection, messageAddress,
                             messageSortOrder,
@@ -119,7 +120,6 @@ public class SmsInboxAPI {
         });
     }
 
-    @SuppressLint("SimpleDateFormat")
     public static void getConversations(Context context, JsonWriter out,
                                         int conversationOffset, int conversationLimit,
                                         String conversationSelection,
@@ -133,9 +133,9 @@ public class SmsInboxAPI {
         ContentResolver cr = context.getContentResolver();
 
         // `THREAD_ID` is used to select messages for a conversation, so do not allow caller to pass it.
-        if (messageSelection != null && messageSelection.matches("^(.*[ \t\n])?" + THREAD_ID + "[ \t\n].*$")) {
+        if (messageSelection != null && THREAD_ID_PATTERN.matcher(messageSelection).find()) {
             throw new IllegalArgumentException(
-                    "The 'conversation-selection' cannot contain '" + THREAD_ID + "': `" + messageSelection + "`");
+                    "The 'message-selection' cannot contain '" + THREAD_ID + "': `" + messageSelection + "`");
         }
 
         conversationSortOrder = getSortOrder(conversationSortOrder, conversationOffset, conversationLimit);
@@ -164,6 +164,7 @@ public class SmsInboxAPI {
                 }
 
                 Map<String, String> nameCache = new HashMap<>();
+                SimpleDateFormat dateFormat = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.ROOT);
 
                 for (int i = 0; i < conversationCount; i++) {
                     index = conversationCursor.getColumnIndex(THREAD_ID);
@@ -198,7 +199,7 @@ public class SmsInboxAPI {
                                     }
 
                                     for (int j = 0; j < messageCount; j++) {
-                                        writeElement(messageCursor, out, nameCache, context);
+                                        writeElement(messageCursor, out, nameCache, context, dateFormat);
 
                                         if (messageReturnNoOrderReverse) {
                                             messageCursor.moveToNext();
@@ -208,7 +209,7 @@ public class SmsInboxAPI {
                                     }
                                 } else {
                                     messageCursor.moveToFirst();
-                                    writeElement(messageCursor, out, nameCache, context);
+                                    writeElement(messageCursor, out, nameCache, context, dateFormat);
                                 }
                             }
                         }
@@ -233,10 +234,8 @@ public class SmsInboxAPI {
         }
     }
 
-    @SuppressLint("SimpleDateFormat")
-    private static void writeElement(Cursor c, JsonWriter out, Map<String, String> nameCache, Context context) throws IOException {
-        SimpleDateFormat dateFormat = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss");
-
+    private static void writeElement(Cursor c, JsonWriter out, Map<String, String> nameCache,
+                                     Context context, SimpleDateFormat dateFormat) throws IOException {
         int index;
         int threadID = c.getInt(c.getColumnIndexOrThrow(THREAD_ID));
         String smsAddress = c.getString(c.getColumnIndexOrThrow(ADDRESS));
@@ -282,29 +281,33 @@ public class SmsInboxAPI {
     }
 
 
-    @SuppressLint("SimpleDateFormat")
     public static void getAllSms(Context context, JsonWriter out,
-                                 Uri contentURI,
+                                 int messageType,
                                  int messageOffset, int messageLimit,
                                  String messageSelection, String messageAddress,
                                  String messageSortOrder,
                                  boolean messageReturnNoOrderReverse) throws IOException {
         ContentResolver cr = context.getContentResolver();
 
-        String[] messageSelectionArgs = null;
+        List<String> filters = new ArrayList<>();
+        List<String> args = new ArrayList<>();
         if (messageAddress != null && !messageAddress.isEmpty()) {
-            if (messageSelection == null || messageSelection.isEmpty()) {
-                messageSelection = ADDRESS + " LIKE ?";
-            } else {
-                messageSelection = "(" + messageSelection + ") AND " + ADDRESS + " LIKE ?";
-            }
-            messageSelectionArgs = new String[]{messageAddress};
+            filters.add(ADDRESS + " LIKE ?");
+            args.add(messageAddress);
+        }
+        if (messageType == MESSAGE_TYPE_FAILED || messageType == MESSAGE_TYPE_QUEUED) {
+            filters.add(TYPE + " = ?");
+            args.add(Integer.toString(messageType));
+        }
+        if (!filters.isEmpty()) {
+            if (messageSelection != null && !messageSelection.isEmpty()) filters.addFirst("(" + messageSelection + ")");
+            messageSelection = String.join(" AND ", filters);
         }
 
         messageSortOrder = getSortOrder(messageSortOrder, messageOffset, messageLimit);
 
-        try (Cursor messageCursor = cr.query(contentURI, null,
-                messageSelection, messageSelectionArgs,
+        try (Cursor messageCursor = cr.query(typeToContentURI(messageType), null,
+                messageSelection, args.isEmpty() ? null : args.toArray(String[]::new),
                 messageSortOrder)) {
             out.beginArray();
             if (messageCursor != null) {
@@ -316,9 +319,10 @@ public class SmsInboxAPI {
                 }
 
                 Map<String, String> nameCache = new HashMap<>();
+                SimpleDateFormat dateFormat = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.ROOT);
 
                 for (int i = 0; i < messageCount; i++) {
-                    writeElement(messageCursor, out, nameCache, context);
+                    writeElement(messageCursor, out, nameCache, context, dateFormat);
 
                     if (messageReturnNoOrderReverse) {
                         messageCursor.moveToNext();
@@ -332,7 +336,7 @@ public class SmsInboxAPI {
     }
 
     private static String getContactNameFromNumber(Map<String, String> cache, Context context, String number) {
-        if (number == null) {
+        if (number == null || number.isEmpty()) {
             return null;
         }
         if (cache.containsKey(number)) {
@@ -366,6 +370,8 @@ public class SmsInboxAPI {
                 return "draft";
             case TextBasedSmsColumns.MESSAGE_TYPE_FAILED:
                 return "failed";
+            case TextBasedSmsColumns.MESSAGE_TYPE_QUEUED:
+                return "queued";
             case TextBasedSmsColumns.MESSAGE_TYPE_OUTBOX:
                 return "outbox";
             default:

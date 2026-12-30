@@ -36,6 +36,16 @@ public class SmsSendAPI {
                     out.println("No recipient given");
                     return;
                 }
+                for (String recipient : recipients) {
+                    if (recipient == null || recipient.isBlank()) {
+                        out.println("Recipient must not be blank");
+                        return;
+                    }
+                }
+                if (inputString == null || inputString.isEmpty()) {
+                    out.println("SMS message must not be empty");
+                    return;
+                }
 
                 final SmsManager smsManager = getSmsManager(context, intent, out);
                 if (smsManager == null) return;
@@ -55,9 +65,16 @@ public class SmsSendAPI {
 
     @RequiresPermission(Manifest.permission.READ_PHONE_STATE)
     static SmsManager getSmsManager(Context context, final Intent intent, @Nullable PrintWriter out) {
+        SmsManager smsManager = context.getSystemService(SmsManager.class);
+        if (smsManager == null) {
+            String error = "SmsManager not supported";
+            Logger.logError(LOG_TAG, error);
+            if (out != null) out.println(error);
+            return null;
+        }
         int slot = intent.getIntExtra("slot", -1);
         if (slot == -1) {
-            return SmsManager.getDefault();
+            return smsManager;
         } else {
             SubscriptionManager sm = context.getSystemService(SubscriptionManager.class);
             if (sm == null) {
@@ -70,7 +87,7 @@ public class SmsSendAPI {
             if (activeSubs != null) {
                 for (SubscriptionInfo si : activeSubs) {
                     if (si.getSimSlotIndex() == slot) {
-                        return SmsManager.getSmsManagerForSubscriptionId(si.getSubscriptionId());
+                        return smsManager.createForSubscriptionId(si.getSubscriptionId());
                     }
                 }
             }

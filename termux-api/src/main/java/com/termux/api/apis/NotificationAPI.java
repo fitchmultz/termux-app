@@ -26,7 +26,6 @@ import com.termux.shared.shell.command.ExecutionCommand;
 import com.termux.shared.termux.TermuxConstants;
 import com.termux.shared.termux.TermuxConstants.TERMUX_APP.TERMUX_SERVICE;
 
-import java.io.File;
 import java.io.PrintWriter;
 import java.util.Objects;
 import java.util.UUID;
@@ -40,6 +39,9 @@ public class NotificationAPI {
     private static final String CHANNEL_TITLE = "Termux API notification channel";
     private static final String KEY_TEXT_REPLY = "TERMUX_TEXT_REPLY";
     private static final String EXTRA_REPLY_ACTION = "reply_action";
+    private static final String EXTRA_NOTIFICATION_BODY = "notification_body";
+    private static final int MAX_NOTIFICATION_BODY_LENGTH = 1024; // Android 17's notification text limit.
+    private static final int MAX_IMAGE_SIDE = 1024;
 
     /**
      * Show a notification. Driven by the termux-show-notification script.
@@ -47,32 +49,39 @@ public class NotificationAPI {
     public static void onReceiveShowNotification(TermuxApiReceiver apiReceiver, final Context context, final Intent intent) {
         Logger.logDebug(LOG_TAG, "onReceiveShowNotification");
 
-        Pair<Notification.Builder, String> pair = buildNotification(context, intent);
-        Notification.Builder notification = pair.first;
-        String notificationId = pair.second;
         ResultReturner.returnData(apiReceiver, intent, new ResultReturner.WithStringInput() {
             @Override
             public void writeResult(PrintWriter out) {
-                NotificationManager manager = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
-
-                if (!TextUtils.isEmpty(inputString)) {
-                    Notification.Style currentStyle = notification.getStyle();
-                    if (inputString.contains("\n")
-                            && !(currentStyle instanceof Notification.BigPictureStyle)
-                            && !(currentStyle instanceof Notification.MediaStyle)) {
-                        notification.setStyle(new Notification.BigTextStyle().bigText(inputString));
-                    } else {
-                        notification.setContentText(inputString);
-                    }
+                NotificationManager manager = context.getSystemService(NotificationManager.class);
+                String channel = resolveChannel(intent);
+                if (!ensureChannel(manager, intent, channel)) {
+                    out.println("Notification channel does not exist: " + channel);
+                    return;
                 }
-
-                NotificationChannel channel = new NotificationChannel(CHANNEL_ID,
-                        CHANNEL_TITLE, priorityFromIntent(intent));
-                manager.createNotificationChannel(channel);
-
-                manager.notify(notificationId, 0, notification.build());
+                Pair<Notification.Builder, String> pair =
+                        buildNotification(context, intent, channel, boundNotificationBody(inputString));
+                manager.notify(pair.second, 0, pair.first.build());
             }
         });
+    }
+
+    private static String resolveChannel(Intent intent) {
+        String channel = intent.getStringExtra("channel");
+        return TextUtils.isEmpty(channel) ? CHANNEL_ID : channel;
+    }
+
+    private static boolean ensureChannel(NotificationManager manager, Intent intent, String channel) {
+        if (manager.getNotificationChannel(channel) != null) return true;
+        if (!CHANNEL_ID.equals(channel)) return false;
+        manager.createNotificationChannel(new NotificationChannel(channel, CHANNEL_TITLE, priorityFromIntent(intent)));
+        return true;
+    }
+
+    private static String boundNotificationBody(String body) {
+        if (body == null || body.length() <= MAX_NOTIFICATION_BODY_LENGTH) return body;
+        int end = MAX_NOTIFICATION_BODY_LENGTH;
+        if (Character.isSurrogatePair(body.charAt(end - 1), body.charAt(end))) end--;
+        return body.substring(0, end);
     }
 
     public static void onReceiveChannel(TermuxApiReceiver apiReceiver, final Context context, final Intent intent) {
@@ -130,6 +139,12 @@ public class NotificationAPI {
     }
 
     static Pair<Notification.Builder, String> buildNotification(final Context context, final Intent intent) {
+        String channel = intent.getStringExtra("channel");
+        return buildNotification(context, intent, channel == null ? CHANNEL_ID : channel, null);
+    }
+
+    private static Pair<Notification.Builder, String> buildNotification(Context context, Intent intent,
+                                                                        String channel, String body) {
         String priorityExtra = intent.getStringExtra("priority");
         if (priorityExtra == null) priorityExtra = "default";
         int priority;
@@ -178,11 +193,6 @@ public class NotificationAPI {
 
         String groupKey = intent.getStringExtra("group");
 
-        String channel = intent.getStringExtra("channel");
-        if (channel == null) {
-            channel = CHANNEL_ID;
-        }
-
         final Notification.Builder notification = new Notification.Builder(context, channel);
         notification.setSmallIcon(R.drawable.ic_event_note_black_24dp);
         notification.setColor(0xFF000000);
@@ -221,13 +231,11 @@ public class NotificationAPI {
 
         String imagePath = intent.getStringExtra("image-path");
         if (imagePath != null) {
-            File imgFile = new File(imagePath);
-            if (imgFile.exists()) {
-                Bitmap myBitmap = BitmapFactory.decodeFile(imgFile.getAbsolutePath());
-
+            Bitmap myBitmap = decodeNotificationImage(imagePath);
+            if (myBitmap != null) {
                 notification.setLargeIcon(myBitmap)
                         .setStyle(new Notification.BigPictureStyle()
-                                .bigPicture(myBitmap == null ? null : Icon.createWithBitmap(myBitmap)));
+                                .bigPicture(Icon.createWithBitmap(myBitmap)));
             }
         }
 
@@ -259,6 +267,15 @@ public class NotificationAPI {
         }
 
         if (groupKey != null) notification.setGroup(groupKey);
+
+        if (!TextUtils.isEmpty(body)) {
+            notification.setContentText(body);
+            Notification.Style style = notification.getStyle();
+            if (body.contains("\n") && !(style instanceof Notification.BigPictureStyle)
+                    && !(style instanceof Notification.MediaStyle)) {
+                notification.setStyle(new Notification.BigTextStyle().bigText(body));
+            }
+        }
 
         if (ledColor != 0) {
             notification.setLights(ledColor, ledOnMs, ledOffMs);
@@ -297,11 +314,10 @@ public class NotificationAPI {
             if (buttonText != null && buttonAction != null) {
                 if (buttonAction.contains("$REPLY")) {
                     Notification.Action action = createReplyAction(context, intent,
-                            button,
-                            buttonText, buttonAction, notificationId);
+                            button, buttonText, buttonAction, notificationId, ongoing ? body : null);
                     notification.addAction(action);
                 } else {
-                PendingIntent pi = createAction(context, buttonAction);
+                    PendingIntent pi = createAction(context, buttonAction);
                     notification.addAction(actionBuilder(android.R.drawable.ic_input_add, buttonText, pi).build());
                 }
             }
@@ -314,6 +330,19 @@ public class NotificationAPI {
         }
 
         return new Pair<>(notification, notificationId);
+    }
+
+    static Bitmap decodeNotificationImage(String path) {
+        BitmapFactory.Options options = new BitmapFactory.Options();
+        options.inJustDecodeBounds = true;
+        BitmapFactory.decodeFile(path, options);
+        if (options.outWidth <= 0 || options.outHeight <= 0) return null;
+
+        int maxSide = Math.max(options.outWidth, options.outHeight);
+        options.inSampleSize = 1;
+        while ((maxSide - 1) / options.inSampleSize >= MAX_IMAGE_SIDE) options.inSampleSize *= 2;
+        options.inJustDecodeBounds = false;
+        return BitmapFactory.decodeFile(path, options);
     }
 
     private static String getNotificationId(Intent intent) {
@@ -337,15 +366,14 @@ public class NotificationAPI {
         return new Notification.Action.Builder(Icon.createWithResource("", icon), title, pendingIntent);
     }
 
-    static Notification.Action createReplyAction(final Context context, Intent intent,
-                                                 int buttonNum,
-                                                 String buttonText,
-                                                 String buttonAction, String notificationId) {
+    private static Notification.Action createReplyAction(Context context, Intent intent, int buttonNum,
+                                                         String buttonText, String buttonAction,
+                                                         String notificationId, String body) {
         RemoteInput remoteInput = new RemoteInput.Builder(KEY_TEXT_REPLY)
                 .setLabel(buttonText)
                 .build();
 
-        Intent replyIntent = getMessageReplyIntent((Intent) intent.clone(), buttonNum, buttonText, buttonAction, notificationId);
+        Intent replyIntent = getMessageReplyIntent(intent, buttonNum, buttonAction, notificationId, body);
 
         // Build a PendingIntent for the reply action to trigger.
         PendingIntent replyPendingIntent =
@@ -361,14 +389,25 @@ public class NotificationAPI {
     }
 
     private static Intent getMessageReplyIntent(Intent oldIntent, int buttonNum,
-                                                String buttonText, String buttonAction,
-                                                String notificationId) {
-        return oldIntent.
-                setClassName(TermuxConstants.TERMUX_API_PACKAGE_NAME, TermuxAPIConstants.TERMUX_API_RECEIVER_NAME).
-                setIdentifier(notificationId + ":" + buttonNum).
-                putExtra("api_method", "NotificationReply").
-                putExtra("id", notificationId).
-                putExtra(EXTRA_REPLY_ACTION, buttonAction);
+                                                String buttonAction, String notificationId, String body) {
+        Intent replyIntent = new Intent(oldIntent);
+        Bundle extras = replyIntent.getExtras();
+        if (extras != null) {
+            for (String key : extras.keySet()) {
+                if (key.startsWith("api_server_")) replyIntent.removeExtra(key);
+            }
+        }
+        replyIntent.removeExtra("socket_output");
+        replyIntent.removeExtra("socket_input");
+        replyIntent.removeExtra("__return_data_called");
+        replyIntent.setClipData(null);
+        return replyIntent
+                .setClassName(TermuxConstants.TERMUX_API_PACKAGE_NAME, TermuxAPIConstants.TERMUX_API_RECEIVER_NAME)
+                .setIdentifier(notificationId + ":" + buttonNum)
+                .putExtra("api_method", "NotificationReply")
+                .putExtra("id", notificationId)
+                .putExtra(EXTRA_REPLY_ACTION, buttonAction)
+                .putExtra(EXTRA_NOTIFICATION_BODY, body);
     }
 
 
@@ -413,13 +452,20 @@ public class NotificationAPI {
         }
 
         String notificationId = intent.getStringExtra("id");
+        if (notificationId == null) return;
+
         boolean ongoing = intent.getBooleanExtra("ongoing", false);
-        Notification repliedNotification;
         NotificationManager notificationManager = context.getSystemService(NotificationManager.class);
         if (ongoing) {
             // Re-issue the new notification to clear the spinner
-            repliedNotification = buildNotification(context, intent).first.build();
-            notificationManager.notify(notificationId, 0, repliedNotification);
+            String channel = resolveChannel(intent);
+            if (!ensureChannel(notificationManager, intent, channel)) {
+                Logger.logError(LOG_TAG, "Notification channel does not exist: " + channel);
+                return;
+            }
+            String body = boundNotificationBody(intent.getStringExtra(EXTRA_NOTIFICATION_BODY));
+            Notification notification = buildNotification(context, intent, channel, body).first.build();
+            notificationManager.notify(notificationId, 0, notification);
         } else {
             // Cancel the notification
             notificationManager.cancel(notificationId, 0);
