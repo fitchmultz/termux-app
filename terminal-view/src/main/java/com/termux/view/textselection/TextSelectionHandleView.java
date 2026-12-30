@@ -26,6 +26,10 @@ public class TextSelectionHandleView extends View {
     private Drawable mHandleDrawable;
 
     private boolean mIsDragging;
+    private int mActivePointerId = MotionEvent.INVALID_POINTER_ID;
+    private boolean mForceOrientationCheck;
+    private int mAnchorX;
+    private boolean mHasAnchor;
 
     final int[] mTempCoords = new int[2];
     Rect mTempRect;
@@ -49,7 +53,7 @@ public class TextSelectionHandleView extends View {
     public static final int LEFT = 0;
     public static final int RIGHT = 2;
 
-    private long mLastTime;
+    private long mLastTime = -50L;
 
     public TextSelectionHandleView(TerminalView terminalView, CursorController cursorController, int initialOrientation) {
         super(terminalView.getContext());
@@ -107,7 +111,7 @@ public class TextSelectionHandleView extends View {
     }
 
     public void show() {
-        if (!isPositionVisible()) {
+        if (!terminalView.isAttachedToWindow() || terminalView.getWindowToken() == null || !isPositionVisible()) {
             hide();
             return;
         }
@@ -130,6 +134,8 @@ public class TextSelectionHandleView extends View {
 
     public void hide() {
         mIsDragging = false;
+        mActivePointerId = MotionEvent.INVALID_POINTER_ID;
+        mForceOrientationCheck = false;
 
         if (mHandle != null) {
             mHandle.dismiss();
@@ -154,15 +160,26 @@ public class TextSelectionHandleView extends View {
     }
 
     private void moveTo(int x, int y, boolean forceOrientationCheck) {
+        mAnchorX = x;
+        mHasAnchor = true;
+        boolean forceCheck = forceOrientationCheck || mForceOrientationCheck;
+        mForceOrientationCheck = false;
         float oldHotspotX = mHotspotX;
-        checkChangedOrientation(x, forceOrientationCheck);
-        mPointX = (int) (x - (isShowing() ? oldHotspotX : mHotspotX));
+        checkChangedOrientation(x, forceCheck);
+        if (mIsDragging && mHotspotX != oldHotspotX) {
+            mTouchToWindowOffsetX += mHotspotX - oldHotspotX;
+        }
+        mPointX = (int) (x - mHotspotX);
         mPointY = y;
 
         if (isPositionVisible()) {
             int[] coords = null;
 
             if (isShowing()) {
+                if (!terminalView.isAttachedToWindow() || terminalView.getWindowToken() == null) {
+                    hide();
+                    return;
+                }
                 coords = mTempCoords;
                 terminalView.getLocationInWindow(coords);
                 int x1 = coords[0] + mPointX;
@@ -200,35 +217,34 @@ public class TextSelectionHandleView extends View {
         if (!mIsDragging && !force) {
             return;
         }
-        long millis = SystemClock.currentThreadTimeMillis();
+        long millis = SystemClock.uptimeMillis();
         if (millis - mLastTime < 50 && !force) {
             return;
         }
         mLastTime = millis;
 
         final TerminalView hostView = terminalView;
-        final int left = hostView.getLeft();
-        final int right = hostView.getWidth();
-        final int top = hostView.getTop();
-        final int bottom = hostView.getHeight();
-
         if (mTempRect == null) {
             mTempRect = new Rect();
         }
         final Rect clip = mTempRect;
-        clip.left = left + terminalView.getPaddingLeft();
-        clip.top = top + terminalView.getPaddingTop();
-        clip.right = right - terminalView.getPaddingRight();
-        clip.bottom = bottom - terminalView.getPaddingBottom();
+        clip.left = hostView.getPaddingLeft();
+        clip.top = hostView.getPaddingTop();
+        clip.right = hostView.getWidth() - hostView.getPaddingRight();
+        clip.bottom = hostView.getHeight() - hostView.getPaddingBottom();
 
         final ViewParent parent = hostView.getParent();
         if (parent == null || !parent.getChildVisibleRect(hostView, clip, null)) {
             return;
         }
 
-        if (posX - mHandleWidth < clip.left) {
+        final int[] coords = mTempCoords;
+        hostView.getLocationInWindow(coords);
+        final int windowPosX = coords[0] + posX;
+
+        if (windowPosX - mHandleWidth < clip.left) {
             changeOrientation(RIGHT);
-        } else if (posX + mHandleWidth > clip.right) {
+        } else if (windowPosX + mHandleWidth > clip.right) {
             changeOrientation(LEFT);
         } else {
             changeOrientation(mInitialOrientation);
@@ -281,11 +297,18 @@ public class TextSelectionHandleView extends View {
     @SuppressLint("ClickableViewAccessibility")
     @Override
     public boolean onTouchEvent(MotionEvent event) {
+        if (!mCursorController.isActive()) {
+            mIsDragging = false;
+            mActivePointerId = MotionEvent.INVALID_POINTER_ID;
+            return false;
+        }
         terminalView.updateFloatingToolbarVisibility(event, true);
         switch (event.getActionMasked()) {
             case MotionEvent.ACTION_DOWN: {
-                final float rawX = event.getRawX();
-                final float rawY = event.getRawY();
+                mForceOrientationCheck = false;
+                mActivePointerId = event.getPointerId(0);
+                final float rawX = event.getRawX(0);
+                final float rawY = event.getRawY(0);
                 mTouchToWindowOffsetX = rawX - mPointX;
                 mTouchToWindowOffsetY = rawY - mPointY;
                 final int[] coords = mTempCoords;
@@ -297,8 +320,11 @@ public class TextSelectionHandleView extends View {
             }
 
             case MotionEvent.ACTION_MOVE: {
-                final float rawX = event.getRawX();
-                final float rawY = event.getRawY();
+                if (!mIsDragging) break;
+                final int pointerIndex = event.findPointerIndex(mActivePointerId);
+                if (pointerIndex < 0) break;
+                final float rawX = event.getRawX(pointerIndex);
+                final float rawY = event.getRawY(pointerIndex);
 
                 final float newPosX = rawX - mTouchToWindowOffsetX + mHotspotX;
                 final float newPosY = rawY - mTouchToWindowOffsetY + mHotspotY + mTouchOffsetY;
@@ -307,11 +333,52 @@ public class TextSelectionHandleView extends View {
                 break;
             }
 
+            case MotionEvent.ACTION_POINTER_UP: {
+                if (!mIsDragging) break;
+                final int actionIndex = event.getActionIndex();
+                if (event.getPointerId(actionIndex) == mActivePointerId) {
+                    final int newPointerIndex = actionIndex == 0 ? 1 : 0;
+                    if (newPointerIndex < event.getPointerCount()) {
+                        mActivePointerId = event.getPointerId(newPointerIndex);
+                        mTouchToWindowOffsetX = event.getRawX(newPointerIndex) - mPointX;
+                        mTouchToWindowOffsetY = event.getRawY(newPointerIndex) - mPointY;
+                        final int[] coords = mTempCoords;
+                        terminalView.getLocationInWindow(coords);
+                        mLastParentX = coords[0];
+                        mLastParentY = coords[1];
+                    } else {
+                        mIsDragging = false;
+                        mActivePointerId = MotionEvent.INVALID_POINTER_ID;
+                        if (mHasAnchor) {
+                            moveTo(mAnchorX, mPointY, true);
+                        }
+                        mForceOrientationCheck = true;
+                        terminalView.invalidate();
+                    }
+                }
+                break;
+            }
+
             case MotionEvent.ACTION_UP:
-            case MotionEvent.ACTION_CANCEL:
+            case MotionEvent.ACTION_CANCEL: {
+                final boolean wasDragging = mIsDragging;
                 mIsDragging = false;
+                mActivePointerId = MotionEvent.INVALID_POINTER_ID;
+                if (wasDragging) {
+                    if (mHasAnchor) {
+                        moveTo(mAnchorX, mPointY, true);
+                    }
+                    mForceOrientationCheck = true;
+                }
+                terminalView.invalidate();
+                break;
+            }
         }
         return true;
+    }
+
+    boolean hasPendingOrientationCheck() {
+        return mForceOrientationCheck;
     }
 
     @Override

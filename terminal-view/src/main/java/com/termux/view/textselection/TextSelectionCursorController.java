@@ -56,6 +56,9 @@ public class TextSelectionCursorController implements CursorController {
     @Override
     public void show(MotionEvent event) {
         finish();
+        if (!terminalView.isAttachedToWindow() || terminalView.getWindowToken() == null || terminalView.mEmulator == null) {
+            return;
+        }
         setInitialTextSelectionPosition(event);
         positionHandles(true);
 
@@ -100,7 +103,7 @@ public class TextSelectionCursorController implements CursorController {
 
     @Override
     public void render() {
-        if (!isActive()) return;
+        if (!isActive() || terminalView.mEmulator == null) return;
         if (mSelectionState == SelectionState.JUST_SHOWN &&
             SystemClock.uptimeMillis() - mShowStartTime >= 300) mSelectionState = SelectionState.ACTIVE;
 
@@ -116,7 +119,8 @@ public class TextSelectionCursorController implements CursorController {
         int y1 = mWindowOrigin[1] + terminalView.getPointY(mSelY1 + 1);
         int y2 = mWindowOrigin[1] + terminalView.getPointY(mSelY2 + 1);
         boolean dragging = mStartHandle.isDragging() || mEndHandle.isDragging();
-        if (!force && dragging == mWasDragging && mLastPositions.left == x1 && mLastPositions.right == x2 &&
+        boolean pendingOrientation = mStartHandle.hasPendingOrientationCheck() || mEndHandle.hasPendingOrientationCheck();
+        if (!force && !pendingOrientation && dragging == mWasDragging && mLastPositions.left == x1 && mLastPositions.right == x2 &&
             mLastPositions.top == y1 && mLastPositions.bottom == y2 && mLastClip.equals(mClip)) return false;
         mLastPositions.set(x1, y1, x2, y2);
         mLastClip.set(mClip);
@@ -193,22 +197,28 @@ public class TextSelectionCursorController implements CursorController {
 
             @Override
             public void onGetContentRect(ActionMode mode, View view, Rect outRect) {
-                int x1 = Math.round(mSelX1 * terminalView.mRenderer.getFontWidth());
-                int x2 = Math.round(mSelX2 * terminalView.mRenderer.getFontWidth());
-                int y1 = Math.round((mSelY1 - 1 - terminalView.getPresentedTopRow()) * terminalView.mRenderer.getFontLineSpacing());
-                int y2 = Math.round((mSelY2 + 1 - terminalView.getPresentedTopRow()) * terminalView.mRenderer.getFontLineSpacing());
-
-                if (x1 > x2) {
-                    int tmp = x1;
-                    x1 = x2;
-                    x2 = tmp;
+                if (!isActive() || terminalView.mEmulator == null || terminalView.mRenderer == null) {
+                    outRect.setEmpty();
+                    return;
                 }
 
-                int terminalBottom = terminalView.getBottom();
-                int top = y1 + mHandleHeight;
-                int bottom = y2 + mHandleHeight;
-                if (top > terminalBottom) top = terminalBottom;
-                if (bottom > terminalBottom) bottom = terminalBottom;
+                int viewWidth = terminalView.getWidth();
+                int viewHeight = terminalView.getHeight();
+                int x1;
+                int x2;
+                if (mSelY1 == mSelY2) {
+                    int leftCol = Math.min(mSelX1, mSelX2);
+                    int rightCol = Math.max(mSelX1, mSelX2);
+                    float fontWidth = terminalView.mRenderer.getFontWidth();
+                    x1 = Math.max(0, Math.min(viewWidth, Math.round(leftCol * fontWidth)));
+                    x2 = Math.max(x1, Math.min(viewWidth, Math.round((rightCol + 1) * fontWidth)));
+                } else {
+                    x1 = 0;
+                    x2 = viewWidth;
+                }
+
+                int top = Math.max(0, Math.min(viewHeight, terminalView.getPointY(mSelY1)));
+                int bottom = Math.max(top, Math.min(viewHeight, terminalView.getPointY(mSelY2 + 1) + mHandleHeight));
 
                 outRect.set(x1, top, x2, bottom);
             }
@@ -217,35 +227,60 @@ public class TextSelectionCursorController implements CursorController {
 
     @Override
     public void updatePosition(TextSelectionHandleView handle, int x, int y) {
+        if (!isActive() || terminalView.mEmulator == null) return;
         TerminalRendererState state = terminalView.mEmulator.getRendererState();
         TerminalBuffer screen = state.getScreen();
         int oldest = -screen.getActiveTranscriptRows();
+        int maxRow = state.getRows() - 1;
+        if (mSelY1 < oldest || mSelY2 < oldest || mSelY1 > maxRow || mSelY2 > maxRow || mSelY1 > mSelY2) {
+            terminalView.stopTextSelectionMode();
+            return;
+        }
         int last = state.getColumns() - 1;
         int column = Math.max(0, Math.min(last, terminalView.getCursorX(x)));
-        int row = Math.max(oldest, Math.min(state.getRows() - 1, terminalView.getCursorY(y)));
+        int rawRow = terminalView.getCursorY(y);
+        int row = Math.max(oldest, Math.min(maxRow, rawRow));
         if (handle == mStartHandle) {
             row = mSelY1 = Math.max(oldest, Math.min(row, mSelY2));
-            // A start drag onto the trailing half of a wide glyph snaps to its right edge.
+            int maxCol = row == mSelY2 ? Math.min(mSelX2, last) : last;
+            column = Math.min(column, maxCol);
+            // Snap off the trailing half of a wide glyph: forward when room permits, else back to its lead.
             TerminalRow line = screen.getRowIfAllocated(screen.externalToInternalRow(row));
-            if (line != null && column > 0 && column < last &&
-                line.findStartOfColumn(column) == line.findStartOfColumn(column - 1)) column++;
-            mSelX1 = row == mSelY2 ? Math.min(column, mSelX2) : column;
+            if (line != null && column > 0 &&
+                line.findStartOfColumn(column) == line.findStartOfColumn(column - 1)) {
+                column = column < maxCol ? column + 1 : column - 1;
+            }
+            mSelX1 = column;
         } else {
-            row = mSelY2 = Math.min(state.getRows() - 1, Math.max(row, mSelY1));
-            // The end column is inclusive, so a wide glyph's trail is already its right edge.
-            mSelX2 = row == mSelY1 ? Math.max(column, mSelX1) : column;
+            row = mSelY2 = Math.min(maxRow, Math.max(row, mSelY1));
+            int minCol = row == mSelY1 ? Math.max(0, Math.min(mSelX1, last)) : 0;
+            column = Math.max(column, minCol);
+            // The end column is inclusive, so snap a wide glyph's lead half to its trailing cell.
+            TerminalRow line = screen.getRowIfAllocated(screen.externalToInternalRow(row));
+            if (line != null && column < last &&
+                line.findStartOfColumn(column + 1) == line.findStartOfColumn(column)) {
+                column++;
+            }
+            mSelX2 = column;
         }
         if (oldest < 0) {
             int top = terminalView.getPresentedTopRow();
-            if (row <= top) terminalView.setTopRow(Math.max(oldest, top - 1));
-            else if (row >= top + state.getRows()) terminalView.setTopRow(Math.min(0, top + 1));
+            if (y < 0) terminalView.setTopRow(Math.max(oldest, top - 1));
+            else if (rawRow >= top + state.getRows()) terminalView.setTopRow(Math.min(0, top + 1));
         }
         terminalView.invalidate();
     }
 
     public void decrementYTextSelectionCursors(int decrement) {
+        if (!isActive()) return;
         mSelY1 -= decrement;
         mSelY2 -= decrement;
+        if (terminalView.mEmulator != null) {
+            int oldest = -terminalView.mEmulator.getRendererState().getScreen().getActiveTranscriptRows();
+            if (mSelY1 < oldest || mSelY2 < oldest) {
+                terminalView.stopTextSelectionMode();
+            }
+        }
     }
 
     public boolean onTouchEvent(MotionEvent event) {
