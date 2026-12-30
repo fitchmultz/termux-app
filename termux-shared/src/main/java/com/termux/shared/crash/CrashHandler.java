@@ -11,6 +11,7 @@ import com.termux.shared.errors.Error;
 import com.termux.shared.android.AndroidUtils;
 
 import java.nio.charset.Charset;
+import java.util.function.Function;
 
 /**
  * Catches uncaught exceptions and logs them.
@@ -21,16 +22,23 @@ public class CrashHandler implements Thread.UncaughtExceptionHandler {
     private final CrashHandlerClient mCrashHandlerClient;
     private final Thread.UncaughtExceptionHandler mDefaultUEH;
     private final boolean mIsDefaultHandler;
+    private final Function<Context, String> mDeviceInfoProvider;
 
     private static final String LOG_TAG = "CrashUtils";
     private static final ThreadLocal<Boolean> HANDLING_CRASH = new ThreadLocal<>();
 
     private CrashHandler(@NonNull final Context context, @NonNull final CrashHandlerClient crashHandlerClient,
                          boolean isDefaultHandler) {
+        this(context, crashHandlerClient, isDefaultHandler, AndroidUtils::getDeviceInfoMarkdownString);
+    }
+
+    CrashHandler(@NonNull final Context context, @NonNull final CrashHandlerClient crashHandlerClient,
+                 boolean isDefaultHandler, @NonNull final Function<Context, String> deviceInfoProvider) {
         mContext = context;
         mCrashHandlerClient = crashHandlerClient;
         mDefaultUEH = Thread.getDefaultUncaughtExceptionHandler();
         mIsDefaultHandler = isDefaultHandler;
+        mDeviceInfoProvider = deviceInfoProvider;
     }
 
     @Override
@@ -129,7 +137,7 @@ public class CrashHandler implements Thread.UncaughtExceptionHandler {
 
         if (collectDiagnostics) {
             try {
-                reportString.append("\n\n").append(AndroidUtils.getDeviceInfoMarkdownString(context));
+                reportString.append("\n\n").append(mDeviceInfoProvider.apply(context));
             } catch (Throwable ignored) {
                 // Device diagnostics are optional, including if the getprop process cannot start.
             }

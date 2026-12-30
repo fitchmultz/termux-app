@@ -71,24 +71,25 @@ public class CrashHandlerTest {
 
     @Test public void eitherDiagnosticsFailureLeavesTheCrashReportReadable() throws Exception {
         AtomicInteger deviceInfoAttempts = new AtomicInteger();
-        Context context = new ContextWrapper(RuntimeEnvironment.getApplication()) {
-            @Override public PackageManager getPackageManager() {
-                deviceInfoAttempts.incrementAndGet();
-                throw new LinkageError("Device info unavailable");
-            }
-        };
+        Context context = RuntimeEnvironment.getApplication();
         File file = temp.newFile();
         Client appInfoFails = new Client(file) {
             @Override public String getAppInfoMarkdownString(Context c) { throw new LinkageError("App info unavailable"); }
         };
         Thread thread = Thread.currentThread();
-        CrashHandler.getCrashHandler(context, appInfoFails).logCrash(thread, new IllegalStateException("original fault"));
+        new CrashHandler(context, appInfoFails, false, c -> {
+            deviceInfoAttempts.incrementAndGet();
+            throw new LinkageError("Device info unavailable");
+        }).logCrash(thread, new IllegalStateException("original fault"));
         String report = Files.readString(file.toPath());
         assertEquals(1, deviceInfoAttempts.get());
         assertTrue(report.contains("## Crash Details"));
         assertTrue(report.contains("IllegalStateException: original fault"));
 
-        CrashHandler.getCrashHandler(context, new Client(file)).logCrash(thread, new IllegalStateException("next fault"));
+        new CrashHandler(context, new Client(file), false, c -> {
+            deviceInfoAttempts.incrementAndGet();
+            throw new LinkageError("Device info unavailable");
+        }).logCrash(thread, new IllegalStateException("next fault"));
         report = Files.readString(file.toPath());
         assertEquals(2, deviceInfoAttempts.get());
         assertTrue(report.contains("IllegalStateException: next fault"));
