@@ -1,13 +1,17 @@
 package com.termux.api;
 
 import android.Manifest;
+import android.app.NotificationManager;
 import android.content.BroadcastReceiver;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.net.Uri;
 import android.provider.Settings;
+import android.util.JsonWriter;
 import android.widget.Toast;
 
+import com.termux.api.activities.TermuxApiPermissionActivity;
 import com.termux.api.apis.AudioAPI;
 import com.termux.api.apis.BatteryStatusAPI;
 import com.termux.api.apis.BrightnessAPI;
@@ -45,7 +49,6 @@ import com.termux.api.apis.VibrateAPI;
 import com.termux.api.apis.VolumeAPI;
 import com.termux.api.apis.WallpaperAPI;
 import com.termux.api.apis.WifiAPI;
-import com.termux.api.activities.TermuxApiPermissionActivity;
 import com.termux.api.util.ResultReturner;
 import com.termux.shared.data.IntentUtils;
 import com.termux.shared.logger.Logger;
@@ -60,6 +63,11 @@ public class TermuxApiReceiver extends BroadcastReceiver {
     @Override
     public void onReceive(Context context, Intent intent) {
         TermuxAPIApplication.setLogConfig(context, false);
+        if (intent == null) {
+            Logger.logError(LOG_TAG, "Received null intent");
+            return;
+        }
+        ResultReturner.stripInternalExtras(intent);
         Logger.logDebug(LOG_TAG, "Intent Received:\n" + IntentUtils.getIntentString(intent));
 
         try {
@@ -85,10 +93,20 @@ public class TermuxApiReceiver extends BroadcastReceiver {
         }
     }
 
+    private void returnJsonError(Intent intent, String errorMessage) {
+        ResultReturner.returnData(this, intent, new ResultReturner.ResultJsonWriter() {
+            @Override
+            public void writeJson(JsonWriter out) throws Exception {
+                out.beginObject().name("error").value(errorMessage).endObject();
+            }
+        });
+    }
+
     private void doWork(Context context, Intent intent) {
         String apiMethod = intent.getStringExtra("api_method");
-        if (apiMethod == null) {
+        if (apiMethod == null || apiMethod.isEmpty()) {
             Logger.logError(LOG_TAG, "Missing 'api_method' extra");
+            returnJsonError(intent, "Missing 'api_method' extra");
             return;
         }
 
@@ -101,11 +119,13 @@ public class TermuxApiReceiver extends BroadcastReceiver {
                 break;
             case "Brightness":
                 if (!Settings.System.canWrite(context)) {
-                    TermuxApiPermissionActivity.checkAndRequestPermissions(context, intent, Manifest.permission.WRITE_SETTINGS);
+                    returnJsonError(intent, "Please grant the following permission to use this command: "
+                        + Manifest.permission.WRITE_SETTINGS);
                     Toast.makeText(context, "Please enable permission for Termux:API", Toast.LENGTH_LONG).show();
 
                     // user must enable WRITE_SETTINGS permission this special way
-                    Intent settingsIntent = new Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS);
+                    Intent settingsIntent = new Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS,
+                        Uri.parse("package:" + context.getPackageName()));
                     settingsIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                     context.startActivity(settingsIntent);
                     return;
@@ -116,12 +136,12 @@ public class TermuxApiReceiver extends BroadcastReceiver {
                 CameraInfoAPI.onReceive(this, context, intent);
                 break;
             case "CameraPhoto":
-                if (TermuxApiPermissionActivity.checkAndRequestPermissions(context, intent, Manifest.permission.CAMERA)) {
+                if (TermuxApiPermissionActivity.checkAndRequestPermissions(this, context, intent, Manifest.permission.CAMERA)) {
                     CameraPhotoAPI.onReceive(this, context, intent);
                 }
                 break;
             case "CallLog":
-                if (TermuxApiPermissionActivity.checkAndRequestPermissions(context, intent, Manifest.permission.READ_CALL_LOG)) {
+                if (TermuxApiPermissionActivity.checkAndRequestPermissions(this, context, intent, Manifest.permission.READ_CALL_LOG)) {
                     CallLogAPI.onReceive(this, context, intent);
                 }
                 break;
@@ -129,7 +149,7 @@ public class TermuxApiReceiver extends BroadcastReceiver {
                 ClipboardAPI.onReceive(this, context, intent);
                 break;
             case "ContactList":
-                if (TermuxApiPermissionActivity.checkAndRequestPermissions(context, intent, Manifest.permission.READ_CONTACTS)) {
+                if (TermuxApiPermissionActivity.checkAndRequestPermissions(this, context, intent, Manifest.permission.READ_CONTACTS)) {
                     ContactListAPI.onReceive(this, context, intent);
                 }
                 break;
@@ -143,12 +163,12 @@ public class TermuxApiReceiver extends BroadcastReceiver {
                 FingerprintAPI.onReceive(context, intent);
                 break;
             case "InfraredFrequencies":
-                if (TermuxApiPermissionActivity.checkAndRequestPermissions(context, intent, Manifest.permission.TRANSMIT_IR)) {
+                if (TermuxApiPermissionActivity.checkAndRequestPermissions(this, context, intent, Manifest.permission.TRANSMIT_IR)) {
                     InfraredAPI.onReceiveCarrierFrequency(this, context, intent);
                 }
                 break;
             case "InfraredTransmit":
-                if (TermuxApiPermissionActivity.checkAndRequestPermissions(context, intent, Manifest.permission.TRANSMIT_IR)) {
+                if (TermuxApiPermissionActivity.checkAndRequestPermissions(this, context, intent, Manifest.permission.TRANSMIT_IR)) {
                     InfraredAPI.onReceiveTransmit(this, context, intent);
                 }
                 break;
@@ -159,7 +179,7 @@ public class TermuxApiReceiver extends BroadcastReceiver {
                 KeystoreAPI.onReceive(this, intent);
                 break;
             case "Location":
-                if (TermuxApiPermissionActivity.checkAndRequestPermissions(context, intent, Manifest.permission.ACCESS_FINE_LOCATION)) {
+                if (TermuxApiPermissionActivity.checkAndRequestPermissions(this, context, intent, Manifest.permission.ACCESS_FINE_LOCATION)) {
                     LocationAPI.onReceive(this, context, intent);
                 }
                 break;
@@ -170,7 +190,7 @@ public class TermuxApiReceiver extends BroadcastReceiver {
                 MediaScannerAPI.onReceive(this, context, intent);
                 break;
             case "MicRecorder":
-                if (TermuxApiPermissionActivity.checkAndRequestPermissions(context, intent, Manifest.permission.RECORD_AUDIO)) {
+                if (TermuxApiPermissionActivity.checkAndRequestPermissions(this, context, intent, Manifest.permission.RECORD_AUDIO)) {
                     MicRecorderAPI.onReceive(context, intent);
                 }
                 break;
@@ -179,11 +199,14 @@ public class TermuxApiReceiver extends BroadcastReceiver {
                 break;
             case "NotificationList":
                 ComponentName cn = new ComponentName(context, NotificationListAPI.NotificationService.class);
-                String flat = Settings.Secure.getString(context.getContentResolver(), "enabled_notification_listeners");
-                final boolean NotificationServiceEnabled = flat != null && flat.contains(cn.flattenToString());
-                if (!NotificationServiceEnabled) {
-                    Toast.makeText(context,"Please give Termux:API Notification Access", Toast.LENGTH_LONG).show();
-                    context.startActivity(new Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                NotificationManager notificationManager = context.getSystemService(NotificationManager.class);
+                boolean notificationServiceEnabled = notificationManager != null
+                    && notificationManager.isNotificationListenerAccessGranted(cn);
+                if (!notificationServiceEnabled) {
+                    returnJsonError(intent, "Please give Termux:API Notification Access");
+                    Toast.makeText(context, "Please give Termux:API Notification Access", Toast.LENGTH_LONG).show();
+                    context.startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
                 } else {
                     NotificationListAPI.onReceive(this, context, intent);
                 }
@@ -210,12 +233,12 @@ public class TermuxApiReceiver extends BroadcastReceiver {
                 ShareAPI.onReceive(this, context, intent);
                 break;
             case "SmsInbox":
-                if (TermuxApiPermissionActivity.checkAndRequestPermissions(context, intent, Manifest.permission.READ_SMS, Manifest.permission.READ_CONTACTS)) {
+                if (TermuxApiPermissionActivity.checkAndRequestPermissions(this, context, intent, Manifest.permission.READ_SMS, Manifest.permission.READ_CONTACTS)) {
                     SmsInboxAPI.onReceive(this, context, intent);
                 }
                 break;
             case "SmsSend":
-                if (TermuxApiPermissionActivity.checkAndRequestPermissions(context, intent, Manifest.permission.READ_PHONE_STATE, Manifest.permission.SEND_SMS)) {
+                if (TermuxApiPermissionActivity.checkAndRequestPermissions(this, context, intent, Manifest.permission.READ_PHONE_STATE, Manifest.permission.SEND_SMS)) {
                     SmsSendAPI.onReceive(this, context, intent);
                 }
                 break;
@@ -223,22 +246,22 @@ public class TermuxApiReceiver extends BroadcastReceiver {
                 StorageGetAPI.onReceive(this, context, intent);
                 break;
             case "SpeechToText":
-                if (TermuxApiPermissionActivity.checkAndRequestPermissions(context, intent, Manifest.permission.RECORD_AUDIO)) {
+                if (TermuxApiPermissionActivity.checkAndRequestPermissions(this, context, intent, Manifest.permission.RECORD_AUDIO)) {
                     SpeechToTextAPI.onReceive(context, intent);
                 }
                 break;
             case "TelephonyCall":
-                if (TermuxApiPermissionActivity.checkAndRequestPermissions(context, intent, Manifest.permission.CALL_PHONE)) {
+                if (TermuxApiPermissionActivity.checkAndRequestPermissions(this, context, intent, Manifest.permission.CALL_PHONE)) {
                     TelephonyAPI.onReceiveTelephonyCall(this, context, intent);
                 }
                 break;
             case "TelephonyCellInfo":
-                if (TermuxApiPermissionActivity.checkAndRequestPermissions(context, intent, Manifest.permission.ACCESS_COARSE_LOCATION)) {
+                if (TermuxApiPermissionActivity.checkAndRequestPermissions(this, context, intent, Manifest.permission.ACCESS_COARSE_LOCATION)) {
                     TelephonyAPI.onReceiveTelephonyCellInfo(this, context, intent);
                 }
                 break;
             case "TelephonyDeviceInfo":
-                if (TermuxApiPermissionActivity.checkAndRequestPermissions(context, intent, Manifest.permission.READ_PHONE_STATE)) {
+                if (TermuxApiPermissionActivity.checkAndRequestPermissions(this, context, intent, Manifest.permission.READ_PHONE_STATE)) {
                     TelephonyAPI.onReceiveTelephonyDeviceInfo(this, context, intent);
                 }
                 break;
@@ -252,7 +275,7 @@ public class TermuxApiReceiver extends BroadcastReceiver {
                 TorchAPI.onReceive(this, context, intent);
                 break;
             case "Usb":
-                UsbAPI.onReceive(context, intent);
+                UsbAPI.onReceive(this, context, intent);
                 break;
             case "Vibrate":
                 VibrateAPI.onReceive(this, context, intent);
@@ -267,7 +290,7 @@ public class TermuxApiReceiver extends BroadcastReceiver {
                 WifiAPI.onReceiveWifiConnectionInfo(this, context, intent);
                 break;
             case "WifiScanInfo":
-                if (TermuxApiPermissionActivity.checkAndRequestPermissions(context, intent, Manifest.permission.ACCESS_FINE_LOCATION)) {
+                if (TermuxApiPermissionActivity.checkAndRequestPermissions(this, context, intent, Manifest.permission.ACCESS_FINE_LOCATION)) {
                     WifiAPI.onReceiveWifiScanInfo(this, context, intent);
                 }
                 break;
@@ -276,6 +299,8 @@ public class TermuxApiReceiver extends BroadcastReceiver {
                 break;
             default:
                 Logger.logError(LOG_TAG, "Unrecognized 'api_method' extra: '" + apiMethod + "'");
+                returnJsonError(intent, "Unrecognized 'api_method' extra: '" + apiMethod + "'");
+                break;
         }
     }
 

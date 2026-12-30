@@ -64,11 +64,12 @@ public class UsbApiTest {
         try {
             controller.get().onStartCommand(request("open"), 0, 1);
             assertEquals("@", reply().text());
-            assertEquals(4, Descriptor.events.size());
+            assertEquals(3, Descriptor.events.size());
             assertTrue(Descriptor.events.indexOf("dup:42") < Descriptor.events.indexOf("usbClose:42"));
-            assertTrue(Descriptor.events.indexOf("adopt:77") < Descriptor.events.indexOf("pfdClose:77"));
+            assertTrue(Descriptor.events.indexOf("dup:42") < Descriptor.events.indexOf("pfdClose:77"));
             assertEquals(1, Descriptor.events.stream().filter("usbClose:42"::equals).count());
-            assertFalse(Descriptor.events.contains("adopt:42"));
+            assertEquals(1, Descriptor.events.stream().filter("pfdClose:77"::equals).count());
+            assertFalse(Descriptor.events.stream().anyMatch(e -> e.startsWith("adopt:")));
         } finally {
             controller.destroy();
         }
@@ -175,6 +176,56 @@ public class UsbApiTest {
         assertTrue(shadowOf(app).getReceiversForIntent(new Intent(UsbAPI.ACTION_USB_PERMISSION)).isEmpty());
     }
 
+    @Test public void onReceiveCatchesStartServiceRestrictionsAndReturnsCliError() throws Exception {
+        android.content.ContextWrapper restrictedContext = new android.content.ContextWrapper(app) {
+            @Override public android.content.ComponentName startService(Intent service) {
+                throw new IllegalStateException("Not allowed to start service in background");
+            }
+        };
+        com.termux.api.TermuxApiReceiver receiver = new com.termux.api.TermuxApiReceiver();
+        UsbAPI.onReceive(receiver, restrictedContext, request("list"));
+        var reply1 = reply();
+        assertSame(receiver, reply1.owner());
+        assertTrue(reply1.text().contains("Failed to start USB service"));
+
+        android.content.ContextWrapper deniedContext = new android.content.ContextWrapper(app) {
+            @Override public android.content.ComponentName startService(Intent service) {
+                throw new SecurityException("Permission denied to start service");
+            }
+        };
+        UsbAPI.onReceive(deniedContext, request("open"));
+        var reply2 = reply();
+        assertSame(deniedContext, reply2.owner());
+        assertTrue(reply2.text().contains("Failed to start USB service"));
+    }
+
+    public static class NullUsbManagerService extends UsbAPI.UsbService {
+        @Override public Object getSystemService(String name) {
+            if (USB_SERVICE.equals(name)) return null;
+            return super.getSystemService(name);
+        }
+    }
+
+    @Test public void nullUsbManagerReturnsErrorsAndStopsService() throws Exception {
+        var controller = Robolectric.buildService(NullUsbManagerService.class).create();
+        try {
+            var service = controller.get();
+            service.onStartCommand(request("list"), 0, 1);
+            assertTrue(replyAndFinish().contains("USB service unavailable"));
+            assertEquals(1, shadowOf(service).getStopSelfResultId());
+
+            service.onStartCommand(request("permission"), 0, 2);
+            assertTrue(replyAndFinish().contains("USB service unavailable"));
+            assertEquals(2, shadowOf(service).getStopSelfResultId());
+
+            service.onStartCommand(request("open"), 0, 3);
+            assertTrue(replyAndFinish().contains("USB service unavailable"));
+            assertEquals(3, shadowOf(service).getStopSelfResultId());
+        } finally {
+            controller.destroy();
+        }
+    }
+
     private static Intent request(String action) {
         return new Intent(action).putExtra("device", DEVICE);
     }
@@ -268,7 +319,7 @@ public class UsbApiTest {
 
     @Implements(value = ResultReturner.class, isInAndroidSdk = false)
     public static class CommandIO {
-        record Reply(String text, Runnable finished, boolean interrupted) {}
+        record Reply(Object owner, String text, Runnable finished, boolean interrupted) {}
         static final BlockingQueue<Reply> replies = new LinkedBlockingQueue<>();
 
         @Implementation protected static void returnData(Object context, Intent intent,
@@ -282,13 +333,16 @@ public class UsbApiTest {
             if (writer instanceof ResultReturner.WithAncillaryFd ancillary) {
                 try (LocalSocket socket = new LocalSocket()) {
                     ancillary.setOutputSocketForFds(socket);
-                    writer.writeResult(new PrintWriter(output));
-                    ancillary.cleanupFds();
+                    try {
+                        writer.writeResult(new PrintWriter(output));
+                    } finally {
+                        ancillary.cleanupFds();
+                    }
                 }
             } else {
                 writer.writeResult(new PrintWriter(output));
             }
-            replies.add(new Reply(output.toString(), finished, Thread.currentThread().isInterrupted()));
+            replies.add(new Reply(context, output.toString(), finished, Thread.currentThread().isInterrupted()));
         }
     }
 }

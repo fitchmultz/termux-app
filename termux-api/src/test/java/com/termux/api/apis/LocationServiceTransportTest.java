@@ -123,6 +123,7 @@ public class LocationServiceTransportTest {
         static final Map<String, Thread> workerThreadBySocket = new ConcurrentHashMap<>();
         static final Map<String, AtomicInteger> connectCountBySocket = new ConcurrentHashMap<>();
         static final Map<String, AtomicInteger> closeCountBySocket = new ConcurrentHashMap<>();
+        static final Map<String, CountDownLatch> closeLatchBySocket = new ConcurrentHashMap<>();
         static final Map<String, ByteArrayOutputStream> outputBySocket = new ConcurrentHashMap<>();
         static volatile CountDownLatch connectEntered;
         static volatile CountDownLatch releaseConnect;
@@ -138,12 +139,18 @@ public class LocationServiceTransportTest {
             workerThreadBySocket.clear();
             connectCountBySocket.clear();
             closeCountBySocket.clear();
+            closeLatchBySocket.clear();
             outputBySocket.clear();
             connectEntered = null;
             releaseConnect = null;
             failOnConnect = false;
             workerThread.set(null);
             capturedOutput.set(null);
+        }
+
+        static boolean awaitClose(String socketName, long timeout, TimeUnit unit) throws InterruptedException {
+            return closeLatchBySocket.computeIfAbsent(socketName, k -> new CountDownLatch(1))
+                .await(timeout, unit);
         }
 
         @Implementation
@@ -186,9 +193,22 @@ public class LocationServiceTransportTest {
         }
 
         @Implementation
+        protected void setSoTimeout(int n) {
+        }
+
+        @Implementation
+        protected void shutdownInput() {
+        }
+
+        @Implementation
+        protected void shutdownOutput() {
+        }
+
+        @Implementation
         protected void close() {
             if (connectedName != null) {
                 closeCountBySocket.computeIfAbsent(connectedName, k -> new AtomicInteger()).incrementAndGet();
+                closeLatchBySocket.computeIfAbsent(connectedName, k -> new CountDownLatch(1)).countDown();
             }
         }
     }
@@ -325,20 +345,15 @@ public class LocationServiceTransportTest {
 
             releaseConnect.countDown();
             assertTrue(service.transportFinishedLatch.await(3, TimeUnit.SECONDS));
-            Thread worker = BlockingLocalSocketShadow.workerThread.get();
-            assertNotNull(worker);
-            worker.join(3000);
-            assertFalse("Transport worker thread must exit cleanly", worker.isAlive());
+            assertTrue("Transport socket must be closed cleanly",
+                BlockingLocalSocketShadow.awaitClose("delayed-sensor-list", 3, TimeUnit.SECONDS));
+            assertNotNull(BlockingLocalSocketShadow.workerThread.get());
             assertEquals(1, service.transportFinishCalls.get());
             assertEquals(0, (int) ReflectionHelpers.getField(service, "inFlightCommands"));
             assertTrue("One-shot sensor service must stop after transport finishes",
                 shadowOf(service).isStoppedBySelf());
         } finally {
             releaseConnect.countDown();
-            Thread worker = BlockingLocalSocketShadow.workerThread.get();
-            if (worker != null) {
-                worker.join(3000);
-            }
         }
     }
 
@@ -373,10 +388,8 @@ public class LocationServiceTransportTest {
             // Finish destroyed instance 1's late transport -> must NOT decrement or stop replacement instance 2!
             release1.countDown();
             assertTrue(service1.transportFinishedLatch.await(3, TimeUnit.SECONDS));
-            Thread worker1 = BlockingLocalSocketShadow.workerThreadBySocket.get("sensor-inst-1");
-            assertNotNull(worker1);
-            worker1.join(3000);
-            assertFalse(worker1.isAlive());
+            assertTrue(BlockingLocalSocketShadow.awaitClose("sensor-inst-1", 3, TimeUnit.SECONDS));
+            assertNotNull(BlockingLocalSocketShadow.workerThreadBySocket.get("sensor-inst-1"));
 
             assertEquals("Instance 1 inFlightCommands must drop to 0",
                 0, (int) ReflectionHelpers.getField(service1, "inFlightCommands"));
@@ -388,10 +401,8 @@ public class LocationServiceTransportTest {
             // Now finish instance 2's own transport -> instance 2 stops cleanly.
             release2.countDown();
             assertTrue(service2.transportFinishedLatch.await(3, TimeUnit.SECONDS));
-            Thread worker2 = BlockingLocalSocketShadow.workerThreadBySocket.get("sensor-inst-2");
-            assertNotNull(worker2);
-            worker2.join(3000);
-            assertFalse(worker2.isAlive());
+            assertTrue(BlockingLocalSocketShadow.awaitClose("sensor-inst-2", 3, TimeUnit.SECONDS));
+            assertNotNull(BlockingLocalSocketShadow.workerThreadBySocket.get("sensor-inst-2"));
 
             assertEquals(0, (int) ReflectionHelpers.getField(service2, "inFlightCommands"));
             assertTrue("Replacement instance 2 must stop once its own transport finishes",
@@ -399,10 +410,6 @@ public class LocationServiceTransportTest {
         } finally {
             release1.countDown();
             release2.countDown();
-            Thread w1 = BlockingLocalSocketShadow.workerThreadBySocket.get("sensor-inst-1");
-            if (w1 != null) w1.join(3000);
-            Thread w2 = BlockingLocalSocketShadow.workerThreadBySocket.get("sensor-inst-2");
-            if (w2 != null) w2.join(3000);
         }
     }
 
@@ -428,20 +435,15 @@ public class LocationServiceTransportTest {
 
             releaseConnect.countDown();
             assertTrue(service.transportFinishedLatch.await(3, TimeUnit.SECONDS));
-            Thread worker = BlockingLocalSocketShadow.workerThread.get();
-            assertNotNull(worker);
-            worker.join(3000);
-            assertFalse("Transport worker thread must exit cleanly after connect failure", worker.isAlive());
+            assertTrue("Transport socket must be closed cleanly after connect failure",
+                BlockingLocalSocketShadow.awaitClose("delayed-media-info", 3, TimeUnit.SECONDS));
+            assertNotNull(BlockingLocalSocketShadow.workerThread.get());
             assertEquals(1, service.transportFinishCalls.get());
             assertEquals(0, (int) ReflectionHelpers.getField(service, "inFlightCommands"));
             assertTrue("Idle MediaPlayerService must stop after failed transport settles",
                 shadowOf(service).isStoppedBySelf());
         } finally {
             releaseConnect.countDown();
-            Thread worker = BlockingLocalSocketShadow.workerThread.get();
-            if (worker != null) {
-                worker.join(3000);
-            }
         }
     }
 
@@ -512,10 +514,9 @@ public class LocationServiceTransportTest {
 
             assertTrue("Second request must connect to its output socket",
                 req2Connected.await(3, TimeUnit.SECONDS));
-            Thread req2Worker = BlockingLocalSocketShadow.workerThreadBySocket.get("sensor-preconn-2");
-            assertNotNull(req2Worker);
-            req2Worker.join(3000);
-            assertFalse("Second request transport thread must exit cleanly", req2Worker.isAlive());
+            assertTrue("Second request transport socket must close cleanly",
+                BlockingLocalSocketShadow.awaitClose("sensor-preconn-2", 3, TimeUnit.SECONDS));
+            assertNotNull(BlockingLocalSocketShadow.workerThreadBySocket.get("sensor-preconn-2"));
 
             assertFalse("Service must stay alive until cancelled writer1 finishes connecting and closing",
                 shadowOf(service).isStoppedBySelf());
@@ -550,10 +551,6 @@ public class LocationServiceTransportTest {
             SensorAPI.SensorReaderService.SensorOutputWriter w1 = writer1Ref.get();
             if (w1 != null) {
                 w1.join(3000);
-            }
-            Thread w2 = BlockingLocalSocketShadow.workerThreadBySocket.get("sensor-preconn-2");
-            if (w2 != null) {
-                w2.join(3000);
             }
         }
     }
@@ -713,20 +710,19 @@ public class LocationServiceTransportTest {
 
             assertTrue("Request 2 must NOT be head-of-line blocked by Request 1's stalled result socket",
                 entered2.await(1, TimeUnit.SECONDS));
-            Thread worker2 = BlockingLocalSocketShadow.workerThreadBySocket.get("wp-fast-2");
-            assertNotNull(worker2);
-            worker2.join(3000);
-            assertFalse("Request 2 transport worker must finish cleanly", worker2.isAlive());
+            assertTrue("Request 2 transport socket must close cleanly",
+                BlockingLocalSocketShadow.awaitClose("wp-fast-2", 3, TimeUnit.SECONDS));
+            assertNotNull(BlockingLocalSocketShadow.workerThreadBySocket.get("wp-fast-2"));
 
             assertFalse("Service must stay alive while Request 1's result transport is still in flight",
                 shadowOf(service).isStoppedBySelf());
 
             // Now unblock Request 1's transport -> service must stop exactly once after all transports finish.
             release1.countDown();
-            Thread worker1 = BlockingLocalSocketShadow.workerThreadBySocket.get("wp-blocked-1");
-            assertNotNull(worker1);
-            worker1.join(3000);
-            assertFalse("Request 1 transport worker must exit cleanly", worker1.isAlive());
+            assertTrue("Request 1 transport socket must close cleanly",
+                BlockingLocalSocketShadow.awaitClose("wp-blocked-1", 3, TimeUnit.SECONDS));
+            assertTrue("WallpaperService must finish after all transports settle",
+                service.stoppedLatch.await(3, TimeUnit.SECONDS));
 
             // Wait for FIFO coordinator to finish Request 2's finally block before checking final count.
             CountDownLatch coordinatorDrained = new CountDownLatch(1);
@@ -743,10 +739,6 @@ public class LocationServiceTransportTest {
                 1, CountingServiceShadow.stopSelfResultCalls.get());
         } finally {
             release1.countDown();
-            Thread w1 = BlockingLocalSocketShadow.workerThreadBySocket.get("wp-blocked-1");
-            if (w1 != null) w1.join(3000);
-            Thread w2 = BlockingLocalSocketShadow.workerThreadBySocket.get("wp-fast-2");
-            if (w2 != null) w2.join(3000);
             service.onDestroy();
         }
     }
@@ -759,7 +751,7 @@ public class LocationServiceTransportTest {
         AtomicInteger onFinishedCalls = new AtomicInteger(0);
         Intent failingIntent = new Intent() {
             @Override
-            public boolean getBooleanExtra(String name, boolean defaultValue) {
+            public void removeExtra(String name) {
                 throw new RuntimeException("pre-transport setup failure");
             }
         };

@@ -65,14 +65,17 @@ public class DebuggingPreferencesFragment extends PreferenceFragmentCompat {
 
 class DebuggingPreferencesDataStore extends PreferenceDataStore {
 
+    private static final String LOG_TAG = "DebuggingPreferencesDataStore";
+
     private final Context mContext;
     private final TermuxAPIAppSharedPreferences mPreferences;
 
     private static DebuggingPreferencesDataStore mInstance;
 
     private DebuggingPreferencesDataStore(Context context) {
-        mContext = context;
-        mPreferences = TermuxAPIAppSharedPreferences.build(context, true);
+        Context appContext = context.getApplicationContext();
+        mContext = appContext != null ? appContext : context;
+        mPreferences = TermuxAPIAppSharedPreferences.build(mContext, true);
     }
 
     public static synchronized DebuggingPreferencesDataStore getInstance(Context context) {
@@ -82,7 +85,13 @@ class DebuggingPreferencesDataStore extends PreferenceDataStore {
         return mInstance;
     }
 
+    static synchronized void resetInstanceForTesting() {
+        mInstance = null;
+    }
 
+    Context getStoredContextForTesting() {
+        return mContext;
+    }
 
     @Override
     @Nullable
@@ -106,7 +115,16 @@ class DebuggingPreferencesDataStore extends PreferenceDataStore {
         switch (key) {
             case "log_level":
                 if (value != null) {
-                    mPreferences.setLogLevel(mContext, Integer.parseInt(value), true);
+                    try {
+                        int logLevel = Integer.parseInt(value);
+                        if (Logger.isLogLevelValid(logLevel)) {
+                            mPreferences.setLogLevel(mContext, logLevel, true);
+                        } else {
+                            Logger.logError(LOG_TAG, "Ignoring out-of-range log_level value: " + value);
+                        }
+                    } catch (NumberFormatException e) {
+                        Logger.logError(LOG_TAG, "Ignoring malformed log_level value: " + value);
+                    }
                 }
                 break;
             default:

@@ -11,6 +11,8 @@ import android.content.pm.ApplicationInfo;
 import android.net.LocalSocket;
 import android.net.LocalSocketAddress;
 import android.net.LocalSocketAddress.Namespace;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.ParcelFileDescriptor;
 import android.util.JsonWriter;
 
@@ -19,7 +21,6 @@ import androidx.annotation.Nullable;
 
 import com.termux.shared.android.PackageUtils;
 import com.termux.shared.data.IntentUtils;
-import com.termux.shared.errors.Error;
 import com.termux.shared.file.FileUtils;
 import com.termux.shared.file.filesystem.FileType;
 import com.termux.shared.logger.Logger;
@@ -29,13 +30,30 @@ import com.termux.shared.termux.plugins.TermuxPluginUtils;
 
 import java.io.ByteArrayOutputStream;
 import java.io.FileDescriptor;
+import java.io.FilterWriter;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.PrintWriter;
+import java.io.Writer;
+import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
+import java.util.WeakHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 public abstract class ResultReturner {
 
@@ -98,14 +116,102 @@ public abstract class ResultReturner {
      */
     private static final String API_SERVER_STARTTIME_EXTRA = "api_server_starttime";
 
-
     /**
-     * An internal extra intent state which specifies if {@link #returnData(Object, Intent, ResultWriter)}
-     * has already been called. Multiple calls to return data are not allowed.
+     * Legacy internal extra name that must never be trusted from callers and is stripped at ingress
+     * and during {@link #copyIntentExtras(Intent, Intent)}.
      */
-    private static final String __RETURN_DATA_CALLED_EXTRA = "__return_data_called";
+    public static final String __RETURN_DATA_CALLED_EXTRA = "__return_data_called";
 
+    /** Default per-operation socket timeout for local IPC sockets. */
+    static final int DEFAULT_SOCKET_TIMEOUT_MS = 30_000;
 
+    /** Default end-to-end transport deadline before sockets are closed and the worker is interrupted. */
+    static final long DEFAULT_TRANSPORT_DEADLINE_MS = TimeUnit.MINUTES.toMillis(5);
+
+    /** Default maximum bytes buffered by {@link WithStringInput} (8 MiB). */
+    public static final int DEFAULT_MAX_STRING_INPUT_BYTES = 8 * 1024 * 1024;
+
+    private static final int EXECUTOR_CORE_POOL_SIZE = 4;
+    private static final int EXECUTOR_MAX_POOL_SIZE = 16;
+    private static final int EXECUTOR_QUEUE_CAPACITY = 64;
+    private static final long EXECUTOR_KEEP_ALIVE_SECONDS = 30L;
+
+    interface LocalSocketFactory {
+        LocalSocket create();
+    }
+
+    interface ErrorNotifier {
+        void notifyError(Context context, String logTag, String title, String header, String message, Throwable t);
+    }
+
+    interface ApiServerAliveChecker {
+        @Nullable
+        Boolean isAlive(Intent intent, boolean logMessage);
+    }
+
+    private static final Map<Intent, Boolean> RETURNED_INTENTS = new WeakHashMap<>();
+
+    private static final ExecutorService DEFAULT_EXECUTOR = createDefaultExecutor();
+    private static final ScheduledExecutorService DEADLINE_SCHEDULER =
+        Executors.newSingleThreadScheduledExecutor(createDaemonThreadFactory("TermuxApiResultDeadline-"));
+
+    private static final LocalSocketFactory DEFAULT_SOCKET_FACTORY = LocalSocket::new;
+    private static final ErrorNotifier DEFAULT_ERROR_NOTIFIER = (ctx, logTag, title, header, message, t) ->
+        TermuxPluginUtils.sendPluginCommandErrorNotification(ctx, logTag, title, header,
+            MarkdownUtils.getMarkdownCodeForString(Logger.getMessageAndStackTraceString(message, t), true),
+            false, false, true);
+    private static final ApiServerAliveChecker DEFAULT_ALIVE_CHECKER = ResultReturner::isApiServerAlive;
+
+    static volatile ExecutorService resultExecutor = DEFAULT_EXECUTOR;
+    static volatile LocalSocketFactory socketFactory = DEFAULT_SOCKET_FACTORY;
+    static volatile ErrorNotifier errorNotifier = DEFAULT_ERROR_NOTIFIER;
+    static volatile ApiServerAliveChecker apiServerAliveChecker = DEFAULT_ALIVE_CHECKER;
+    static volatile int socketTimeoutMs = DEFAULT_SOCKET_TIMEOUT_MS;
+    static volatile long transportDeadlineMs = DEFAULT_TRANSPORT_DEADLINE_MS;
+    static volatile int maxStringInputBytes = DEFAULT_MAX_STRING_INPUT_BYTES;
+
+    private static ExecutorService createDefaultExecutor() {
+        ThreadPoolExecutor executor = new ThreadPoolExecutor(
+            EXECUTOR_CORE_POOL_SIZE,
+            EXECUTOR_MAX_POOL_SIZE,
+            EXECUTOR_KEEP_ALIVE_SECONDS,
+            TimeUnit.SECONDS,
+            new LinkedBlockingQueue<>(EXECUTOR_QUEUE_CAPACITY),
+            createDaemonThreadFactory("TermuxApiResultReturner-"),
+            new ThreadPoolExecutor.AbortPolicy()
+        );
+        executor.allowCoreThreadTimeOut(true);
+        return executor;
+    }
+
+    private static ThreadFactory createDaemonThreadFactory(String prefix) {
+        AtomicInteger counter = new AtomicInteger();
+        return runnable -> {
+            Thread thread = new Thread(runnable, prefix + counter.incrementAndGet());
+            thread.setDaemon(true);
+            return thread;
+        };
+    }
+
+    static ExecutorService getDefaultExecutor() {
+        return DEFAULT_EXECUTOR;
+    }
+
+    static void resetTestHooks() {
+        resultExecutor = DEFAULT_EXECUTOR;
+        socketFactory = DEFAULT_SOCKET_FACTORY;
+        errorNotifier = DEFAULT_ERROR_NOTIFIER;
+        apiServerAliveChecker = DEFAULT_ALIVE_CHECKER;
+        socketTimeoutMs = DEFAULT_SOCKET_TIMEOUT_MS;
+        transportDeadlineMs = DEFAULT_TRANSPORT_DEADLINE_MS;
+        maxStringInputBytes = DEFAULT_MAX_STRING_INPUT_BYTES;
+    }
+
+    public static void stripInternalExtras(@Nullable Intent intent) {
+        if (intent != null) {
+            intent.removeExtra(__RETURN_DATA_CALLED_EXTRA);
+        }
+    }
 
     public interface ResultWriter {
         void writeResult(PrintWriter out) throws Exception;
@@ -153,13 +259,23 @@ public abstract class ResultReturner {
             return true;
         }
 
+        protected int getMaxInputBytes() {
+            return maxStringInputBytes;
+        }
+
         @Override
         public final void setInput(InputStream inputStream) throws Exception {
+            int maxBytes = getMaxInputBytes();
             ByteArrayOutputStream baos = new ByteArrayOutputStream();
-            byte[] buffer = new byte[1024];
+            byte[] buffer = new byte[4096];
+            int totalRead = 0;
             int l;
             while ((l = inputStream.read(buffer)) > 0) {
+                if (maxBytes >= 0 && l > maxBytes - totalRead) {
+                    throw new IOException("Input stream exceeds maximum allowed size of " + maxBytes + " bytes");
+                }
                 baos.write(buffer, 0, l);
+                totalRead += l;
             }
             inputString = new String(baos.toByteArray(), StandardCharsets.UTF_8);
             if (trimInput()) inputString = inputString.trim();
@@ -174,55 +290,89 @@ public abstract class ResultReturner {
             this.outputSocket = outputSocket;
         }
 
-        public final void sendFd(PrintWriter out, int fd) {
+        /**
+         * Borrows {@code fd} by duplicating it with {@link ParcelFileDescriptor#fromFd(int)},
+         * sends the duplicate as ancillary data on the output socket, and leaves ownership of the
+         * caller's original descriptor untouched.
+         */
+        public final void sendFd(PrintWriter out, int fd) throws IOException {
+            if (this.outputSocket == null) {
+                throw new IllegalStateException("Output socket is not set for ancillary file descriptor transfer");
+            }
             // If fd already sent, then error out as we only support sending one currently.
             if (this.pfds[0] != null) {
                 Logger.logStackTraceWithMessage(LOG_TAG, "File descriptor already sent", new Exception());
                 return;
             }
 
-            this.pfds[0] = ParcelFileDescriptor.adoptFd(fd);
-            FileDescriptor[] fds = { pfds[0].getFileDescriptor() };
+            ParcelFileDescriptor dup = ParcelFileDescriptor.fromFd(fd);
+            this.pfds[0] = dup;
+            FileDescriptor[] fds = { dup.getFileDescriptor() };
 
             // Set fd to be sent
             outputSocket.setFileDescriptorsForSend(fds);
+            try {
+                // As per the docs:
+                // > The file descriptors will be sent with the next write of normal data, and will be
+                //   delivered in a single ancillary message.
+                // - https://developer.android.com/reference/android/net/LocalSocket#setFileDescriptorsForSend(java.io.FileDescriptor[])
+                // So we write the `@` character. It is not special, it is just the chosen character
+                // expected as the message by the native `termux-api` command when a fd is sent.
+                // - https://github.com/termux/termux-api-package/blob/e62bdadea3f26b60430bb85248f300fee68ecdcc/termux-api.c#L358
+                out.print("@");
 
-            // As per the docs:
-            // > The file descriptors will be sent with the next write of normal data, and will be
-            //   delivered in a single ancillary message.
-            // - https://developer.android.com/reference/android/net/LocalSocket#setFileDescriptorsForSend(java.io.FileDescriptor[])
-            // So we write the `@` character. It is not special, it is just the chosen character
-            // expected as the message by the native `termux-api` command when a fd is sent.
-            // - https://github.com/termux/termux-api-package/blob/e62bdadea3f26b60430bb85248f300fee68ecdcc/termux-api.c#L358
-            out.print("@");
-
-            // Actually send the by fd by flushing the data previously written (`@`) as PrintWriter is buffered.
-            out.flush();
-
-            // Clear existing fd after it has been sent, otherwise it will get sent for every data write,
-            // even though we are currently not writing anything else. Android will not clear it automatically.
-            // - https://cs.android.com/android/platform/superproject/main/+/main:frameworks/base/core/java/android/net/LocalSocketImpl.java;l=523?q=setFileDescriptorsForSend
-            // - https://cs.android.com/android/_/android/platform/frameworks/base/+/refs/tags/android-14.0.0_r1:core/jni/android_net_LocalSocketImpl.cpp;l=194
-            outputSocket.setFileDescriptorsForSend(null);
+                // Actually send the fd by flushing the data previously written (`@`) as PrintWriter is buffered.
+                out.flush();
+            } finally {
+                // Clear existing fd after it has been sent (or failed), otherwise it will get sent for
+                // every subsequent data write. Android will not clear it automatically.
+                // - https://cs.android.com/android/platform/superproject/main/+/main:frameworks/base/core/java/android/net/LocalSocketImpl.java;l=523?q=setFileDescriptorsForSend
+                // - https://cs.android.com/android/_/android/platform/frameworks/base/+/refs/tags/android-14.0.0_r1:core/jni/android_net_LocalSocketImpl.cpp;l=194
+                try {
+                    outputSocket.setFileDescriptorsForSend(null);
+                } catch (Exception e) {
+                    Logger.logStackTraceWithMessage(LOG_TAG, "Failed to clear ancillary file descriptors", e);
+                }
+            }
         }
 
         public final void cleanupFds() {
-          if (this.pfds[0] != null) {
-            try {
-              this.pfds[0].close();
-            } catch (IOException e) {
-              Logger.logStackTraceWithMessage(LOG_TAG, "Failed to close file descriptor", e);
+            ParcelFileDescriptor local = this.pfds[0];
+            this.pfds[0] = null;
+            if (local != null) {
+                try {
+                    local.close();
+                } catch (IOException e) {
+                    Logger.logStackTraceWithMessage(LOG_TAG, "Failed to close file descriptor", e);
+                }
             }
-          }
+        }
+    }
+
+    private static final class NonClosingWriter extends FilterWriter {
+        boolean closed;
+
+        NonClosingWriter(@NonNull Writer out) {
+            super(out);
+        }
+
+        @Override
+        public void close() throws IOException {
+            closed = true;
+            flush();
         }
     }
 
     public static abstract class ResultJsonWriter implements ResultWriter {
         @Override
         public final void writeResult(PrintWriter out) throws Exception {
-            JsonWriter writer = new JsonWriter(out);
+            NonClosingWriter nonClosing = new NonClosingWriter(out);
+            JsonWriter writer = new JsonWriter(nonClosing);
             writer.setIndent("  ");
             writeJson(writer);
+            if (!nonClosing.closed) {
+                writer.flush();
+            }
             out.println(); // To add trailing newline.
         }
 
@@ -243,8 +393,7 @@ public abstract class ResultReturner {
         newIntent.putExtra(API_SERVER_PID_EXTRA, origIntent.getIntExtra(API_SERVER_PID_EXTRA, -1));
         newIntent.putExtra(API_SERVER_UID_EXTRA, origIntent.getIntExtra(API_SERVER_UID_EXTRA, -1));
         newIntent.putExtra(API_SERVER_STARTTIME_EXTRA, origIntent.getLongExtra(API_SERVER_STARTTIME_EXTRA, -1));
-        newIntent.putExtra(__RETURN_DATA_CALLED_EXTRA, origIntent.getBooleanExtra(__RETURN_DATA_CALLED_EXTRA, false));
-
+        stripInternalExtras(newIntent);
     }
 
     /**
@@ -322,155 +471,281 @@ public abstract class ResultReturner {
         }
     }
 
+    private static void finishResult(final boolean isOrderedBroadcast,
+                                     @Nullable final PendingResult asyncResult,
+                                     @Nullable final Activity activity,
+                                     final int resultCode) {
+        if (asyncResult != null) {
+            try {
+                if (isOrderedBroadcast) {
+                    asyncResult.setResultCode(resultCode);
+                }
+            } catch (Exception e) {
+                Logger.logStackTraceWithMessage(LOG_TAG, "Failed to set broadcast result code", e);
+            }
+            try {
+                asyncResult.finish();
+            } catch (Exception e) {
+                Logger.logStackTraceWithMessage(LOG_TAG, "Failed to finish PendingResult", e);
+            }
+        } else if (activity != null) {
+            Runnable finishActivity = () -> {
+                try {
+                    activity.setResult(resultCode);
+                } catch (Exception e) {
+                    Logger.logStackTraceWithMessage(LOG_TAG, "Failed to set activity result", e);
+                }
+                try {
+                    activity.finish();
+                } catch (Exception e) {
+                    Logger.logStackTraceWithMessage(LOG_TAG, "Failed to finish activity", e);
+                }
+            };
+            Looper mainLooper = Looper.getMainLooper();
+            if (mainLooper != null && Looper.myLooper() != mainLooper) {
+                new Handler(mainLooper).post(finishActivity);
+            } else {
+                finishActivity.run();
+            }
+        }
+    }
+
+    private static void abortSocket(@Nullable LocalSocket socket) {
+        if (socket == null) return;
+        try {
+            socket.shutdownInput();
+        } catch (Exception ignored) {
+        }
+        try {
+            socket.shutdownOutput();
+        } catch (Exception ignored) {
+        }
+        try {
+            socket.close();
+        } catch (Exception ignored) {
+        }
+    }
+
+    static boolean isClientGoneConnectException(@NonNull Throwable t) {
+        if (!(t instanceof IOException)) return false;
+        String message = t.getMessage();
+        if (message == null) return false;
+        return message.contains("Connection refused") || message.contains("No such file or directory");
+    }
+
+    static boolean shouldSendErrorNotification(@Nullable Intent intent, @NonNull Throwable t, boolean inConnectPhase) {
+        if (inConnectPhase && isClientGoneConnectException(t)) {
+            Boolean apiServerAlive = intent != null ? apiServerAliveChecker.isAlive(intent, true) : null;
+            // If API server is still alive and connect still failed, only then show notification.
+            // The client API server process may exit early without waiting for result (yielding
+            // ECONNREFUSED on abstract sockets or ENOENT on unlinked filesystem sockets).
+            return Boolean.TRUE.equals(apiServerAlive);
+        }
+        return true;
+    }
+
     /**
-     * Run in a separate thread, unless the context is an IntentService, invoking {@code onFinished}
-     * unconditionally exactly once when the transport attempt finishes or fails (including pre-transport
-     * setup or thread startup errors).
+     * Run in a bounded background worker pool, unless the context is an IntentService, invoking
+     * {@code onFinished} unconditionally exactly once when the transport attempt finishes or fails
+     * (including pre-transport setup or executor rejection errors).
      */
     public static void returnData(Object context, final Intent intent, final ResultWriter resultWriter,
                                   @Nullable final Runnable onFinished) {
+        final BroadcastReceiver receiver = (context instanceof BroadcastReceiver) ? (BroadcastReceiver) context : null;
+        final Activity activity = (context instanceof Activity) ? (Activity) context : null;
+        // Capture ordered-broadcast state before goAsync(), which clears BroadcastReceiver.mPendingResult.
+        final boolean isOrderedBroadcast = receiver != null && receiver.isOrderedBroadcast();
+        PendingResult asyncResult = null;
         final Runnable runnable;
         final boolean runInThread;
+        final AtomicBoolean finalized = new AtomicBoolean(false);
+
         try {
-            boolean returnDataCalled = intent.getBooleanExtra(__RETURN_DATA_CALLED_EXTRA, false);
-            if (!returnDataCalled) {
-                intent.putExtra(__RETURN_DATA_CALLED_EXTRA, true);
+            if (intent == null) {
+                throw new IllegalArgumentException("Intent cannot be null");
             }
 
-            final BroadcastReceiver receiver = (BroadcastReceiver) ((context instanceof BroadcastReceiver) ? context : null);
-            final Activity activity = (Activity) ((context instanceof Activity) ? context : null);
-            final PendingResult asyncResult = receiver != null && !returnDataCalled ? receiver.goAsync() : null;
+            // Never trust caller-supplied __return_data_called extras; track duplicate calls
+            // internally by Intent identity.
+            stripInternalExtras(intent);
+            final boolean returnDataCalled;
+            synchronized (RETURNED_INTENTS) {
+                returnDataCalled = RETURNED_INTENTS.put(intent, Boolean.TRUE) != null;
+            }
+
+            final PendingResult pendingResult = (receiver != null && !returnDataCalled) ? receiver.goAsync() : null;
+            asyncResult = pendingResult;
 
             // Store caller function stack trace to add to exception messages thrown inside `Runnable`
-            // lambda in case its run in a thread as it will not be included by default.
+            // lambda in case its run in a worker thread as it will not be included by default.
             runInThread = shouldRunThreadForResultRunnable(context);
             final Throwable callerStackTrace = runInThread ? new Exception("Called by:") : null;
 
             runnable = () -> {
-            PrintWriter writer = null;
-            LocalSocket outputSocket = null;
-            try {
-                // If `ResultReturner.returnData()` is called again, then attempting to connect to
-                // output/input socket again would fail with `java.io.IOException: Connection refused`,
-                // which is also handled below in the exception catch block, but since the API server
-                // process may have already been killed after receiving result from initial call
-                // to `ResultReturner.returnData()`, an error notification will not be shown.
-                // However, a call to `ResultReturner.returnData()` would be from a faulty logic
-                // in a API command receiver, and the user should be notified, so that they can
-                // report to the developers to fix the logic.
-                if (returnDataCalled) {
-                    throw new IllegalStateException("ResultReturner.returnData() is being called again for the same API command");
-                }
+                PrintWriter writer = null;
+                LocalSocket outputSocket = null;
+                AtomicReference<LocalSocket> activeOutputSocket = new AtomicReference<>();
+                AtomicReference<LocalSocket> activeInputSocket = new AtomicReference<>();
+                AtomicBoolean timedOut = new AtomicBoolean(false);
+                ScheduledFuture<?> deadlineFuture = null;
+                boolean inConnectPhase = false;
+                int resultCode = 1;
+                final Thread workerThread = Thread.currentThread();
 
-                outputSocket = new LocalSocket();
-                String outputSocketAddress = intent.getStringExtra(SOCKET_OUTPUT_EXTRA);
-                if (outputSocketAddress == null || outputSocketAddress.isEmpty())
-                    throw new IOException("Missing '" + SOCKET_OUTPUT_EXTRA + "' extra");
-                Logger.logDebug(LOG_TAG, "Connecting to output socket \"" + outputSocketAddress + "\"");
-                outputSocket.connect(getApiLocalSocketAddress(ResultReturner.context, "output", outputSocketAddress));
-                writer = new PrintWriter(outputSocket.getOutputStream());
+                try {
+                    // If `ResultReturner.returnData()` is called again for the same Intent,
+                    // surface an IllegalStateException so faulty command receivers are caught.
+                    if (returnDataCalled) {
+                        throw new IllegalStateException("ResultReturner.returnData() is being called again for the same API command");
+                    }
 
-                if (resultWriter != null) {
-                    if(resultWriter instanceof WithAncillaryFd) {
-                      ((WithAncillaryFd) resultWriter).setOutputSocketForFds(outputSocket);
+                    final long deadlineMs = transportDeadlineMs;
+                    if (deadlineMs > 0) {
+                        deadlineFuture = DEADLINE_SCHEDULER.schedule(() -> {
+                            if (timedOut.compareAndSet(false, true)) {
+                                Logger.logError(LOG_TAG, "Result transport timed out after " + deadlineMs + " ms for "
+                                    + getApiMethodLabel(intent));
+                                abortSocket(activeInputSocket.get());
+                                abortSocket(activeOutputSocket.get());
+                                workerThread.interrupt();
+                            }
+                        }, deadlineMs, TimeUnit.MILLISECONDS);
                     }
-                    if (resultWriter instanceof BinaryOutput) {
-                        BinaryOutput bout = (BinaryOutput) resultWriter;
-                        bout.setOutput(outputSocket.getOutputStream());
-                    }
-                    if (resultWriter instanceof WithInput) {
-                        try (LocalSocket inputSocket = new LocalSocket()) {
-                            String inputSocketAddress = intent.getStringExtra(SOCKET_INPUT_EXTRA);
-                            if (inputSocketAddress == null || inputSocketAddress.isEmpty())
-                                throw new IOException("Missing '" + SOCKET_INPUT_EXTRA + "' extra");
-                            inputSocket.connect(getApiLocalSocketAddress(ResultReturner.context, "input", inputSocketAddress));
-                            ((WithInput) resultWriter).setInput(inputSocket.getInputStream());
-                            resultWriter.writeResult(writer);
+
+                    outputSocket = socketFactory.create();
+                    activeOutputSocket.set(outputSocket);
+                    String outputSocketAddress = intent.getStringExtra(SOCKET_OUTPUT_EXTRA);
+                    if (outputSocketAddress == null || outputSocketAddress.isEmpty())
+                        throw new IOException("Missing '" + SOCKET_OUTPUT_EXTRA + "' extra");
+                    Logger.logDebug(LOG_TAG, "Connecting to output socket \"" + outputSocketAddress + "\"");
+                    inConnectPhase = true;
+                    outputSocket.connect(getApiLocalSocketAddress(ResultReturner.context, "output", outputSocketAddress));
+                    inConnectPhase = false;
+                    outputSocket.setSoTimeout(socketTimeoutMs);
+                    writer = new PrintWriter(outputSocket.getOutputStream());
+
+                    if (resultWriter != null) {
+                        try {
+                            if (resultWriter instanceof WithAncillaryFd) {
+                                ((WithAncillaryFd) resultWriter).setOutputSocketForFds(outputSocket);
+                            }
+                            if (resultWriter instanceof BinaryOutput) {
+                                BinaryOutput bout = (BinaryOutput) resultWriter;
+                                bout.setOutput(outputSocket.getOutputStream());
+                            }
+                            if (resultWriter instanceof WithInput) {
+                                try (LocalSocket inputSocket = socketFactory.create()) {
+                                    activeInputSocket.set(inputSocket);
+                                    String inputSocketAddress = intent.getStringExtra(SOCKET_INPUT_EXTRA);
+                                    if (inputSocketAddress == null || inputSocketAddress.isEmpty())
+                                        throw new IOException("Missing '" + SOCKET_INPUT_EXTRA + "' extra");
+                                    inConnectPhase = true;
+                                    inputSocket.connect(getApiLocalSocketAddress(ResultReturner.context, "input", inputSocketAddress));
+                                    inConnectPhase = false;
+                                    inputSocket.setSoTimeout(socketTimeoutMs);
+                                    ((WithInput) resultWriter).setInput(inputSocket.getInputStream());
+                                    resultWriter.writeResult(writer);
+                                } finally {
+                                    activeInputSocket.set(null);
+                                }
+                            } else {
+                                resultWriter.writeResult(writer);
+                            }
+                        } finally {
+                            if (resultWriter instanceof WithAncillaryFd) {
+                                ((WithAncillaryFd) resultWriter).cleanupFds();
+                            }
                         }
-                    } else {
-                        resultWriter.writeResult(writer);
                     }
-                    if (resultWriter instanceof WithAncillaryFd) {
-                      ((WithAncillaryFd) resultWriter).cleanupFds();
+
+                    writer.flush();
+                    if (writer.checkError()) {
+                        throw new IOException("Failed to write command result");
+                    }
+                    if (timedOut.get()) {
+                        throw new SocketTimeoutException("Result transport timed out");
+                    }
+
+                    Logger.logVerbose(LOG_TAG, "Exiting " + LOG_TAG + " for " + getApiMethodLabel(intent) +
+                        " sent by API server " + getApiServerLabel(intent));
+                    resultCode = 0;
+                } catch (Throwable t) {
+                    if (timedOut.get() && !(t instanceof SocketTimeoutException)) {
+                        SocketTimeoutException timeoutException = new SocketTimeoutException("Result transport timed out");
+                        timeoutException.initCause(t);
+                        t = timeoutException;
+                    }
+
+                    String header = "Error in " + LOG_TAG + " for " + getApiMethodLabel(intent) +
+                        " sent by API server " + getApiServerLabel(intent);
+                    String message = header + ":\n\n" +
+                        IntentUtils.getIntentString(intent) + "\n\n" +
+                        "Error";
+
+                    if (callerStackTrace != null)
+                        t.addSuppressed(callerStackTrace);
+
+                    Logger.logStackTraceWithMessage(LOG_TAG, message, t);
+
+                    if (shouldSendErrorNotification(intent, t, inConnectPhase)) {
+                        errorNotifier.notifyError(ResultReturner.context, LOG_TAG,
+                            TermuxConstants.TERMUX_API_APP_NAME + " Error", header, message, t);
+                    }
+                    resultCode = 1;
+                } finally {
+                    if (deadlineFuture != null) {
+                        deadlineFuture.cancel(false);
+                    }
+                    activeOutputSocket.set(null);
+                    activeInputSocket.set(null);
+                    if (timedOut.get()) {
+                        // Clear interrupt flag if our own deadline interrupted this pooled worker thread.
+                        Thread.interrupted();
+                    }
+
+                    if (writer != null) {
+                        try {
+                            writer.close();
+                        } catch (Exception e) {
+                            Logger.logStackTraceWithMessage(LOG_TAG, "Failed to close writer", e);
+                        }
+                    }
+                    if (outputSocket != null) {
+                        try {
+                            outputSocket.close();
+                        } catch (Exception e) {
+                            Logger.logStackTraceWithMessage(LOG_TAG, "Failed to close output socket", e);
+                        }
+                    }
+
+                    if (finalized.compareAndSet(false, true)) {
+                        finishResult(isOrderedBroadcast, pendingResult, activity, resultCode);
+                        invokeOnFinished(onFinished);
                     }
                 }
-
-                Logger.logVerbose(LOG_TAG, "Exiting " + LOG_TAG + " for " + getApiMethodLabel(intent) +
-                    " sent by API server " + getApiServerLabel(intent));
-
-                if (asyncResult != null && receiver.isOrderedBroadcast()) {
-                    asyncResult.setResultCode(0);
-                } else if (activity != null) {
-                    activity.setResult(0);
-                }
-            } catch (Throwable t) {
-                String header = "Error in " + LOG_TAG + " for " + getApiMethodLabel(intent) +
-                    " sent by API server " + getApiServerLabel(intent);
-                String message = header + ":\n\n" +
-                    IntentUtils.getIntentString(intent) + "\n\n" +
-                    "Error";
-
-                if (callerStackTrace != null)
-                    t.addSuppressed(callerStackTrace);
-
-                Logger.logStackTraceWithMessage(LOG_TAG, message, t);
-
-                boolean sendNotification = true;
-                if ("java.io.IOException: Connection refused".equals(t.toString())) {
-                    Boolean apiServerAlive = isApiServerAlive(intent, true);
-                    // If API server is still alive and connection was still refused, only then show notification.
-                    // The client API server process may exit early without waiting for result,
-                    // and trying to send data back to it will fail, since that is expected, do not
-                    // show notification for that case.
-                    sendNotification = Boolean.TRUE.equals(apiServerAlive);
-                }
-
-                if (sendNotification) {
-                    // Only add header to notification text.
-                    TermuxPluginUtils.sendPluginCommandErrorNotification(ResultReturner.context, LOG_TAG,
-                        TermuxConstants.TERMUX_API_APP_NAME + " Error", header,
-                        MarkdownUtils.getMarkdownCodeForString(Logger.getMessageAndStackTraceString(message, t), true),
-                        false, false, true);
-                }
-
-                if (asyncResult != null && receiver != null && receiver.isOrderedBroadcast()) {
-                    asyncResult.setResultCode(1);
-                } else if (activity != null) {
-                    activity.setResult(1);
-                }
-            } finally {
-                try {
-                    if (writer != null)
-                        writer.close();
-                    if (outputSocket != null)
-                        outputSocket.close();
-                } catch (Exception e) {
-                    Logger.logStackTraceWithMessage(LOG_TAG, "Failed to close", e);
-                }
-
-                try {
-                    if (asyncResult != null) {
-                        asyncResult.finish();
-                    } else if (activity != null) {
-                        activity.finish();
-                    }
-                } catch (Exception e) {
-                    Logger.logStackTraceWithMessage(LOG_TAG, "Failed to finish", e);
-                }
-
+            };
+        } catch (Throwable t) {
+            if (finalized.compareAndSet(false, true)) {
+                finishResult(isOrderedBroadcast, asyncResult, activity, 1);
                 invokeOnFinished(onFinished);
             }
-        };
-        } catch (Throwable t) {
-            invokeOnFinished(onFinished);
             throw t;
         }
 
         if (runInThread) {
             try {
-                new Thread(runnable).start();
+                resultExecutor.execute(runnable);
+            } catch (RejectedExecutionException e) {
+                Logger.logStackTraceWithMessage(LOG_TAG, "Rejected result task for " + getApiMethodLabel(intent), e);
+                if (finalized.compareAndSet(false, true)) {
+                    finishResult(isOrderedBroadcast, asyncResult, activity, 1);
+                    invokeOnFinished(onFinished);
+                }
             } catch (Throwable t) {
-                invokeOnFinished(onFinished);
+                if (finalized.compareAndSet(false, true)) {
+                    finishResult(isOrderedBroadcast, asyncResult, activity, 1);
+                    invokeOnFinished(onFinished);
+                }
                 throw t;
             }
         } else {
@@ -482,20 +757,20 @@ public abstract class ResultReturner {
 
     /** Get API method label. */
     @NonNull
-    public static String getApiMethodLabel(Intent intent) {
-        String apiMethod = intent.getStringExtra("api_method");
+    public static String getApiMethodLabel(@Nullable Intent intent) {
+        String apiMethod = intent != null ? intent.getStringExtra("api_method") : null;
         return apiMethod != null ? apiMethod + " command" : "command";
     }
 
     /** Get API server label. */
     @NonNull
-    public static String getApiServerLabel(Intent intent) {
-        String outputSocketAddress = intent.getStringExtra(SOCKET_OUTPUT_EXTRA);
+    public static String getApiServerLabel(@Nullable Intent intent) {
+        String outputSocketAddress = intent != null ? intent.getStringExtra(SOCKET_OUTPUT_EXTRA) : null;
         boolean isFileSystemSocket = outputSocketAddress != null && outputSocketAddress.startsWith("/");
 
-        int apiServerPid = intent.getIntExtra(API_SERVER_PID_EXTRA, -1);
-        int apiServerUid = intent.getIntExtra(API_SERVER_UID_EXTRA, -1);
-        long apiServerStartTime = intent.getLongExtra(API_SERVER_STARTTIME_EXTRA, -1);
+        int apiServerPid = intent != null ? intent.getIntExtra(API_SERVER_PID_EXTRA, -1) : -1;
+        int apiServerUid = intent != null ? intent.getIntExtra(API_SERVER_UID_EXTRA, -1) : -1;
+        long apiServerStartTime = intent != null ? intent.getLongExtra(API_SERVER_STARTTIME_EXTRA, -1) : -1;
         if (apiServerPid < 1 || apiServerUid < 0 || apiServerStartTime < 1) {
             return  "(" +
                 "socketType=" + (isFileSystemSocket ? "filesystem" : "abstract") +
