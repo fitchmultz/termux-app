@@ -329,7 +329,7 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
 
             // Attempt to bind to the service, this will call the {@link #onServiceConnected(ComponentName, IBinder)}
             // callback if it succeeds.
-            mServiceBound = bindService(serviceIntent, this, Context.BIND_AUTO_CREATE);
+            mServiceBound = bindService(serviceIntent, this, 0);
             if (!mServiceBound)
                 throw new RuntimeException("bindService() failed");
         } catch (Exception e) {

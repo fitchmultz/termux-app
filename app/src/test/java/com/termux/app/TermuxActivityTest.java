@@ -157,6 +157,7 @@ public class TermuxActivityTest {
         static ServiceConnection pending;
 
         @Implementation @Override protected boolean bindService(Intent intent, ServiceConnection connection, int flags) {
+            Assert.assertEquals(0, flags);
             pending = connection;
             return true;
         }
