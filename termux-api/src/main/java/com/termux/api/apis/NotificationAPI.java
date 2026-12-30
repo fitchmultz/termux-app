@@ -380,6 +380,16 @@ public class NotificationAPI {
         return null;
     }
 
+    /**
+     * Executes a notification reply action with the reply text bound to shell parameter {@code REPLY}
+     * via positional argv ({@code sh -c 'REPLY=$1; shift; <action>' _ <reply>}) instead of string
+     * interpolation so reply text can never become shell syntax.
+     *
+     * <p>Breaking change from upstream string interpolation: unquoted {@code $REPLY} undergoes
+     * standard POSIX word splitting and pathname expansion (globbing). Reply templates should quote
+     * {@code "$REPLY"} (for example, {@code send-msg "$REPLY"}) to pass multiword replies and
+     * wildcards as a single literal argument.
+     */
     public static void onReceiveReplyToNotification(TermuxApiReceiver termuxApiReceiver,
                                                     Context context, Intent intent) {
         Logger.logDebug(LOG_TAG, "onReceiveReplyToNotification");
@@ -434,6 +444,11 @@ public class NotificationAPI {
         return executionIntent;
     }
 
+    /**
+     * Creates a service {@link PendingIntent} executing {@code action} with {@code sh -c} plus any
+     * positional {@code extraArguments} passed out-of-band in argv (e.g. {@code "_", replyText} so
+     * templates can safely reference {@code "$REPLY"} without shell interpolation).
+     */
     static PendingIntent createAction(final Context context, String action, String... extraArguments) {
         Intent executeIntent = createExecuteIntent(action, extraArguments);
         // PendingIntent identity ignores extras, including the shell command.

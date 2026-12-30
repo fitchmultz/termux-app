@@ -7,6 +7,8 @@ Android commands such as `termux-battery-status` and `termux-clipboard-get` need
 
 `$PREFIX/libexec/termux-api` sends `api_method` to the non-exported `com.termux.api.TermuxApiReceiver`. The companion also retains the upstream same-UID socket listener and CLI result protocol.
 
+Notification reply actions bind reply text to the `REPLY` shell parameter via argv (`sh -c 'REPLY=$1; shift; <action>' _ <reply>`) instead of interpolating into the shell string. This is an intentional breaking change from upstream: quote `"$REPLY"` in reply templates (for example, `send-msg "$REPLY"`) so multiword replies and wildcards (`*`, `?`, `[...]`) arrive as a single literal argument rather than undergoing word splitting and globbing.
+
 ## Build and verify
 
 The in-tree `:termux-api` module is based on [termux/termux-api v0.54.1](https://github.com/termux/termux-api/tree/7d907a41dc4812a0177c0afa1afe2263c7bd165c) (GPLv3). Fold version `0.54.1-fold.3` uses version code `1007` (upstream `1004`). It uses this checkout's `:termux-shared` directly, with the same Java 25 LTS, Android SDK, and ARM64 [Fold profile](../FOLD_PROFILE.md) as `:app`. `:termux-api` keeps `targetSdk 28` because `sharedUserId="com.termux"` couples its SELinux domain with `com.termux` ([TARGET_SDK.md](TARGET_SDK.md)). R8 shrinks code and resources while retaining named notification icons. No JNI libraries are packaged.

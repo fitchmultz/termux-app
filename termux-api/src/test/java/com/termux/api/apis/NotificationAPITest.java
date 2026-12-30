@@ -46,7 +46,7 @@ public class NotificationAPITest {
             .putExtra("button_text_1", "Run again")
             .putExtra("button_action_1", "run job")
             .putExtra("button_text_2", "Reply")
-            .putExtra("button_action_2", "reply $REPLY");
+            .putExtra("button_action_2", "reply \"$REPLY\"");
 
         var result = NotificationAPI.buildNotification(context, options);
         Notification notification = result.first.build();
@@ -70,7 +70,7 @@ public class NotificationAPITest {
         assertFalse(reply.actionIntent.isImmutable());
         Intent replyIntent = shadowOf(reply.actionIntent).getSavedIntent();
         assertEquals("NotificationReply", replyIntent.getStringExtra("api_method"));
-        assertEquals("reply $REPLY", replyIntent.getStringExtra("reply_action"));
+        assertEquals("reply \"$REPLY\"", replyIntent.getStringExtra("reply_action"));
         assertEquals("open job", replyIntent.getStringExtra("action"));
         assertEquals("task-1", replyIntent.getStringExtra("id"));
     }

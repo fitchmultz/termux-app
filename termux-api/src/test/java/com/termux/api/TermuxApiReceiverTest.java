@@ -146,7 +146,7 @@ public class TermuxApiReceiverTest {
             dispatch("Notification", new Intent().putExtra("id", "reply")
                 .putExtra("ongoing", ongoing)
                 .putExtra("button_text_1", "Reply")
-                .putExtra("button_action_1", "say $REPLY"), "");
+                .putExtra("button_action_1", "say \"$REPLY\""), "");
             Notification notification = manager.getActiveNotifications()[0].getNotification();
             Notification.Action action = notification.actions[0];
             Intent reply = new Intent(shadowOf(action.actionIntent).getSavedIntent());
@@ -157,7 +157,7 @@ public class TermuxApiReceiverTest {
             new TermuxApiReceiver().onReceive(app, reply);
             Intent command = shadowOf(app).getNextStartedService();
             assertNotNull(command);
-            assertArrayEquals(new String[]{"-c", "say \"Hello\""},
+            assertArrayEquals(new String[]{"-c", "REPLY=$1; shift; say \"$REPLY\"", "_", "Hello"},
                 command.getStringArrayExtra(TERMUX_SERVICE.EXTRA_ARGUMENTS));
             assertEquals(ongoing ? 1 : 0, manager.getActiveNotifications().length);
         }

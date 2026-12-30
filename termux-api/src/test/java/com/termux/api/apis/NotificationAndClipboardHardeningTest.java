@@ -107,11 +107,15 @@ public class NotificationAndClipboardHardeningTest {
         NotificationListAPI.NotificationService._this = null;
     }
 
-    private static String runPosixSh(String[] shArgs) throws Exception {
+    private static String runPosixSh(String[] shArgs, File workingDir) throws Exception {
         List<String> command = new ArrayList<>(shArgs.length + 1);
         command.add("/bin/sh");
         Collections.addAll(command, shArgs);
-        Process process = new ProcessBuilder(command).redirectErrorStream(true).start();
+        ProcessBuilder pb = new ProcessBuilder(command).redirectErrorStream(true);
+        if (workingDir != null) {
+            pb.directory(workingDir);
+        }
+        Process process = pb.start();
         String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
         assertTrue("/bin/sh command timed out", process.waitFor(10, TimeUnit.SECONDS));
         assertEquals("Unexpected /bin/sh exit status, output: " + output, 0, process.exitValue());
@@ -145,13 +149,47 @@ public class NotificationAndClipboardHardeningTest {
             new String[]{"-c", "REPLY=$1; shift; " + template, "_", hostileReply},
             args
         );
-        assertEquals("0|" + hostileReply, runPosixSh(args));
+        assertEquals("0|" + hostileReply, runPosixSh(args, null));
     }
 
     @Test
-    public void notificationReplyPassesReplyViaArgvForUnquotedTemplate() throws Exception {
-        String template = "printf '<%s>' $REPLY";
-        String hostileReply = "$(echo INJECTED) `echo BACKTICK` \";echo_semi;\"";
+    public void notificationReplyPreservesMultiwordWildcardReplyAsSingleArgument() throws Exception {
+        tempFolder.newFile("alpha.txt");
+        tempFolder.newFile("beta.txt");
+        String template = "check() { printf '%d:%s' \"$#\" \"$1\"; }; check \"$REPLY\"";
+        String replyText = "On my way *";
+        Intent options = new Intent()
+            .putExtra("id", "wildcard-reply-test")
+            .putExtra("button_text_1", "Reply")
+            .putExtra("button_action_1", template);
+
+        Notification notification = NotificationAPI.buildNotification(app, options).first.build();
+        Notification.Action replyAction = notification.actions[0];
+        Intent replyIntent = new Intent(shadowOf(replyAction.actionIntent).getSavedIntent());
+
+        Bundle results = new Bundle();
+        results.putCharSequence(replyAction.getRemoteInputs()[0].getResultKey(), replyText);
+        RemoteInput.addResultsToIntent(replyAction.getRemoteInputs(), replyIntent, results);
+
+        NotificationAPI.onReceiveReplyToNotification(new TermuxApiReceiver(), app, replyIntent);
+
+        Intent started = shadowOf(app).getNextStartedService();
+        assertNotNull(started);
+        String[] args = started.getStringArrayExtra(TERMUX_SERVICE.EXTRA_ARGUMENTS);
+        assertArrayEquals(
+            new String[]{"-c", "REPLY=$1; shift; " + template, "_", replyText},
+            args
+        );
+        assertEquals("1:On my way *", runPosixSh(args, tempFolder.getRoot()));
+    }
+
+    @Test
+    public void notificationReplyPreventsCommandInjectionForUnquotedTemplate() throws Exception {
+        File marker = new File(tempFolder.getRoot(), "injected.marker");
+        String template = "printf '%s\\n' $REPLY";
+        String hostileReply = "$(touch " + marker.getAbsolutePath() + ") "
+            + "`touch " + marker.getAbsolutePath() + "` "
+            + "\";touch_" + marker.getAbsolutePath() + ";\"";
         Intent options = new Intent()
             .putExtra("id", "bare-reply-test")
             .putExtra("button_text_1", "Reply")
@@ -174,7 +212,10 @@ public class NotificationAndClipboardHardeningTest {
             new String[]{"-c", "REPLY=$1; shift; " + template, "_", hostileReply},
             args
         );
-        assertEquals("<$(echo><INJECTED)><`echo><BACKTICK`><\";echo_semi;\">", runPosixSh(args));
+        String output = runPosixSh(args, tempFolder.getRoot());
+        assertFalse("Hostile reply must never execute shell commands", marker.exists());
+        assertTrue(output.contains("$(touch"));
+        assertTrue(output.contains("`touch"));
     }
 
     // S23-2: Each notification reply button gets a unique PendingIntent identity + explicit FLAG_MUTABLE
@@ -183,11 +224,11 @@ public class NotificationAndClipboardHardeningTest {
         Intent notifA = new Intent()
             .putExtra("id", "notif-a")
             .putExtra("button_text_1", "Reply A")
-            .putExtra("button_action_1", "reply-a $REPLY");
+            .putExtra("button_action_1", "reply-a \"$REPLY\"");
         Intent notifB = new Intent()
             .putExtra("id", "notif-b")
             .putExtra("button_text_1", "Reply B")
-            .putExtra("button_action_1", "reply-b $REPLY");
+            .putExtra("button_action_1", "reply-b \"$REPLY\"");
 
         Notification builtA = NotificationAPI.buildNotification(app, notifA).first.build();
         Notification builtB = NotificationAPI.buildNotification(app, notifB).first.build();
@@ -220,7 +261,7 @@ public class NotificationAndClipboardHardeningTest {
             .putExtra("ongoing", true)
             .putExtra("action", "open-chat")
             .putExtra("button_text_1", "Reply")
-            .putExtra("button_action_1", "send-msg $REPLY");
+            .putExtra("button_action_1", "send-msg \"$REPLY\"");
 
         SyncCommandIO.stdin = "New message";
         NotificationAPI.onReceiveShowNotification(new TermuxApiReceiver(), app, options);
@@ -228,7 +269,7 @@ public class NotificationAndClipboardHardeningTest {
         Notification initial = manager.getActiveNotifications()[0].getNotification();
         Notification.Action replyAction = initial.actions[0];
         Intent savedReply = shadowOf(replyAction.actionIntent).getSavedIntent();
-        assertEquals("send-msg $REPLY", savedReply.getStringExtra("reply_action"));
+        assertEquals("send-msg \"$REPLY\"", savedReply.getStringExtra("reply_action"));
         assertEquals("open-chat", savedReply.getStringExtra("action"));
 
         Intent replyBroadcast = new Intent(savedReply);
@@ -241,7 +282,7 @@ public class NotificationAndClipboardHardeningTest {
         Intent executed = shadowOf(app).getNextStartedService();
         assertNotNull(executed);
         assertArrayEquals(
-            new String[]{"-c", "REPLY=$1; shift; send-msg $REPLY", "_", "On my way"},
+            new String[]{"-c", "REPLY=$1; shift; send-msg \"$REPLY\"", "_", "On my way"},
             executed.getStringArrayExtra(TERMUX_SERVICE.EXTRA_ARGUMENTS)
         );
 
