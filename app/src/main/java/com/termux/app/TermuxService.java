@@ -521,6 +521,16 @@ public final class TermuxService extends Service implements AppShell.AppShellCli
             executionCommand.resultConfig.resultFileOutputFormat = IntentUtils.getStringExtraIfSet(intent, TERMUX_SERVICE.EXTRA_RESULT_FILE_OUTPUT_FORMAT, null);
             executionCommand.resultConfig.resultFileErrorFormat = IntentUtils.getStringExtraIfSet(intent, TERMUX_SERVICE.EXTRA_RESULT_FILE_ERROR_FORMAT, null);
             executionCommand.resultConfig.resultFilesSuffix = IntentUtils.getStringExtraIfSet(intent, TERMUX_SERVICE.EXTRA_RESULT_FILES_SUFFIX, null);
+
+            // Enforce admission before accepting a file-result command so an accepted command's
+            // completion can never overflow RESULT_WRITER and silently lose its result.
+            if (countActiveFileResultCommands() >= MAX_PENDING_FILE_RESULTS) {
+                executionCommand.resultConfig.resultDirectoryPath = null;
+                executionCommand.setStateFailed(Errno.ERRNO_FAILED.getCode(),
+                    "File result writer queue is full; retry after pending file results finish");
+                deliverPluginError(executionCommand);
+                return;
+            }
         }
 
         if (Runner.runnerOf(executionCommand.runner) == null) {
@@ -638,8 +648,25 @@ public final class TermuxService extends Service implements AppShell.AppShellCli
         return false;
     }
 
-    private static final ExecutorService RESULT_WRITER = TermuxExecutors.newSingleDaemonExecutor("TermuxResultWriter", 256);
+    private static final int MAX_PENDING_FILE_RESULTS = 256;
+    private static final ExecutorService RESULT_WRITER = TermuxExecutors.newSingleDaemonExecutor("TermuxResultWriter", MAX_PENDING_FILE_RESULTS);
     private int mPendingFileResults;
+
+    private int countActiveFileResultCommands() {
+        int count = mPendingFileResults;
+        for (AppShell task : mShellManager.mTermuxTasks) {
+            ExecutionCommand cmd = task.getExecutionCommand();
+            if (cmd != null && cmd.resultConfig.resultDirectoryPath != null) count++;
+        }
+        for (TermuxSession session : mShellManager.mTermuxSessions) {
+            ExecutionCommand cmd = session.getExecutionCommand();
+            if (cmd != null && cmd.resultConfig.resultDirectoryPath != null) count++;
+        }
+        for (ExecutionCommand cmd : mShellManager.mPendingPluginExecutionCommands) {
+            if (cmd != null && cmd.resultConfig.resultDirectoryPath != null) count++;
+        }
+        return count;
+    }
 
     // Called on main after the runner claims delivery and finishes producing output.
     private void deliverResult(ExecutionCommand command) {
