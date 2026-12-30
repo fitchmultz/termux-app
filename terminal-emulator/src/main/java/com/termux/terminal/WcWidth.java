@@ -457,7 +457,7 @@ public final class WcWidth {
         {0x1b155, 0x1b155},  // (nil)                   ..(nil)
         {0x1b164, 0x1b167},  // Katakana Letter Small Wi..Katakana Letter Small N
         {0x1b170, 0x1b2fb},  // Nushu Character-1b170   ..Nushu Character-1b2fb
-        // Note: U+1D300..U+1D356 (Tai Xuan Jing) remains width 1 for TerminalRowTest compatibility.
+        {0x1d300, 0x1d356},  // Monogram For Earth      ..Tetragram For Fostering
         {0x1d360, 0x1d376},  // Counting Rod Unit Digit ..Ideographic Tally Mark F
         {0x1f004, 0x1f004},  // Mahjong Tile Red Dragon ..Mahjong Tile Red Dragon
         {0x1f0cf, 0x1f0cf},  // Playing Card Black Joker..Playing Card Black Joker
