@@ -254,11 +254,49 @@ public class BootstrapArchiveTest {
         String absInsidePrefix = com.termux.shared.termux.TermuxConstants.TERMUX_PREFIX_DIR_PATH + "/bin/non-executable";
         valid.put("SYMLINKS.txt",
             "../var/service/sshd/run←./bin/service-link\n"
-                + absInsidePrefix + "←./bin/abs-ok\n");
+                + absInsidePrefix + "←./bin/abs-ok\n"
+                + "service-link←./bin/chained-ok\n");
         File root = temporary.newFolder().getCanonicalFile();
         Map<File, String> links = BootstrapArchive.extract(new ByteArrayInputStream(zip(valid)), root);
         assertEquals("../var/service/sshd/run", links.get(new File(root, "bin/service-link")));
         assertEquals(absInsidePrefix, links.get(new File(root, "bin/abs-ok")));
+        assertEquals("service-link", links.get(new File(root, "bin/chained-ok")));
+    }
+
+    @Test public void rejectsMultiHopSymlinkChainEscapingPrefixAndCycles() throws Exception {
+        String prefix = com.termux.shared.termux.TermuxConstants.TERMUX_PREFIX_DIR_PATH;
+
+        // Exact 2-entry absolute symlink chain: bin/a/b/c/link -> prefix root,
+        // bin/escape -> prefix/bin/a/b/c/link/../../../../.. (lexically normalized inside prefix,
+        // but left-to-right symlink resolution escapes to /).
+        Map<String, String> absChain = fixture("var/service/sshd/run\n");
+        absChain.put("SYMLINKS.txt",
+            prefix + "←./bin/a/b/c/link\n"
+                + prefix + "/bin/a/b/c/link/../../../../..←./bin/escape\n");
+        File root1 = temporary.newFolder();
+        IOException err1 = assertThrows(IOException.class, () ->
+            BootstrapArchive.extract(new ByteArrayInputStream(zip(absChain)), root1));
+        assertTrue(err1.getMessage(), err1.getMessage().contains("escapes prefix"));
+
+        // 2-entry relative symlink chain escaping prefix after following intermediate symlink.
+        Map<String, String> relChain = fixture("var/service/sshd/run\n");
+        relChain.put("SYMLINKS.txt",
+            "../../../..←./bin/a/b/c/link\n"
+                + "a/b/c/link/../../etc/passwd←./bin/escape\n");
+        File root2 = temporary.newFolder();
+        IOException err2 = assertThrows(IOException.class, () ->
+            BootstrapArchive.extract(new ByteArrayInputStream(zip(relChain)), root2));
+        assertTrue(err2.getMessage(), err2.getMessage().contains("escapes prefix"));
+
+        // Symlink cycle must be rejected cleanly instead of looping infinitely.
+        Map<String, String> cycle = fixture("var/service/sshd/run\n");
+        cycle.put("SYMLINKS.txt",
+            "loop2←./bin/loop1\n"
+                + "loop1←./bin/loop2\n");
+        File root3 = temporary.newFolder();
+        IOException err3 = assertThrows(IOException.class, () ->
+            BootstrapArchive.extract(new ByteArrayInputStream(zip(cycle)), root3));
+        assertTrue(err3.getMessage(), err3.getMessage().contains("maximum symlink depth"));
     }
 
     @Test public void rejectsFileDirectoryAndSymlinkPathCollisionsDuringExtract() throws Exception {

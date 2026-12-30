@@ -389,21 +389,33 @@ final class TermuxInstaller {
             true, false, TermuxUtils.AppInfoMode.TERMUX_AND_PLUGIN_PACKAGES, true);
     }
 
+    @FunctionalInterface
+    interface PathMover {
+        void move(Path source, Path target) throws IOException;
+    }
+
+    private static final PathMover ATOMIC_PATH_MOVER =
+        (source, target) -> Files.move(source, target, StandardCopyOption.ATOMIC_MOVE);
+
     static void setupStorageSymlinks(final Context context) {
         setupStorageSymlinks(context, TermuxConstants.TERMUX_STORAGE_HOME_DIR, sStorageExecutor);
     }
 
     static void setupStorageSymlinks(final Context context, final File storageDir, final Executor executor) {
+        setupStorageSymlinks(context, storageDir, executor, ATOMIC_PATH_MOVER);
+    }
+
+    static void setupStorageSymlinks(final Context context, final File storageDir, final Executor executor, final PathMover mover) {
         final String LOG_TAG = "termux-storage";
         final Context resolvedContext = context.getApplicationContext();
         final Context appContext = resolvedContext != null ? resolvedContext : context;
 
         Logger.logInfo(LOG_TAG, "Setting up storage symlinks.");
 
-        executor.execute(() -> runSetupStorageSymlinks(appContext, storageDir));
+        executor.execute(() -> runSetupStorageSymlinks(appContext, storageDir, mover));
     }
 
-    private static void runSetupStorageSymlinks(final Context appContext, final File storageDir) {
+    private static void runSetupStorageSymlinks(final Context appContext, final File storageDir, final PathMover mover) {
         final String LOG_TAG = "termux-storage";
         final String title = TermuxConstants.TERMUX_APP_NAME + " Setup Storage Error";
         Path stagingPath = null;
@@ -475,13 +487,13 @@ final class TermuxInstaller {
 
             if (Files.exists(storagePath, LinkOption.NOFOLLOW_LINKS)) {
                 backupPath = parentDir.toPath().resolve(".storage-old-" + stagingPath.getFileName());
-                Files.move(storagePath, backupPath, StandardCopyOption.ATOMIC_MOVE);
+                mover.move(storagePath, backupPath);
                 try {
-                    Files.move(stagingPath, storagePath, StandardCopyOption.ATOMIC_MOVE);
+                    mover.move(stagingPath, storagePath);
                     movedStaging = true;
                 } catch (IOException moveError) {
                     try {
-                        Files.move(backupPath, storagePath, StandardCopyOption.ATOMIC_MOVE);
+                        mover.move(backupPath, storagePath);
                         backupPath = null;
                     } catch (IOException rollbackError) {
                         moveError.addSuppressed(rollbackError);
@@ -489,7 +501,7 @@ final class TermuxInstaller {
                     throw moveError;
                 }
             } else {
-                Files.move(stagingPath, storagePath, StandardCopyOption.ATOMIC_MOVE);
+                mover.move(stagingPath, storagePath);
                 movedStaging = true;
             }
 
@@ -504,7 +516,7 @@ final class TermuxInstaller {
             if (!movedStaging && stagingPath != null) {
                 BootstrapArchive.deleteQuietly(stagingPath);
             }
-            if (backupPath != null) {
+            if (movedStaging && backupPath != null) {
                 BootstrapArchive.deleteQuietly(backupPath);
             }
         }

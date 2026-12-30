@@ -14,15 +14,18 @@ import org.robolectric.annotation.Config;
 import org.robolectric.util.ReflectionHelpers;
 
 import java.io.File;
+import java.io.IOException;
 import java.lang.reflect.Field;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.Assert.*;
@@ -212,5 +215,49 @@ public class TermuxInstallerTest {
 
         task.run();
         assertTrue(Files.isSymbolicLink(new File(storageDir, "external-0").toPath()));
+    }
+
+    @Test
+    public void setupStorageSymlinksPreservesBackupWhenBothSwapAndRollbackFail() throws Exception {
+        File homeDir = temporary.newFolder("home-rollback-fail");
+        File storageDir = new File(homeDir, "storage");
+        File existingTarget = temporary.newFolder("preserved-target");
+        File extDataDir = temporary.newFolder("ext-rollback-0");
+        File mediaDir = temporary.newFolder("media-rollback-0");
+        assertTrue(storageDir.mkdirs());
+        Files.createSymbolicLink(new File(storageDir, "preserved").toPath(), existingTarget.toPath());
+
+        Context appContext = new ContextWrapper(RuntimeEnvironment.getApplication()) {
+            @Override public Context getApplicationContext() { return this; }
+            @Override public File[] getExternalFilesDirs(String type) { return new File[]{extDataDir}; }
+            @Override public File[] getExternalMediaDirs() { return new File[]{mediaDir}; }
+        };
+
+        AtomicInteger moveCalls = new AtomicInteger();
+        AtomicReference<Path> capturedBackup = new AtomicReference<>();
+        TermuxInstaller.PathMover failingSwapAndRollback = (source, target) -> {
+            int call = moveCalls.incrementAndGet();
+            if (call == 1) {
+                capturedBackup.set(target);
+                Files.move(source, target, StandardCopyOption.ATOMIC_MOVE);
+            } else if (call == 2) {
+                throw new IOException("Simulated swap failure");
+            } else {
+                throw new IOException("Simulated rollback failure");
+            }
+        };
+
+        TermuxInstaller.setupStorageSymlinks(appContext, storageDir, Runnable::run, failingSwapAndRollback);
+
+        assertEquals(3, moveCalls.get());
+        Path backupPath = capturedBackup.get();
+        assertNotNull("Backup path must have been created", backupPath);
+        assertTrue("Backup directory must be preserved when rollback fails", Files.isDirectory(backupPath));
+        assertTrue("Original storage symlink must survive inside preserved backup",
+            Files.isSymbolicLink(backupPath.resolve("preserved")));
+        assertEquals(existingTarget.toPath(), Files.readSymbolicLink(backupPath.resolve("preserved")));
+        String[] remaining = homeDir.list();
+        assertArrayEquals("Failed staging must be cleaned up while backup remains",
+            new String[]{backupPath.getFileName().toString()}, remaining);
     }
 }

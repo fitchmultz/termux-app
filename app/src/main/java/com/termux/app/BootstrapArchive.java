@@ -24,9 +24,12 @@ import java.nio.file.attribute.BasicFileAttributes;
 import java.security.DigestInputStream;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -36,6 +39,7 @@ import java.util.zip.ZipInputStream;
 /** Verifies recovery bytes before staging and publishes only complete prefixes. */
 final class BootstrapArchive {
     private static final int MAX_RECOVERY_MIB = 256;
+    private static final int MAX_SYMLINK_DEPTH = 40;
 
     @FunctionalInterface
     interface BeforeMove {
@@ -92,8 +96,8 @@ final class BootstrapArchive {
     static Map<File, String> extract(InputStream input, File destination) throws IOException {
         File root = destination.getCanonicalFile();
         Map<File, String> symlinks = new LinkedHashMap<>();
-        Set<File> files = new HashSet<>();
-        Set<File> directories = new HashSet<>();
+        Set<File> files = new LinkedHashSet<>();
+        Set<File> directories = new LinkedHashSet<>();
         Set<String> entries = new HashSet<>();
         List<String> executables = null;
         byte[] buffer = new byte[8096];
@@ -144,6 +148,8 @@ final class BootstrapArchive {
         for (File dir : directories) {
             if (files.contains(dir)) throw new IOException("Bootstrap directory collides with regular file: " + dir);
             if (symlinks.containsKey(dir)) throw new IOException("Symlink collides with directory: " + dir);
+        }
+        for (File dir : directories) {
             rejectSymlinkAncestor(root, dir, symlinks);
         }
         for (File path : files) {
@@ -155,6 +161,7 @@ final class BootstrapArchive {
             if (directories.contains(path)) throw new IOException("Symlink collides with directory: " + path);
             rejectSymlinkAncestor(root, path, symlinks);
         }
+        validateResolvedSymlinkTargets(root, symlinks);
         return symlinks;
     }
 
@@ -192,6 +199,113 @@ final class BootstrapArchive {
         Path parent = linkPath.toPath().getParent();
         if (parent == null || !parent.resolve(targetPath).normalize().startsWith(rootPath))
             throw new IOException("Symlink target escapes prefix: " + target);
+    }
+
+    private static void validateResolvedSymlinkTargets(File root, Map<File, String> symlinks) throws IOException {
+        Path rootPath = root.toPath().normalize();
+        Path prefixPath = Paths.get(TermuxConstants.TERMUX_PREFIX_DIR_PATH).normalize();
+        List<String> prefixParts = pathSegments(prefixPath);
+
+        Map<String, String> linksByRelPath = new LinkedHashMap<>();
+        for (Map.Entry<File, String> entry : symlinks.entrySet()) {
+            Path rel = rootPath.relativize(entry.getKey().toPath().normalize());
+            linksByRelPath.put(joinSegments(pathSegments(rel)), entry.getValue());
+        }
+
+        for (Map.Entry<String, String> entry : linksByRelPath.entrySet()) {
+            resolveAndValidateSymlinkChain(entry.getKey(), entry.getValue(), prefixParts, linksByRelPath);
+        }
+    }
+
+    private static void resolveAndValidateSymlinkChain(
+        String linkRelPath,
+        String target,
+        List<String> prefixParts,
+        Map<String, String> linksByRelPath
+    ) throws IOException {
+        List<String> current = new ArrayList<>();
+        if (!target.startsWith("/")) {
+            current.addAll(prefixParts);
+            int lastSlash = linkRelPath.lastIndexOf('/');
+            if (lastSlash > 0) {
+                for (String seg : linkRelPath.substring(0, lastSlash).split("/")) {
+                    if (!seg.isEmpty()) current.add(seg);
+                }
+            }
+        }
+
+        Deque<String> pending = new ArrayDeque<>();
+        pushTargetSegments(target, pending);
+
+        int hops = 0;
+        while (!pending.isEmpty()) {
+            String seg = pending.removeFirst();
+            if (seg.isEmpty() || ".".equals(seg)) continue;
+            if ("..".equals(seg)) {
+                if (current.size() <= prefixParts.size() && startsWithPrefix(current, prefixParts)) {
+                    throw new IOException("Symlink target escapes prefix: " + target);
+                }
+                if (!current.isEmpty()) {
+                    current.remove(current.size() - 1);
+                }
+                continue;
+            }
+
+            current.add(seg);
+            if (current.size() > prefixParts.size() && startsWithPrefix(current, prefixParts)) {
+                String relKey = joinSegments(current.subList(prefixParts.size(), current.size()));
+                String nextTarget = linksByRelPath.get(relKey);
+                if (nextTarget != null) {
+                    if (++hops > MAX_SYMLINK_DEPTH) {
+                        throw new IOException("Symlink target exceeds maximum symlink depth: " + target);
+                    }
+                    // Replace the symlink component with its target before continuing left-to-right.
+                    current.remove(current.size() - 1);
+                    if (nextTarget.startsWith("/")) {
+                        current.clear();
+                    }
+                    pushTargetSegments(nextTarget, pending);
+                }
+            }
+        }
+
+        if (!startsWithPrefix(current, prefixParts)) {
+            throw new IOException("Symlink target escapes prefix: " + target);
+        }
+    }
+
+    private static void pushTargetSegments(String target, Deque<String> pending) {
+        String[] parts = target.split("/");
+        for (int i = parts.length - 1; i >= 0; i--) {
+            if (!parts[i].isEmpty()) {
+                pending.addFirst(parts[i]);
+            }
+        }
+    }
+
+    private static List<String> pathSegments(Path path) {
+        List<String> segments = new ArrayList<>();
+        for (Path part : path) {
+            segments.add(part.toString());
+        }
+        return segments;
+    }
+
+    private static boolean startsWithPrefix(List<String> current, List<String> prefixParts) {
+        if (current.size() < prefixParts.size()) return false;
+        for (int i = 0; i < prefixParts.size(); i++) {
+            if (!current.get(i).equals(prefixParts.get(i))) return false;
+        }
+        return true;
+    }
+
+    private static String joinSegments(List<String> segments) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < segments.size(); i++) {
+            if (i > 0) sb.append('/');
+            sb.append(segments.get(i));
+        }
+        return sb.toString();
     }
 
     private static void recordDirectories(File root, File dir, Set<File> directories, Set<File> files) throws IOException {
