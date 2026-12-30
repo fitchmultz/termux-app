@@ -22,8 +22,8 @@ android {
         minSdk = providers.gradleProperty("minSdkVersion").get().toInteger()
         targetSdk = providers.gradleProperty("targetSdkVersion").get().toInteger()
         // Upstream v0.54.1 is 1004. Keep Fold companion updates monotonic independently of :app.
-        versionCode = 1008
-        versionName = "0.54.1-fold.4"
+        versionCode = 1009
+        versionName = "0.54.1-fold.5"
         manifestPlaceholders.TERMUX_PACKAGE_NAME = "com.termux"
         ndk {
             abiFilters.addAll(rootProject.ext.foldProfile.supportedAbis)
