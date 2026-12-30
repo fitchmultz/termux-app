@@ -14,21 +14,22 @@ import com.termux.api.util.ResultReturner.ResultJsonWriter;
 import com.termux.api.util.ResultReturner.WithInput;
 import com.termux.shared.logger.Logger;
 
-import java.io.ByteArrayOutputStream;
-import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.PrintWriter;
 import java.security.GeneralSecurityException;
+import java.security.InvalidAlgorithmParameterException;
 import java.security.KeyFactory;
 import java.security.KeyPairGenerator;
 import java.security.KeyStore;
 import java.security.KeyStore.Entry;
 import java.security.KeyStore.PrivateKeyEntry;
+import java.security.NoSuchAlgorithmException;
 import java.security.PrivateKey;
 import java.security.PublicKey;
 import java.security.Signature;
+import java.security.cert.Certificate;
 import java.security.interfaces.ECPublicKey;
 import java.security.interfaces.RSAPublicKey;
 import java.security.spec.ECGenParameterSpec;
@@ -41,27 +42,21 @@ public class KeystoreAPI {
 
     // this is the only provider name that is supported by Android
     private static final String PROVIDER = "AndroidKeyStore";
+    private static final int MAX_SIGNATURE_BYTES = 64 * 1024;
 
-    @SuppressLint("NewApi")
     public static void onReceive(TermuxApiReceiver apiReceiver, Intent intent) {
         Logger.logDebug(LOG_TAG, "onReceive");
 
-        switch (intent.getStringExtra("command")) {
-            case "list":
-                listKeys(apiReceiver, intent);
-                break;
-            case "generate":
-                generateKey(apiReceiver, intent);
-                break;
-            case "delete":
-                deleteKey(apiReceiver, intent);
-                break;
-            case "sign":
-                signData(apiReceiver, intent);
-                break;
-            case "verify":
-                verifyData(apiReceiver, intent);
-                break;
+        String command = intent.getStringExtra("command");
+        switch (command) {
+            case "list" -> listKeys(apiReceiver, intent);
+            case "generate" -> generateKey(apiReceiver, intent);
+            case "delete" -> deleteKey(apiReceiver, intent);
+            case "sign" -> signData(apiReceiver, intent);
+            case "verify" -> verifyData(apiReceiver, intent);
+            case null, default -> ResultReturner.returnData(apiReceiver, intent, out -> out.println(
+                    command == null || command.isEmpty()
+                            ? "No keystore command specified" : "Unknown keystore command: " + command));
         }
     }
 
@@ -153,6 +148,10 @@ public class KeystoreAPI {
     private static void deleteKey(TermuxApiReceiver apiReceiver, final Intent intent) {
         ResultReturner.returnData(apiReceiver, intent, out -> {
             String alias = intent.getStringExtra("alias");
+            if (alias == null || alias.isEmpty()) {
+                out.println("No key alias specified");
+                return;
+            }
             // unfortunately this statement does not return anything
             // nor does it throw an exception if the alias does not exist
             getKeyStore().deleteEntry(alias);
@@ -193,6 +192,14 @@ public class KeystoreAPI {
         ResultReturner.returnData(apiReceiver, intent, out -> {
             String alias = intent.getStringExtra("alias");
             String algorithm = intent.getStringExtra("algorithm");
+            if (alias == null || alias.isEmpty()) {
+                out.println("No key alias specified");
+                return;
+            }
+            if (algorithm == null || algorithm.isBlank()) {
+                out.println("No key algorithm specified");
+                return;
+            }
             int purposes = intent.getIntExtra("purposes", 0);
             String[] digests = intent.getStringArrayExtra("digests");
             int size = intent.getIntExtra("size", 2048);
@@ -203,25 +210,34 @@ public class KeystoreAPI {
                     new KeyGenParameterSpec.Builder(alias, purposes);
 
             builder.setDigests(digests);
-            if (algorithm.equals(KeyProperties.KEY_ALGORITHM_RSA)) {
+            if (KeyProperties.KEY_ALGORITHM_RSA.equalsIgnoreCase(algorithm)) {
                 // only the exponent 65537 is supported for now
                 builder.setAlgorithmParameterSpec(
                         new RSAKeyGenParameterSpec(size, RSAKeyGenParameterSpec.F4));
                 builder.setSignaturePaddings(KeyProperties.SIGNATURE_PADDING_RSA_PKCS1);
             }
 
-            if (algorithm.equals(KeyProperties.KEY_ALGORITHM_EC)) {
+            if (KeyProperties.KEY_ALGORITHM_EC.equalsIgnoreCase(algorithm)) {
+                if (curve == null || curve.isBlank()) {
+                    out.println("No elliptic curve specified");
+                    return;
+                }
                 builder.setAlgorithmParameterSpec(new ECGenParameterSpec(curve));
             }
 
             if (userValidity > 0) {
                 builder.setUserAuthenticationRequired(true);
-                builder.setUserAuthenticationValidityDurationSeconds(userValidity);
+                builder.setUserAuthenticationParameters(userValidity,
+                        KeyProperties.AUTH_DEVICE_CREDENTIAL | KeyProperties.AUTH_BIOMETRIC_STRONG);
             }
 
-            KeyPairGenerator generator = KeyPairGenerator.getInstance(algorithm, PROVIDER);
-            generator.initialize(builder.build());
-            generator.generateKeyPair();
+            try {
+                KeyPairGenerator generator = KeyPairGenerator.getInstance(algorithm, PROVIDER);
+                generator.initialize(builder.build());
+                generator.generateKeyPair();
+            } catch (NoSuchAlgorithmException | InvalidAlgorithmParameterException e) {
+                out.println("Cannot generate key: " + e.getMessage());
+            }
         });
     }
 
@@ -245,12 +261,15 @@ public class KeystoreAPI {
             public void writeResult(PrintWriter out) throws Exception {
                 String alias = intent.getStringExtra("alias");
                 String algorithm = intent.getStringExtra("algorithm");
-                byte[] input = readStream(in);
+                if (!checkSignatureArguments(out, alias, algorithm)) return;
 
-                PrivateKeyEntry key = (PrivateKeyEntry) getKeyStore().getEntry(alias, null);
+                if (!(getKeyStore().getEntry(alias, null) instanceof PrivateKeyEntry key)) {
+                    out.println("No private key for alias: " + alias);
+                    return;
+                }
                 Signature signature = Signature.getInstance(algorithm);
                 signature.initSign(key.getPrivateKey());
-                signature.update(input);
+                updateSignature(signature, in);
                 byte[] outputData = signature.sign();
 
                 // we are not allowed to output bytes in this function
@@ -281,21 +300,45 @@ public class KeystoreAPI {
             public void writeResult(PrintWriter out) throws GeneralSecurityException, IOException {
                 String alias = intent.getStringExtra("alias");
                 String algorithm = intent.getStringExtra("algorithm");
-                byte[] input = readStream(in);
-                File signatureFile = new File(intent.getStringExtra("signature"));
+                if (!checkSignatureArguments(out, alias, algorithm)) return;
+                String path = intent.getStringExtra("signature");
+                if (path == null || path.isEmpty()) {
+                    out.println("No signature file specified");
+                    return;
+                }
 
-                byte[] signatureData = new byte[(int) signatureFile.length()];
-                int read = new FileInputStream(signatureFile).read(signatureData);
-                if (signatureFile.length() != read) out.println(false);
+                byte[] signatureData;
+                try (InputStream file = new FileInputStream(path)) {
+                    signatureData = file.readNBytes(MAX_SIGNATURE_BYTES + 1);
+                }
+                if (signatureData.length == 0 || signatureData.length > MAX_SIGNATURE_BYTES) {
+                    out.println(false);
+                    return;
+                }
 
+                Certificate certificate = getKeyStore().getCertificate(alias);
+                if (certificate == null) {
+                    out.println("No certificate for alias: " + alias);
+                    return;
+                }
                 Signature signature = Signature.getInstance(algorithm);
-                signature.initVerify(getKeyStore().getCertificate(alias).getPublicKey());
-                signature.update(input);
-                boolean verified = signature.verify(signatureData);
-
-                out.println(verified);
+                signature.initVerify(certificate.getPublicKey());
+                updateSignature(signature, in);
+                out.println(signature.verify(signatureData));
             }
         });
+    }
+
+    private static boolean checkSignatureArguments(PrintWriter out, String alias, String algorithm) {
+        if (alias == null || alias.isEmpty()) {
+            out.println("No key alias specified");
+            return false;
+        }
+        if (algorithm == null || algorithm.isBlank()) {
+            out.println("No signature algorithm specified");
+            return false;
+        }
+        return true;
     }
 
     /**
@@ -308,17 +351,13 @@ public class KeystoreAPI {
     }
 
 
-    /**
-     * Read a given stream to a byte array. Should not be used with large streams.
-     */
-    private static byte[] readStream(InputStream stream) throws IOException {
-        ByteArrayOutputStream byteStream = new ByteArrayOutputStream();
-        byte[] buffer = new byte[1024];
+    private static void updateSignature(Signature signature, InputStream stream)
+            throws GeneralSecurityException, IOException {
+        byte[] buffer = new byte[8192];
         int read;
-        while ((read = stream.read(buffer)) > 0) {
-            byteStream.write(buffer, 0, read);
+        while ((read = stream.read(buffer)) != -1) {
+            signature.update(buffer, 0, read);
         }
-        return byteStream.toByteArray();
     }
 
 }
