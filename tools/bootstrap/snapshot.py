@@ -13,7 +13,10 @@ import sys
 import tarfile
 import tempfile
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from bootstrap import LockData
 
 HERE = Path(__file__).resolve().parent
 RELEASE = (
@@ -21,6 +24,23 @@ RELEASE = (
 )
 RELEASE_API = "https://api.github.com/repos/fitchmultz/termux-app/releases/tags/fold-bootstrap-inputs"
 ASSETS_API = "https://api.github.com/repos/fitchmultz/termux-app/releases/assets"
+# Constrain redirects to HTTPS too; never load the caller's curlrc.
+CURL_OPTIONS = (
+    "curl",
+    "--disable",
+    "--fail",
+    "--location",
+    "--silent",
+    "--show-error",
+    "--proto",
+    "=https",
+    "--proto-redir",
+    "=https",
+    "--connect-timeout",
+    "30",
+    "--max-time",
+    "300",
+)
 
 
 def require(condition: object, message: str) -> None:
@@ -46,9 +66,11 @@ def input_lock(lock_path: Path) -> bytes:
 
 def expected_members(
     lock_path: Path, profile_path: Path
-) -> tuple[dict[str, Any], str, dict[str, str]]:
-    lock = json.loads(lock_path.read_text())
-    profile = json.loads(profile_path.read_text())
+) -> tuple[list[dict[str, str]], str, dict[str, str]]:
+    from bootstrap import delivered_packages
+
+    lock: LockData = json.loads(lock_path.read_text())
+    sources: dict[str, str] = json.loads(profile_path.read_text())["sources"]
     lock_hash = hashlib.sha256(input_lock(lock_path)).hexdigest()
     release = lock_path.with_suffix(".InRelease")
     require(
@@ -59,9 +81,8 @@ def expected_members(
         sha(release) == lock["provenance"]["inrelease_sha256"],
         "Snapshot InRelease differs from lock",
     )
-    inputs = set(profile["sources"].values()) | {
-        record["SHA256"] for record in lock["packages"]
-    }
+    packages = delivered_packages(lock)
+    inputs = set(sources.values()) | {record["SHA256"] for record in packages}
     require(
         all(re.fullmatch(r"[0-9a-f]{64}", digest) for digest in inputs),
         "Invalid input SHA-256",
@@ -75,17 +96,22 @@ def expected_members(
             "metadata/Packages": lock["provenance"]["index_sha256"],
         }
     )
-    return lock, lock_hash, members
+    return packages, lock_hash, members
 
 
 def verify_archive(
-    archive_path: Path, expected: dict[str, str], stage: Path | None = None
-) -> None:
+    archive_path: Path,
+    expected: dict[str, str],
+    stage: Path | None = None,
+    legacy: dict[str, str] | None = None,
+) -> bool:
     with tarfile.open(archive_path, "r:") as archive:
         members = archive.getmembers()
-        names = [member.name for member in members]
+        names = {member.name for member in members}
+        legacy_layout = legacy is not None and names == legacy.keys()
+        checksums = legacy if legacy_layout and legacy is not None else expected
         require(
-            len(names) == len(set(names)) and set(names) == set(expected),
+            len(names) == len(members) and names == checksums.keys(),
             "Snapshot members differ from lock",
         )
         for member in members:
@@ -95,7 +121,9 @@ def verify_archive(
             digest = hashlib.sha256()
             destination = (
                 stage / member.name.removeprefix("inputs/")
-                if stage and member.name.startswith("inputs/")
+                if stage
+                and member.name.startswith("inputs/")
+                and member.name in expected
                 else None
             )
             source = archive.extractfile(member)
@@ -111,27 +139,16 @@ def verify_archive(
                     while chunk := source.read(1024 * 1024):
                         digest.update(chunk)
             require(
-                digest.hexdigest() == expected[member.name],
+                digest.hexdigest() == checksums[member.name],
                 f"Snapshot member checksum mismatch: {member.name}",
             )
+        return legacy_layout
 
 
 def download_public_asset(filename: str, temporary: Path) -> None:
     """Download only through the fixed public API; the caller must verify the bytes."""
-    options = [
-        "curl",
-        "--disable",
-        "--fail",
-        "--location",
-        "--silent",
-        "--show-error",
-        "--proto",
-        "=https",
-        "--proto-redir",
-        "=https",
-    ]
     response = subprocess.run(
-        [*options, "--header", "Accept: application/vnd.github+json", RELEASE_API],
+        [*CURL_OPTIONS, "--header", "Accept: application/vnd.github+json", RELEASE_API],
         check=True,
         capture_output=True,
         text=True,
@@ -154,7 +171,7 @@ def download_public_asset(filename: str, temporary: Path) -> None:
     # Metadata selects an ID, never a URL/host. This public endpoint needs no token.
     subprocess.run(
         [
-            *options,
+            *CURL_OPTIONS,
             "--header",
             "Accept: application/octet-stream",
             "--output",
@@ -166,21 +183,9 @@ def download_public_asset(filename: str, temporary: Path) -> None:
 
 
 def download_archive(archive: Path, temporary: Path) -> None:
-    options = [
-        "curl",
-        "--disable",
-        "--fail",
-        "--location",
-        "--silent",
-        "--show-error",
-        "--proto",
-        "=https",
-        "--proto-redir",
-        "=https",
-    ]
     try:
         subprocess.run(
-            [*options, "--output", str(temporary), f"{RELEASE}/{archive.name}"],
+            [*CURL_OPTIONS, "--output", str(temporary), f"{RELEASE}/{archive.name}"],
             check=True,
         )
     except subprocess.CalledProcessError:
@@ -190,6 +195,8 @@ def download_archive(archive: Path, temporary: Path) -> None:
 
 
 def restore(lock_path: Path, profile_path: Path, cache: Path, archives: Path) -> bool:
+    from bootstrap import LSOF_BACKPORT, fetch
+
     _, lock_hash, expected = expected_members(lock_path, profile_path)
     snapshots = json.loads((HERE / "snapshots.json").read_text())
     require(isinstance(snapshots, dict), "Invalid snapshot manifest")
@@ -219,7 +226,16 @@ def restore(lock_path: Path, profile_path: Path, cache: Path, archives: Path) ->
     cache.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="snapshot-inputs-", dir=cache) as directory:
         stage = Path(directory)
-        verify_archive(archive, expected, stage)
+        # Published snapshots predate delivery of the lsof backport in the tar.
+        # Verify their original layout, then cache only delivered inputs.
+        backport = LSOF_BACKPORT["sha256"]
+        legacy = None
+        if f"inputs/{backport}" in expected:
+            base = LSOF_BACKPORT["base_sha256"]
+            legacy = dict(expected)
+            del legacy[f"inputs/{backport}"]
+            legacy[f"inputs/{base}"] = base
+        legacy_layout = verify_archive(archive, expected, stage, legacy)
         inputs = [
             name.removeprefix("inputs/")
             for name in expected
@@ -232,6 +248,8 @@ def restore(lock_path: Path, profile_path: Path, cache: Path, archives: Path) ->
                     target.is_file() and sha(target) == digest,
                     f"Checksum mismatch in cache: {target}; remove it explicitly",
                 )
+        if legacy_layout and not (cache / backport).exists():
+            fetch(LSOF_BACKPORT["url"], backport, stage)
         for digest in inputs:
             target = cache / digest
             if not target.exists():
@@ -243,7 +261,7 @@ def restore(lock_path: Path, profile_path: Path, cache: Path, archives: Path) ->
 def create(
     lock_path: Path, profile_path: Path, metadata: Path, cache: Path, output: Path
 ) -> None:
-    lock, _, expected = expected_members(lock_path, profile_path)
+    packages, _, expected = expected_members(lock_path, profile_path)
     files = {
         "metadata/profile.json": profile_path,
         "metadata/InRelease": metadata / "InRelease",
@@ -261,7 +279,7 @@ def create(
             path.is_file() and sha(path) == expected[name],
             f"Snapshot input missing or changed: {name}",
         )
-    for record in lock["packages"]:
+    for record in packages:
         require(
             (cache / record["SHA256"]).stat().st_size == int(record["Size"]),
             f"Snapshot package size mismatch: {record['Package']}",
@@ -296,24 +314,23 @@ def create(
 def write_archive(
     output: Path, files: dict[str, Path], expected: dict[str, str]
 ) -> None:
-    stream = output.open("xb")
-    try:
-        with (
-            stream,
-            tarfile.open(
+    with tempfile.NamedTemporaryFile(dir=output.parent, delete=False) as stream:
+        temporary = Path(stream.name)
+        try:
+            with tarfile.open(
                 fileobj=stream, mode="w", format=tarfile.USTAR_FORMAT
-            ) as archive,
-        ):
-            for name, path in sorted(files.items()):
-                member = tarfile.TarInfo(name)
-                member.size = path.stat().st_size
-                member.mode, member.uid, member.gid, member.mtime = 0o644, 0, 0, 0
-                with path.open("rb") as source:
-                    archive.addfile(member, source)
-        verify_archive(output, expected)
-    except Exception:
-        output.unlink(missing_ok=True)
-        raise
+            ) as archive:
+                for name, path in sorted(files.items()):
+                    member = tarfile.TarInfo(name)
+                    member.size = path.stat().st_size
+                    member.mode, member.uid, member.gid, member.mtime = 0o644, 0, 0, 0
+                    with path.open("rb") as source:
+                        archive.addfile(member, source)
+            stream.close()
+            verify_archive(temporary, expected)
+            os.replace(temporary, output)
+        finally:
+            temporary.unlink(missing_ok=True)
     print(f"Snapshot SHA-256: {sha(output)}")
 
 

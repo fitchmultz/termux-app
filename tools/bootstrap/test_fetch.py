@@ -61,6 +61,8 @@ class FetchTransportTests(unittest.TestCase):
                 self.assertIn(option, command)
             for option in ("--proto", "--proto-redir"):
                 self.assertEqual(command[command.index(option) + 1], "=https")
+            for option, seconds in (("--connect-timeout", "30"), ("--max-time", "300")):
+                self.assertEqual(command[command.index(option) + 1], seconds)
             self.assertTrue(kwargs["check"])
             self.assertNotIn("env", kwargs)
             self.assertFalse(any("authorization" in part.lower() for part in command))

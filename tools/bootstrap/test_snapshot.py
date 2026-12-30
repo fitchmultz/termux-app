@@ -10,6 +10,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import bootstrap as b
 import snapshot as s
 
 
@@ -24,8 +25,26 @@ class SnapshotTransportTests(unittest.TestCase):
         self.archives = self.root / "archives"
         self.source = b"pinned generator source\n"
         self.package = b"pinned package bytes\n"
+        self.base = b"unused official package bytes\n"
         self.source_hash = hashlib.sha256(self.source).hexdigest()
         self.package_hash = hashlib.sha256(self.package).hexdigest()
+        self.base_hash = hashlib.sha256(self.base).hexdigest()
+        profile = mock.patch.dict(
+            b.PROFILE,
+            base_packages=["lsof"],
+            supplemental_packages=[],
+            additional_packages=[],
+        )
+        profile.start()
+        self.addCleanup(profile.stop)
+        pins = mock.patch.dict(
+            b.LSOF_BACKPORT,
+            base_sha256=self.base_hash,
+            sha256=self.package_hash,
+            size=str(len(self.package)),
+        )
+        pins.start()
+        self.addCleanup(pins.stop)
         release = b"fixture signed-index envelope\n"
         packages = b"fixture Packages index\n"
         self.profile.write_text(
@@ -36,7 +55,15 @@ class SnapshotTransportTests(unittest.TestCase):
             json.dumps(
                 {
                     "profile_sha256": s.sha(self.profile),
-                    "packages": [{"SHA256": self.package_hash}],
+                    "packages": [
+                        {
+                            "Package": "lsof",
+                            "Version": b.LSOF_BACKPORT["base_version"],
+                            "Architecture": "aarch64",
+                            "SHA256": self.base_hash,
+                            "Size": str(len(self.base)),
+                        }
+                    ],
                     "provenance": {
                         "inrelease_sha256": hashlib.sha256(release).hexdigest(),
                         "index_sha256": hashlib.sha256(packages).hexdigest(),
@@ -103,6 +130,8 @@ class SnapshotTransportTests(unittest.TestCase):
                 self.assertIn(option, command)
             for option in ("--proto", "--proto-redir"):
                 self.assertEqual(command[command.index(option) + 1], "=https")
+            for option, seconds in (("--connect-timeout", "30"), ("--max-time", "300")):
+                self.assertEqual(command[command.index(option) + 1], seconds)
             self.assertTrue(kwargs["check"])
             self.assertNotIn("env", kwargs)
             self.assertFalse(any("authorization" in part.lower() for part in command))
@@ -281,6 +310,89 @@ class SnapshotTransportTests(unittest.TestCase):
         self.assertEqual(self.run_mock.call_count, 3)
         self.assertEqual(target.read_bytes(), b"corrupt cached input")
         self.assertFalse((self.cache / self.source_hash).exists())
+
+    def test_create_and_restore_only_need_the_delivered_lsof(self):
+        metadata = self.root / "metadata"
+        metadata.mkdir()
+        for name in ("InRelease", "Packages"):
+            (metadata / name).write_bytes(self.members[f"metadata/{name}"])
+        self.cache.mkdir()
+        (self.cache / self.source_hash).write_bytes(self.source)
+        (self.cache / self.package_hash).write_bytes(self.package)
+        output = self.root / "created.tar"
+
+        def regenerate(command, *, check):
+            self.assertEqual(command[2], "refresh")
+            self.assertTrue(check)
+            lock = Path(command[command.index("--lock") + 1])
+            lock.write_bytes(self.lock.read_bytes())
+            lock.with_suffix(".InRelease").write_bytes(
+                self.members["metadata/InRelease"]
+            )
+
+        self.run_mock.side_effect = regenerate
+        s.create(self.lock, self.profile, metadata, self.cache, output)
+        with tarfile.open(output) as archive:
+            self.assertEqual(set(archive.getnames()), self.members.keys())
+        self.archives.mkdir()
+        recorded = s.sha(output)
+        (self.root / "snapshots.json").write_text(
+            json.dumps({s.sha(self.lock): recorded})
+        )
+        output.rename(self.archives / f"bootstrap-inputs-{recorded}.tar")
+        (self.cache / self.package_hash).unlink()
+        self.assertTrue(self.restore())
+        self.assertEqual((self.cache / self.package_hash).read_bytes(), self.package)
+        self.assertFalse((self.cache / self.base_hash).exists())
+        self.run_mock.assert_called_once()
+
+    def test_published_base_layout_restores_backport_without_caching_base(self):
+        legacy = dict(self.members)
+        del legacy["inputs/" + self.package_hash]
+        legacy["inputs/" + self.base_hash] = self.base
+        self.set_archive(legacy)
+        self.archives.mkdir()
+        (self.archives / self.archive_name).write_bytes(self.payload)
+
+        def curl(command, *, check):
+            self.assertTrue(check)
+            self.assertEqual(command[-1], b.LSOF_BACKPORT["url"])
+            Path(command[command.index("--output") + 1]).write_bytes(self.package)
+
+        self.run_mock.side_effect = curl
+        self.assertTrue(self.restore())
+        self.assert_restored()
+        self.assertFalse((self.cache / self.base_hash).exists())
+        self.run_mock.assert_called_once()
+
+    def test_write_archive_publishes_only_after_verification(self):
+        source = self.root / "input"
+        source.write_bytes(self.source)
+        output = self.root / "output.tar"
+        output.write_bytes(b"previous archive")
+        actual_verify = s.verify_archive
+
+        def verify(temporary, expected):
+            self.assertEqual(temporary.parent, output.parent)
+            self.assertNotEqual(temporary, output)
+            self.assertEqual(output.read_bytes(), b"previous archive")
+            actual_verify(temporary, expected)
+
+        with mock.patch.object(s, "verify_archive", side_effect=verify):
+            s.write_archive(output, {"input": source}, {"input": self.source_hash})
+        actual_verify(output, {"input": self.source_hash})
+
+    def test_write_archive_removes_staged_file_even_if_interrupted(self):
+        source = self.root / "input"
+        source.write_bytes(self.source)
+        output = self.root / "output.tar"
+        before = set(self.root.iterdir())
+        with (
+            mock.patch.object(s, "verify_archive", side_effect=KeyboardInterrupt),
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            s.write_archive(output, {"input": source}, {"input": self.source_hash})
+        self.assertEqual(set(self.root.iterdir()), before)
 
 
 if __name__ == "__main__":
