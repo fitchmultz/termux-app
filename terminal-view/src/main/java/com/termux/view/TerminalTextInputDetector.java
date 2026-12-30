@@ -11,7 +11,7 @@ import com.termux.terminal.TextStyle;
 public final class TerminalTextInputDetector {
     private static final String HORIZONTAL_RULES = "─━═";
     private static final String VERTICAL_WALLS = "│┃║";
-    private static final String PANE_DIVIDERS = VERTICAL_WALLS + "├┤┼┬┴";
+    private static final String PANE_DIVIDERS = VERTICAL_WALLS + "├┤┼┬┴┣┫╋┳┻╠╣╬╦╩";
 
     private TerminalTextInputDetector() {}
 
@@ -43,7 +43,7 @@ public final class TerminalTextInputDetector {
                                            int tapCol, int tapRow) {
         return region != null && tapCol >= region.leftCol() && tapCol <= region.rightCol()
             && tapRow >= Math.max(0, region.topRow() - 2) && tapRow < region.topRow()
-            && state.getScreen().getSelectedText(region.leftCol(), tapRow, region.rightCol(), tapRow).contains("Reply");
+            && state.getScreen().getSelectedText(region.leftCol(), tapRow, region.rightCol(), tapRow).trim().equals("Reply");
     }
 
     @Nullable
@@ -119,7 +119,7 @@ public final class TerminalTextInputDetector {
 
     private static int findBoxBorder(TerminalBuffer screen, int row, int rows, int left, int right, boolean top) {
         int step = top ? -1 : 1, end = top ? -1 : rows;
-        String leftCorners = top ? "┌╭╔" : "└╰╚", rightCorners = top ? "┐╮╗" : "┘╯╝";
+        String leftCorners = top ? "┌╭┏╔" : "└╰┗╚", rightCorners = top ? "┐╮┓╗" : "┘╯┛╝";
         for (int r = row + step; r != end; r += step) {
             TerminalRow line = lineAt(screen, r);
             char first = cellChar(line, left), last = cellChar(line, right);

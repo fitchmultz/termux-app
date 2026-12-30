@@ -17,6 +17,8 @@ final class GestureAndScaleRecognizer {
 
         boolean onScale(float focusX, float focusY, float scale);
 
+        default void onScaleEnd() {}
+
         boolean onDown(float x, float y);
 
         boolean onUp(MotionEvent e);
@@ -29,6 +31,7 @@ final class GestureAndScaleRecognizer {
     final Listener mListener;
     private boolean suppressUp = true;
     private boolean singleTap;
+    private boolean multiPointer;
 
     public GestureAndScaleRecognizer(Context context, Listener listener) {
         mListener = listener;
@@ -76,17 +79,43 @@ final class GestureAndScaleRecognizer {
             public boolean onScale(ScaleGestureDetector detector) {
                 return mListener.onScale(detector.getFocusX(), detector.getFocusY(), detector.getScaleFactor());
             }
+
+            @Override
+            public void onScaleEnd(ScaleGestureDetector detector) {
+                mListener.onScaleEnd();
+            }
         });
         mScaleDetector.setQuickScaleEnabled(false);
     }
 
     public void onTouchEvent(MotionEvent event) {
         int action = event.getActionMasked();
-        if (action == MotionEvent.ACTION_DOWN) suppressUp = false;
-        if (action == MotionEvent.ACTION_CANCEL || action == MotionEvent.ACTION_POINTER_DOWN) suppressUp = true;
+        if (action == MotionEvent.ACTION_DOWN) {
+            suppressUp = false;
+            multiPointer = false;
+        } else if (action == MotionEvent.ACTION_CANCEL) {
+            suppressUp = true;
+        } else if (action == MotionEvent.ACTION_POINTER_DOWN || (!multiPointer && event.getPointerCount() > 1)) {
+            suppressUp = true;
+            if (!multiPointer) {
+                multiPointer = true;
+                MotionEvent cancel = MotionEvent.obtain(event);
+                cancel.setAction(MotionEvent.ACTION_CANCEL);
+                try {
+                    mGestureDetector.onTouchEvent(cancel);
+                } finally {
+                    cancel.recycle();
+                }
+            }
+        }
         singleTap = false;
-        mGestureDetector.onTouchEvent(event);
+        if (!multiPointer) {
+            mGestureDetector.onTouchEvent(event);
+        }
         mScaleDetector.onTouchEvent(event);
+        if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+            multiPointer = false;
+        }
         if (action == MotionEvent.ACTION_UP && !suppressUp) {
             suppressUp = true;
             if (!mListener.onUp(event) && singleTap) mListener.onSingleTapUp(event);
