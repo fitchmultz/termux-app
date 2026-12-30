@@ -67,8 +67,7 @@ public class UserUtils {
      * is expensive due to usage of reflection, and requires hidden API bypass, check
      * {@link ReflectionUtils#bypassHiddenAPIReflectionRestrictions()} for details.
      *
-     * `BlockGuardOs` implements the `Os` interface and its instance is stored in `Libcore` class static `os` field.
-     * The `getpwuid` method is implemented by `ForwardingOs`, which is the super class of `BlockGuardOs`.
+     * The `Libcore.os` implementation may inherit `getpwuid` from a superclass.
      * The `getpwuid` method returns `StructPasswd` object whose `pw_name` contains the user name for id.
      *
      * https://stackoverflow.com/a/28057167/14686958
@@ -89,55 +88,24 @@ public class UserUtils {
 
         ReflectionUtils.bypassHiddenAPIReflectionRestrictions();
         try {
-            String libcoreClassName = "libcore.io.Libcore";
-            Class<?> clazz = Class.forName(libcoreClassName);
-            Object os; // libcore.io.BlockGuardOs
-            try {
-                os = ReflectionUtils.invokeField(Class.forName(libcoreClassName), "os", null).value;
-            } catch (Exception e) {
-                // ClassCastException may be thrown
-                Logger.logStackTraceWithMessage(LOG_TAG, "Failed to get \"os\" field value for " + libcoreClassName + " class", e);
-                return null;
-            }
-
-            if (os == null) {
-                Logger.logError(LOG_TAG, "Failed to get BlockGuardOs class obj from Libcore");
-                return null;
-            }
-
-            clazz = os.getClass().getSuperclass();  // libcore.io.ForwardingOs
-            if (clazz == null) {
-                Logger.logError(LOG_TAG, "Failed to find super class ForwardingOs from object of class " + os.getClass().getName());
-                return null;
-            }
-
-            Object structPasswd; // android.system.StructPasswd
-            try {
-                Method getpwuidMethod = ReflectionUtils.getDeclaredMethod(clazz, "getpwuid", int.class);
-                if (getpwuidMethod == null) return null;
-                structPasswd = ReflectionUtils.invokeMethod(getpwuidMethod, os, uid).value;
-            } catch (Exception e) {
-                Logger.logStackTraceWithMessage(LOG_TAG, "Failed to invoke getpwuid() method of " + clazz.getName() + " class", e);
-                return null;
-            }
-
-            if (structPasswd == null) {
-                Logger.logError(LOG_TAG, "Failed to get StructPasswd obj from call to ForwardingOs.getpwuid()");
-                return null;
-            }
-
-            try {
-                clazz = structPasswd.getClass();
-                return (String) ReflectionUtils.invokeField(clazz, "pw_name", structPasswd).value;
-            } catch (Exception e) {
-                // ClassCastException may be thrown
-                Logger.logStackTraceWithMessage(LOG_TAG, "Failed to get \"pw_name\" field value for " + clazz.getName() + " class", e);
-                return null;
-            }
+            return getNameForUidFromLibcore(Class.forName("libcore.io.Libcore"), uid);
         } catch (Exception e) {
             Logger.logStackTraceWithMessage(LOG_TAG, "Failed to get name for uid \"" + uid + "\" from Libcore", e);
             return null;
         }
+    }
+
+    @Nullable
+    static String getNameForUidFromLibcore(Class<?> libcoreClass, int uid) throws NoSuchMethodException {
+        ReflectionUtils.FieldInvokeResult os = ReflectionUtils.invokeField(libcoreClass, "os", null);
+        if (!os.success || os.value == null) return null;
+
+        Method getpwuid = os.value.getClass().getMethod("getpwuid", int.class);
+        ReflectionUtils.MethodInvokeResult passwd = ReflectionUtils.invokeMethod(getpwuid, os.value, uid);
+        if (!passwd.success || passwd.value == null) return null;
+
+        ReflectionUtils.FieldInvokeResult name = ReflectionUtils.invokeField(passwd.value.getClass(), "pw_name", passwd.value);
+        return name.success && name.value instanceof String userName ? userName : null;
     }
 
 }

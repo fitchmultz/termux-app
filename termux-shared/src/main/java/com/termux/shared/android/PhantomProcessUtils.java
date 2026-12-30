@@ -9,7 +9,11 @@ import androidx.annotation.Nullable;
 import com.termux.shared.logger.Logger;
 import com.termux.shared.shell.command.environment.AndroidShellEnvironment;
 import com.termux.shared.shell.command.ExecutionCommand;
+import com.termux.shared.shell.command.result.ResultData;
 import com.termux.shared.shell.command.runner.app.AppShell;
+
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Utils for phantom processes added in android 12.
@@ -41,6 +45,10 @@ public class PhantomProcessUtils {
      * https://cs.android.com/android/platform/superproject/+/android-12.0.0_r4:frameworks/base/services/core/java/com/android/server/am/ActivityManagerConstants.java;l=172
      */
     public static final String KEY_MAX_PHANTOM_PROCESSES = "max_phantom_processes";
+
+    private static final Pattern MAX_PHANTOM_PROCESSES_PATTERN = Pattern.compile(
+        "^\\h*" + KEY_MAX_PHANTOM_PROCESSES + "\\h*=\\h*([0-9]+)\\h*$",
+        Pattern.MULTILINE | Pattern.CASE_INSENSITIVE);
 
     /**
      * Whether or not syncs (bulk set operations) for DeviceConfig are disabled currently. The value
@@ -78,26 +86,28 @@ public class PhantomProcessUtils {
         }
 
         // Dumpsys logs the currently enforced MAX_PHANTOM_PROCESSES value and not the device config setting.
-        String script = "/system/bin/dumpsys activity settings | /system/bin/grep -iE '^[\t ]+" + KEY_MAX_PHANTOM_PROCESSES + "=[0-9]+$' | /system/bin/cut -d = -f2";
-        ExecutionCommand executionCommand = new ExecutionCommand(-1, "/system/bin/sh", null,
-            script + "\n", "/", ExecutionCommand.Runner.APP_SHELL.getName(), true);
-        executionCommand.commandLabel = " ActivityManager " + KEY_MAX_PHANTOM_PROCESSES + " Command";
+        ExecutionCommand executionCommand = new ExecutionCommand(-1, "/system/bin/dumpsys",
+            new String[]{"activity", "settings"}, null, "/", ExecutionCommand.Runner.APP_SHELL.getName(), true);
+        executionCommand.commandLabel = "ActivityManager " + KEY_MAX_PHANTOM_PROCESSES + " Command";
         executionCommand.backgroundCustomLogLevel = Logger.LOG_LEVEL_OFF;
         AppShell appShell = AppShell.execute(context, executionCommand, null, new AndroidShellEnvironment(), null, true);
-        boolean stderrSet = !executionCommand.resultData.stderr.toString().isEmpty();
-        if (appShell == null || !executionCommand.isSuccessful() || executionCommand.resultData.exitCode != 0 || stderrSet) {
+        Integer maxPhantomProcesses = appShell != null && executionCommand.isSuccessful()
+            ? parseActivityManagerMaxPhantomProcesses(executionCommand.resultData) : null;
+        if (maxPhantomProcesses == null)
             Logger.logErrorExtended(LOG_TAG, executionCommand.toString());
+        return maxPhantomProcesses;
+    }
+
+    @Nullable
+    static Integer parseActivityManagerMaxPhantomProcesses(ResultData resultData) {
+        if (resultData.exitCode == null || resultData.exitCode != 0) return null;
+        Matcher matcher = MAX_PHANTOM_PROCESSES_PATTERN.matcher(resultData.stdout);
+        if (!matcher.find()) return null;
+        try {
+            return Integer.parseInt(matcher.group(1));
+        } catch (NumberFormatException e) {
             return null;
         }
-
-        try {
-            return Integer.parseInt(executionCommand.resultData.stdout.toString().trim());
-        } catch (NumberFormatException e) {
-            Logger.logStackTraceWithMessage(LOG_TAG, "The " + executionCommand.commandLabel + " did not return a valid integer", e);
-            Logger.logErrorExtended(LOG_TAG, executionCommand.toString());
-        }
-
-        return null;
     }
 
     /**

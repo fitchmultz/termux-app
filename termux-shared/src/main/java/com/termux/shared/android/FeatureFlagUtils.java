@@ -85,19 +85,31 @@ public class FeatureFlagUtils {
     /**
      * Get all feature flags in their raw form.
      */
-    @SuppressWarnings("unchecked")
+    @Nullable
     public static Map<String, String> getAllFeatureFlags() {
+        Class<?> clazz = getFeatureFlagsClass();
+        return clazz == null ? null : getAllFeatureFlags(clazz);
+    }
+
+    @Nullable
+    private static Class<?> getFeatureFlagsClass() {
         ReflectionUtils.bypassHiddenAPIReflectionRestrictions();
         try {
             @SuppressLint("PrivateApi") Class<?> clazz = Class.forName(FEATURE_FLAGS_CLASS);
-            Method getAllFeatureFlagsMethod = ReflectionUtils.getDeclaredMethod(clazz, "getAllFeatureFlags");
-            if (getAllFeatureFlagsMethod == null) return null;
-            return (Map<String, String>) ReflectionUtils.invokeMethod(getAllFeatureFlagsMethod, null).value;
+            return clazz;
         } catch (Exception e) {
-            // ClassCastException may be thrown
-            Logger.logStackTraceWithMessage(LOG_TAG, "Failed to get all feature flags", e);
+            Logger.logStackTraceWithMessage(LOG_TAG, "Failed to load " + FEATURE_FLAGS_CLASS, e);
             return null;
         }
+    }
+
+    @Nullable
+    @SuppressWarnings("unchecked")
+    static Map<String, String> getAllFeatureFlags(Class<?> clazz) {
+        Method method = ReflectionUtils.getDeclaredMethod(clazz, "getAllFeatureFlags");
+        if (method == null) return null;
+        ReflectionUtils.MethodInvokeResult result = ReflectionUtils.invokeMethod(method, null);
+        return result.success && result.value instanceof Map<?, ?> flags ? (Map<String, String>) flags : null;
     }
 
     /**
@@ -122,15 +134,16 @@ public class FeatureFlagUtils {
      */
     @NonNull
     public static FeatureFlagValue getFeatureFlagValueString(@NonNull Context context, @NonNull String feature) {
-        Boolean featureFlagExists = featureFlagExists(feature);
-        if (featureFlagExists == null) {
+        Class<?> clazz = getFeatureFlagsClass();
+        Map<String, String> flags = clazz == null ? null : getAllFeatureFlags(clazz);
+        if (flags == null) {
             Logger.logError(LOG_TAG, "Failed to get feature flags \"" + feature + "\" value");
             return FeatureFlagValue.UNKNOWN;
-        } else if (!featureFlagExists) {
+        } else if (!flags.containsKey(feature)) {
             return FeatureFlagValue.UNSUPPORTED;
         }
 
-        Boolean featureFlagValue = isFeatureEnabled(context, feature);
+        Boolean featureFlagValue = isFeatureEnabled(clazz, context, feature);
         if (featureFlagValue == null) {
             Logger.logError(LOG_TAG, "Failed to get feature flags \"" + feature + "\" value");
             return FeatureFlagValue.UNKNOWN;
@@ -140,30 +153,24 @@ public class FeatureFlagUtils {
     }
 
     /**
-     * Check if a feature flag exists.
+     * Check if a feature flag is enabled.
      *
      * @param context The {@link Context} for operations.
      * @param feature The {@link String} name for feature.
-     * @return Returns {@code true} if flag exists, otherwise {@code false}. This will be
-     * {@code null} if an exception is raised.
+     * @return Returns {@code true} if enabled, {@code false} if disabled, or {@code null} on failure.
      */
     @Nullable
     public static Boolean isFeatureEnabled(@NonNull Context context, @NonNull String feature) {
-        ReflectionUtils.bypassHiddenAPIReflectionRestrictions();
-        try {
-            @SuppressLint("PrivateApi") Class<?> clazz = Class.forName(FEATURE_FLAGS_CLASS);
-            Method isFeatureEnabledMethod = ReflectionUtils.getDeclaredMethod(clazz, "isEnabled", Context.class, String.class);
-            if (isFeatureEnabledMethod == null) {
-                Logger.logError(LOG_TAG, "Failed to check if feature flag \"" + feature + "\" is enabled");
-                return null;
-            }
+        Class<?> clazz = getFeatureFlagsClass();
+        return clazz == null ? null : isFeatureEnabled(clazz, context, feature);
+    }
 
-            return (boolean) ReflectionUtils.invokeMethod(isFeatureEnabledMethod, null, context, feature).value;
-        } catch (Exception e) {
-            // ClassCastException may be thrown
-            Logger.logStackTraceWithMessage(LOG_TAG, "Failed to check if feature flag \"" + feature + "\" is enabled", e);
-            return null;
-        }
+    @Nullable
+    static Boolean isFeatureEnabled(Class<?> clazz, Context context, String feature) {
+        Method method = ReflectionUtils.getDeclaredMethod(clazz, "isEnabled", Context.class, String.class);
+        if (method == null) return null;
+        ReflectionUtils.MethodInvokeResult result = ReflectionUtils.invokeMethod(method, null, context, feature);
+        return result.success && result.value instanceof Boolean enabled ? enabled : null;
     }
 
 }

@@ -3,6 +3,7 @@ package com.termux.shared.android;
 import android.Manifest;
 import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.app.AppOpsManager;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
@@ -11,6 +12,7 @@ import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Environment;
 import android.os.PowerManager;
+import android.os.Process;
 import android.provider.Settings;
 
 import androidx.activity.result.ActivityResultLauncher;
@@ -55,15 +57,25 @@ public class PermissionUtils {
             return false;
         }
 
-        int result;
         for (String permission : permissions) {
-            result = ContextCompat.checkSelfPermission(context, permission);
-            if (result != PackageManager.PERMISSION_GRANTED) {
+            if (!checkPermission(context, permission)) {
                 return false;
             }
         }
 
         return true;
+    }
+
+    private static boolean checkPermission(Context context, String permission) {
+        if (Manifest.permission.PACKAGE_USAGE_STATS.equals(permission)) {
+            AppOpsManager appOps = context.getSystemService(AppOpsManager.class);
+            if (appOps != null) {
+                int mode = appOps.checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS,
+                    Process.myUid(), context.getPackageName());
+                if (mode != AppOpsManager.MODE_DEFAULT) return mode == AppOpsManager.MODE_ALLOWED;
+            }
+        }
+        return ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED;
     }
 
     /**

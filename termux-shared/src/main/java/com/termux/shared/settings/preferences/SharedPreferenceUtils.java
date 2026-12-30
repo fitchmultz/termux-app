@@ -18,24 +18,26 @@ public class SharedPreferenceUtils {
      * @param context The {@link Context} to get the {@link SharedPreferences} instance.
      * @param name The preferences file basename without extension.
      * @return The single {@link SharedPreferences} instance that can be used to retrieve and
-     * modify the preference values.
+     * modify the preference values, or {@code null} if {@code context} is null.
      */
     public static SharedPreferences getPrivateSharedPreferences(Context context, String name) {
-        return context.getSharedPreferences(name, Context.MODE_PRIVATE);
+        return context == null ? null : context.getSharedPreferences(name, Context.MODE_PRIVATE);
     }
 
     /**
      * Get {@link SharedPreferences} instance of the preferences file 'name' with the operating mode
      * {@link Context#MODE_PRIVATE} and {@link Context#MODE_MULTI_PROCESS}. This file will be
      * created in the app package's default shared preferences directory.
+     * Reacquire the instance before reading to ask Android to check for writes from other
+     * processes. This legacy mode does not make concurrent writes across processes safe.
      *
      * @param context The {@link Context} to get the {@link SharedPreferences} instance.
      * @param name The preferences file basename without extension.
      * @return The single {@link SharedPreferences} instance that can be used to retrieve and
-     * modify the preference values.
+     * modify the preference values, or {@code null} if {@code context} is null.
      */
     public static SharedPreferences getPrivateAndMultiProcessSharedPreferences(Context context, String name) {
-        return context.getSharedPreferences(name, Context.MODE_PRIVATE | Context.MODE_MULTI_PROCESS);
+        return context == null ? null : context.getSharedPreferences(name, Context.MODE_PRIVATE | Context.MODE_MULTI_PROCESS);
     }
 
 
@@ -74,18 +76,13 @@ public class SharedPreferenceUtils {
      *                     in-memory cache and the file synchronously. Ideally, only to be used for
      *                     multi-process use-cases.
      */
-    @SuppressLint("ApplySharedPref")
     public static void setBoolean(SharedPreferences sharedPreferences, String key, boolean value, boolean commitToFile) {
         if (sharedPreferences == null) {
             Logger.logError(LOG_TAG, "Ignoring setting boolean value \"" + value + "\" for the \"" + key + "\" key into null shared preferences.");
             return;
         }
 
-        if (commitToFile)
-            sharedPreferences.edit().putBoolean(key, value).commit();
-        else
-            sharedPreferences.edit().putBoolean(key, value).apply();
-
+        persist(sharedPreferences.edit().putBoolean(key, value), key, commitToFile);
     }
 
 
@@ -124,21 +121,17 @@ public class SharedPreferenceUtils {
      *                     in-memory cache and the file synchronously. Ideally, only to be used for
      *                     multi-process use-cases.
      */
-    @SuppressLint("ApplySharedPref")
     public static void setInt(SharedPreferences sharedPreferences, String key, int value, boolean commitToFile) {
         if (sharedPreferences == null) {
             Logger.logError(LOG_TAG, "Ignoring setting int value \"" + value + "\" for the \"" + key + "\" key into null shared preferences.");
             return;
         }
 
-        if (commitToFile)
-            sharedPreferences.edit().putInt(key, value).commit();
-        else
-            sharedPreferences.edit().putInt(key, value).apply();
+        persist(sharedPreferences.edit().putInt(key, value), key, commitToFile);
     }
 
     /**
-     * Set an {@code int} in {@link SharedPreferences}.
+     * Read and increment an {@code int}, atomically for callers sharing this instance in one process.
      *
      * @param sharedPreferences The {@link SharedPreferences} to set the value in.
      * @param key The key for the value.
@@ -151,7 +144,6 @@ public class SharedPreferenceUtils {
      * @return Returns the {@code int} value stored in {@link SharedPreferences} before increment,
      * otherwise returns default if failed to read a valid value, like in case of an exception.
      */
-    @SuppressLint("ApplySharedPref")
     public static int getAndIncrementInt(SharedPreferences sharedPreferences, String key, int def,
                                          boolean commitToFile, Integer resetValue) {
         if (sharedPreferences == null) {
@@ -159,14 +151,16 @@ public class SharedPreferenceUtils {
             return def;
         }
 
-        int curValue = getInt(sharedPreferences, key, def);
-        if (resetValue != null && (curValue < 0)) curValue = resetValue;
+        synchronized (sharedPreferences) {
+            int curValue = getInt(sharedPreferences, key, def);
+            if (resetValue != null && (curValue < 0)) curValue = resetValue;
 
-        int newValue = curValue + 1;
-        if (resetValue != null && newValue < 0) newValue = resetValue;
+            int newValue = curValue + 1;
+            if (resetValue != null && newValue < 0) newValue = resetValue;
 
-        setInt(sharedPreferences, key, newValue, commitToFile);
-        return curValue;
+            setInt(sharedPreferences, key, newValue, commitToFile);
+            return curValue;
+        }
     }
 
 
@@ -210,17 +204,23 @@ public class SharedPreferenceUtils {
      *                     in-memory cache and the file synchronously. Ideally, only to be used for
      *                     multi-process use-cases.
      */
-    @SuppressLint("ApplySharedPref")
     public static void setString(SharedPreferences sharedPreferences, String key, String value, boolean commitToFile) {
         if (sharedPreferences == null) {
             Logger.logError(LOG_TAG, "Ignoring setting String value \"" + value + "\" for the \"" + key + "\" key into null shared preferences.");
             return;
         }
 
-        if (commitToFile)
-            sharedPreferences.edit().putString(key, value).commit();
-        else
-            sharedPreferences.edit().putString(key, value).apply();
+        persist(sharedPreferences.edit().putString(key, value), key, commitToFile);
+    }
+
+    @SuppressLint("ApplySharedPref")
+    private static void persist(SharedPreferences.Editor editor, String key, boolean commitToFile) {
+        if (commitToFile) {
+            if (!editor.commit())
+                Logger.logError(LOG_TAG, "Failed to commit shared preference \"" + key + "\".");
+        } else {
+            editor.apply();
+        }
     }
 
 }
