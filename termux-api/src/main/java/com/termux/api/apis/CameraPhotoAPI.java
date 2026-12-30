@@ -10,11 +10,12 @@ import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CameraDevice;
 import android.hardware.camera2.CameraManager;
 import android.hardware.camera2.CameraMetadata;
+import android.hardware.camera2.CaptureFailure;
 import android.hardware.camera2.CaptureRequest;
-import android.hardware.camera2.TotalCaptureResult;
 import android.hardware.camera2.params.StreamConfigurationMap;
 import android.media.Image;
 import android.media.ImageReader;
+import android.os.Handler;
 import android.os.Looper;
 import android.util.Size;
 import android.view.Surface;
@@ -29,14 +30,15 @@ import com.termux.shared.termux.file.TermuxFileUtils;
 
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.IOException;
 import java.io.PrintWriter;
 import java.nio.ByteBuffer;
-import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 public class CameraPhotoAPI {
 
@@ -76,148 +78,253 @@ public class CameraPhotoAPI {
         });
     }
 
-    private static void takePicture(final PrintWriter stdout, final Context context, final File outputFile, String cameraId) {
+    private static void takePicture(PrintWriter stdout, Context context, File outputFile, String cameraId) {
+        // ResultReturner provides a dedicated worker; it also owns all camera callbacks and cleanup.
+        Looper.prepare();
+        PhotoCapture capture = new PhotoCapture(context, outputFile, stdout);
         try {
-            final CameraManager manager = (CameraManager) context.getSystemService(Context.CAMERA_SERVICE);
-
-            Looper.prepare();
-            final Looper looper = Looper.myLooper();
-
-            //noinspection MissingPermission
-            manager.openCamera(cameraId, new CameraDevice.StateCallback() {
-                @Override
-                public void onOpened(final CameraDevice camera) {
-                    try {
-                        proceedWithOpenedCamera(context, manager, camera, outputFile, looper, stdout);
-                    } catch (Exception e) {
-                        Logger.logStackTraceWithMessage(LOG_TAG, "Exception in onOpened()", e);
-                        closeCamera(camera, looper);
-                    }
-                }
-
-                @Override
-                public void onDisconnected(CameraDevice camera) {
-                    Logger.logInfo(LOG_TAG, "onDisconnected() from camera");
-                }
-
-                @Override
-                public void onError(CameraDevice camera, int error) {
-                    Logger.logError(LOG_TAG, "Failed opening camera: " + error);
-                    closeCamera(camera, looper);
-                }
-            }, null);
-
+            capture.open(cameraId);
             Looper.loop();
-        } catch (Exception e) {
-            Logger.logStackTraceWithMessage(LOG_TAG, "Error getting camera", e);
+        } catch (CameraAccessException | RuntimeException e) {
+            capture.fail("Could not open camera", e);
+        } finally {
+            capture.close();
         }
     }
 
-    // See answer on http://stackoverflow.com/questions/31925769/pictures-with-camera2-api-are-really-dark
-    // See https://developer.android.com/reference/android/hardware/camera2/CameraDevice.html#createCaptureSession(java.util.List<android.view.Surface>, android.hardware.camera2.CameraCaptureSession.StateCallback, android.os.Handler)
-    // for information about guaranteed support for output sizes and formats.
-    static void proceedWithOpenedCamera(final Context context, final CameraManager manager, final CameraDevice camera, final File outputFile, final Looper looper, final PrintWriter stdout) throws CameraAccessException, IllegalArgumentException {
-        final List<Surface> outputSurfaces = new ArrayList<>();
+    private static final class PhotoCapture extends CameraDevice.StateCallback {
+        private static final long CAPTURE_TIMEOUT_MS = 15_000;
+        private static final long PREVIEW_WARMUP_MS = 500;
+        private static final ExecutorService OPEN_CALLBACK_EXECUTOR = Executors.newCachedThreadPool(r -> {
+            Thread thread = new Thread(r, "CameraPhotoOpenCallback");
+            thread.setDaemon(true);
+            return thread;
+        });
 
-        final CameraCharacteristics characteristics = manager.getCameraCharacteristics(camera.getId());
+        private final Context context;
+        private final File outputFile;
+        private final PrintWriter stdout;
+        private final Handler handler = new Handler(Looper.myLooper());
+        private final Runnable timeout = () -> fail("Timed out waiting for a camera image");
+        private final Object stateLock = new Object();
+        private CameraManager manager;
+        private CameraDevice camera;
+        private CameraCaptureSession session;
+        private ImageReader reader;
+        private SurfaceTexture previewTexture;
+        private Surface previewSurface;
+        private boolean closed;
 
-        int autoExposureMode = CameraMetadata.CONTROL_AE_MODE_OFF;
-        for (int supportedMode : characteristics.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_MODES)) {
-            if (supportedMode == CameraMetadata.CONTROL_AE_MODE_ON) {
-                autoExposureMode = supportedMode;
-            }
+        PhotoCapture(Context context, File outputFile, PrintWriter stdout) {
+            this.context = context;
+            this.outputFile = outputFile;
+            this.stdout = stdout;
         }
-        final int autoExposureModeFinal = autoExposureMode;
 
-        // Use largest available size:
-        StreamConfigurationMap map = characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
-        Comparator<Size> bySize = (lhs, rhs) -> {
-            // Cast to ensure multiplications won't overflow:
-            return Long.signum((long) lhs.getWidth() * lhs.getHeight() - (long) rhs.getWidth() * rhs.getHeight());
-        };
-        List<Size> sizes = Arrays.asList(map.getOutputSizes(ImageFormat.JPEG));
-        Size largest = Collections.max(sizes, bySize);
+        void open(String cameraId) throws CameraAccessException {
+            manager = context.getSystemService(CameraManager.class);
+            handler.postDelayed(timeout, CAPTURE_TIMEOUT_MS);
+            // Use a live daemon executor so a late onOpened/onDisconnected/onError callback arriving
+            // after watchdog timeout still runs and closes the camera device after this looper quits.
+            //noinspection MissingPermission
+            manager.openCamera(cameraId, OPEN_CALLBACK_EXECUTOR, this);
+        }
 
-        final ImageReader mImageReader = ImageReader.newInstance(largest.getWidth(), largest.getHeight(), ImageFormat.JPEG, 2);
-        mImageReader.setOnImageAvailableListener(reader -> new Thread() {
-            @Override
-            public void run() {
-                try (final Image mImage = reader.acquireNextImage()) {
-                    ByteBuffer buffer = mImage.getPlanes()[0].getBuffer();
-                    byte[] bytes = new byte[buffer.remaining()];
-                    buffer.get(bytes);
-                    try (FileOutputStream output = new FileOutputStream(outputFile)) {
-                        output.write(bytes);
-                    } catch (Exception e) {
-                        stdout.println("Error writing image: " + e.getMessage());
-                        Logger.logStackTraceWithMessage(LOG_TAG, "Error writing image", e);
+        @Override public void onOpened(CameraDevice device) {
+            boolean shouldCloseNow;
+            synchronized (stateLock) {
+                if (closed) {
+                    shouldCloseNow = true;
+                } else {
+                    camera = device;
+                    shouldCloseNow = !handler.post(() -> {
+                        if (isClosed()) return;
+                        try {
+                            configure(device);
+                        } catch (CameraAccessException | RuntimeException e) {
+                            fail("Could not set up camera", e);
+                        }
+                    });
+                    if (shouldCloseNow && camera == device) {
+                        camera = null;
                     }
-                } finally {
-                    mImageReader.close();
-                    releaseSurfaces(outputSurfaces);
-                    closeCamera(camera, looper);
                 }
             }
-        }.start(), null);
-        final Surface imageReaderSurface = mImageReader.getSurface();
-        outputSurfaces.add(imageReaderSurface);
+            if (shouldCloseNow && device != null) {
+                release(device::close);
+            }
+        }
 
-        // create a dummy PreviewSurface
-        SurfaceTexture previewTexture = new SurfaceTexture(1);
-        Surface dummySurface = new Surface(previewTexture);
-        outputSurfaces.add(dummySurface);
+        @Override public void onDisconnected(CameraDevice device) {
+            handleOpenFailure(device, "Camera disconnected");
+        }
 
-        camera.createCaptureSession(outputSurfaces, new CameraCaptureSession.StateCallback() {
-            @Override
-            public void onConfigured(final CameraCaptureSession session) {
-                try {
-                    // create preview Request
-                    CaptureRequest.Builder previewReq = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
-                    previewReq.addTarget(dummySurface);
-                    previewReq.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
-                    previewReq.set(CaptureRequest.CONTROL_AE_MODE, autoExposureModeFinal);
+        @Override public void onError(CameraDevice device, int error) {
+            handleOpenFailure(device, "Camera device error (code " + error + ")");
+        }
 
-                    // continous preview-capture for 1/2 second
-                    session.setRepeatingRequest(previewReq.build(), null, null);
-                    Logger.logInfo(LOG_TAG, "preview started");
-                    Thread.sleep(500);
-                    session.stopRepeating();
-                    Logger.logInfo(LOG_TAG, "preview stoppend");
-
-                    final CaptureRequest.Builder jpegRequest = camera.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE);
-                    // Render to our image reader:
-                    jpegRequest.addTarget(imageReaderSurface);
-                    // Configure auto-focus (AF) and auto-exposure (AE) modes:
-                    jpegRequest.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
-                    jpegRequest.set(CaptureRequest.CONTROL_AE_MODE, autoExposureModeFinal);
-                    jpegRequest.set(CaptureRequest.JPEG_ORIENTATION, correctOrientation(context, characteristics));
-
-                    saveImage(camera, session, jpegRequest.build());
-                } catch (Exception e) {
-                    Logger.logStackTraceWithMessage(LOG_TAG, "onConfigured() error in preview", e);
-                    mImageReader.close();
-                    releaseSurfaces(outputSurfaces);
-                    closeCamera(camera, looper);
+        private void handleOpenFailure(CameraDevice device, String message) {
+            boolean shouldCloseNow;
+            synchronized (stateLock) {
+                if (closed) {
+                    shouldCloseNow = true;
+                } else {
+                    if (camera == null) {
+                        camera = device;
+                    }
+                    shouldCloseNow = !handler.post(() -> fail(message));
+                    if (shouldCloseNow && camera == device) {
+                        camera = null;
+                    }
                 }
             }
-
-            @Override
-            public void onConfigureFailed(CameraCaptureSession session) {
-                Logger.logError(LOG_TAG, "onConfigureFailed() error in preview");
-                mImageReader.close();
-                releaseSurfaces(outputSurfaces);
-                closeCamera(camera, looper);
+            if (shouldCloseNow && device != null) {
+                release(device::close);
             }
-        }, null);
-    }
+        }
 
-    static void saveImage(final CameraDevice camera, CameraCaptureSession session, CaptureRequest request) throws CameraAccessException {
-        session.capture(request, new CameraCaptureSession.CaptureCallback() {
-            @Override
-            public void onCaptureCompleted(CameraCaptureSession completedSession, CaptureRequest request, TotalCaptureResult result) {
-                Logger.logInfo(LOG_TAG, "onCaptureCompleted()");
+        private void configure(CameraDevice device) throws CameraAccessException {
+            CameraCharacteristics characteristics = manager.getCameraCharacteristics(device.getId());
+            int autoExposureMode = CameraMetadata.CONTROL_AE_MODE_OFF;
+            int[] exposureModes = characteristics.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_MODES);
+            if (exposureModes != null) {
+                for (int mode : exposureModes) {
+                    if (mode == CameraMetadata.CONTROL_AE_MODE_ON) {
+                        autoExposureMode = mode;
+                        break;
+                    }
+                }
             }
-        }, null);
+            final int exposureMode = autoExposureMode;
+
+            StreamConfigurationMap map = characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
+            Size[] sizes = map == null ? null : map.getOutputSizes(ImageFormat.JPEG);
+            if (sizes == null || sizes.length == 0) {
+                fail("Camera does not support JPEG capture");
+                return;
+            }
+            Size largest = Arrays.stream(sizes)
+                .max(Comparator.comparingLong(size -> (long) size.getWidth() * size.getHeight())).orElseThrow();
+
+            reader = ImageReader.newInstance(largest.getWidth(), largest.getHeight(), ImageFormat.JPEG, 2);
+            reader.setOnImageAvailableListener(this::saveImage, handler);
+            Surface imageSurface = reader.getSurface();
+            previewTexture = new SurfaceTexture(1);
+            previewSurface = new Surface(previewTexture);
+
+            device.createCaptureSession(List.of(imageSurface, previewSurface), new CameraCaptureSession.StateCallback() {
+                @Override public void onConfigured(CameraCaptureSession configuredSession) {
+                    session = configuredSession;
+                    if (isClosed()) return;
+                    try {
+                        CaptureRequest.Builder preview = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
+                        preview.addTarget(previewSurface);
+                        preview.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
+                        preview.set(CaptureRequest.CONTROL_AE_MODE, exposureMode);
+                        session.setRepeatingRequest(preview.build(), null, handler);
+                        handler.postDelayed(() -> captureImage(device, imageSurface, exposureMode, characteristics), PREVIEW_WARMUP_MS);
+                    } catch (CameraAccessException | RuntimeException e) {
+                        fail("Could not start camera preview", e);
+                    }
+                }
+
+                @Override public void onConfigureFailed(CameraCaptureSession failedSession) {
+                    session = failedSession;
+                    fail("Could not configure camera capture session");
+                }
+            }, handler);
+        }
+
+        private void captureImage(CameraDevice device, Surface imageSurface, int exposureMode,
+                CameraCharacteristics characteristics) {
+            if (isClosed()) return;
+            try {
+                session.stopRepeating();
+                CaptureRequest.Builder jpeg = device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE);
+                jpeg.addTarget(imageSurface);
+                jpeg.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
+                jpeg.set(CaptureRequest.CONTROL_AE_MODE, exposureMode);
+                jpeg.set(CaptureRequest.JPEG_ORIENTATION, correctOrientation(context, characteristics));
+                session.capture(jpeg.build(), new CameraCaptureSession.CaptureCallback() {
+                    @Override public void onCaptureFailed(CameraCaptureSession session, CaptureRequest request,
+                            CaptureFailure failure) {
+                        fail("Camera capture failed (reason " + failure.getReason() + ")");
+                    }
+
+                    @Override public void onCaptureSequenceAborted(CameraCaptureSession session, int sequenceId) {
+                        fail("Camera capture was aborted");
+                    }
+                }, handler);
+            } catch (CameraAccessException | RuntimeException e) {
+                fail("Could not capture camera image", e);
+            }
+        }
+
+        private void saveImage(ImageReader source) {
+            if (isClosed()) return;
+            try (Image image = source.acquireNextImage()) {
+                if (image == null) return;
+                handler.removeCallbacks(timeout);
+                ByteBuffer buffer = image.getPlanes()[0].getBuffer();
+                byte[] bytes = new byte[buffer.remaining()];
+                buffer.get(bytes);
+                try (FileOutputStream output = new FileOutputStream(outputFile)) {
+                    output.write(bytes);
+                }
+            } catch (IOException | RuntimeException e) {
+                fail("Could not save camera image", e);
+                return;
+            }
+            close();
+        }
+
+        private boolean isClosed() {
+            synchronized (stateLock) {
+                return closed;
+            }
+        }
+
+        private void fail(String message) {
+            if (isClosed()) return;
+            Logger.logError(LOG_TAG, message);
+            stdout.println("ERROR: " + message);
+            close();
+        }
+
+        private void fail(String message, Exception error) {
+            if (isClosed()) return;
+            Logger.logStackTraceWithMessage(LOG_TAG, message, error);
+            stdout.println("ERROR: " + message + ": " + error.getMessage());
+            close();
+        }
+
+        void close() {
+            CameraDevice cameraToClose;
+            synchronized (stateLock) {
+                if (closed) return;
+                closed = true;
+                cameraToClose = camera;
+                camera = null;
+            }
+            try {
+                if (session != null) release(session::close);
+                if (cameraToClose != null) release(cameraToClose::close);
+                // ImageReader owns and releases the JPEG output surface.
+                if (reader != null) release(reader::close);
+                if (previewSurface != null) release(previewSurface::release);
+                if (previewTexture != null) release(previewTexture::release);
+            } finally {
+                handler.getLooper().quit();
+            }
+        }
+
+        private static void release(Runnable release) {
+            try {
+                release.run();
+            } catch (RuntimeException e) {
+                Logger.logStackTraceWithMessage(LOG_TAG, "Could not release camera resource", e);
+            }
+        }
     }
 
     /**
@@ -271,21 +378,4 @@ public class CameraPhotoAPI {
         Logger.logInfo(LOG_TAG, String.format("Returning JPEG orientation of %d degrees", jpegOrientation));
         return jpegOrientation;
     }
-
-    static void releaseSurfaces(List<Surface> outputSurfaces) {
-        for (Surface outputSurface : outputSurfaces) {
-            outputSurface.release();
-        }
-        Logger.logInfo(LOG_TAG, "surfaces released");
-    }
-
-    static void closeCamera(CameraDevice camera, Looper looper) {
-        try {
-            camera.close();
-        } catch (RuntimeException e) {
-            Logger.logInfo(LOG_TAG, "Exception closing camera: " + e.getMessage());
-        }
-        if (looper != null) looper.quit();
-    }
-
 }

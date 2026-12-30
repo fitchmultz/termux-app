@@ -40,21 +40,21 @@ public class VolumeAPI {
 
             if (stream == STREAM_UNKNOWN) {
                 String error = "ERROR: Unknown stream: " + streamName;
-                printError(context, intent, error);
+                printError(receiver, intent, error);
             } else {
                 setStreamVolume(intent, audioManager, stream);
                 ResultReturner.noteDone(receiver, intent);
             }
         } else {
-            printAllStreamInfo(context, intent, audioManager);
+            printAllStreamInfo(receiver, intent, audioManager);
         }
     }
 
     /**
      * Prints error to console
      */
-    private static void printError(Context context, Intent intent, final String error) {
-        ResultReturner.returnData(context, intent, out -> {
+    private static void printError(TermuxApiReceiver receiver, Intent intent, final String error) {
+        ResultReturner.returnData(receiver, intent, out -> {
             out.append(error).append("\n");
             out.flush();
             out.close();
@@ -79,8 +79,8 @@ public class VolumeAPI {
     /**
      * Print information about all available audio streams
      */
-    private static void printAllStreamInfo(Context context, Intent intent, final AudioManager audioManager) {
-        ResultReturner.returnData(context, intent, new ResultReturner.ResultJsonWriter() {
+    private static void printAllStreamInfo(TermuxApiReceiver receiver, Intent intent, final AudioManager audioManager) {
+        ResultReturner.returnData(receiver, intent, new ResultReturner.ResultJsonWriter() {
             @Override
             public void writeJson(JsonWriter out) throws Exception {
                 getStreamsInfo(audioManager, out);

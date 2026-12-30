@@ -5,6 +5,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.media.AudioManager;
 import android.os.Bundle;
+import android.os.SystemClock;
 import android.speech.tts.TextToSpeech;
 import android.speech.tts.TextToSpeech.Engine;
 import android.speech.tts.TextToSpeech.EngineInfo;
@@ -18,6 +19,7 @@ import com.termux.shared.logger.Logger;
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
 import java.io.PrintWriter;
+import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -34,29 +36,13 @@ public class TextToSpeechAPI {
     }
 
     public static class TextToSpeechService extends IntentService {
-        TextToSpeech mTts;
-        final CountDownLatch mTtsLatch = new CountDownLatch(1);
-
         private static final String LOG_TAG = "TextToSpeechService";
+        private static final long MIN_PROGRESS_TIMEOUT_MS = TimeUnit.MINUTES.toMillis(2);
+        // Allow for slow voices even when an engine does not supply range timing.
+        private static final double ESTIMATED_CHARS_PER_SECOND = 8;
 
         public TextToSpeechService() {
             super(TextToSpeechService.class.getName());
-        }
-
-        @Override
-        public void onCreate() {
-            Logger.logDebug(LOG_TAG, "onCreate");
-
-            super.onCreate();
-        }
-
-        @Override
-        public void onDestroy() {
-            Logger.logDebug(LOG_TAG, "onDestroy");
-
-            if (mTts != null)
-                mTts.shutdown();
-            super.onDestroy();
         }
 
         @Override
@@ -97,36 +83,32 @@ public class TextToSpeechAPI {
             }
             final int streamToUse = streamToUseInt;
 
-            mTts = new TextToSpeech(this, status -> {
-                if (status == TextToSpeech.SUCCESS) {
-                    mTtsLatch.countDown();
-                } else {
-                    Logger.logError(LOG_TAG, "Failed tts initialization: status=" + status);
-                    stopSelf();
-                }
-            }, speechEngine);
-
             ResultReturner.returnData(this, intent, new ResultReturner.WithInput() {
-                @Override
-                public void writeResult(PrintWriter out) {
-
+                @Override public void writeResult(PrintWriter out) {
+                    CountDownLatch initialized = new CountDownLatch(1);
+                    AtomicInteger initStatus = new AtomicInteger(TextToSpeech.ERROR);
+                    TextToSpeech tts = null;
                     try {
-                        try {
-                            if (!mTtsLatch.await(10, TimeUnit.SECONDS)) {
-                                Logger.logError(LOG_TAG, "Timeout waiting for TTS initialization");
-                                return;
-                            }
-                        } catch (InterruptedException e) {
-                            Logger.logError(LOG_TAG, "Interrupted awaiting TTS initialization");
+                        tts = new TextToSpeech(TextToSpeechService.this, status -> {
+                            initStatus.set(status);
+                            initialized.countDown();
+                        }, speechEngine);
+                        if (!initialized.await(10, TimeUnit.SECONDS)) {
+                            out.println("ERROR: Timed out initializing TTS");
+                            return;
+                        }
+                        int status = initStatus.get();
+                        if (status != TextToSpeech.SUCCESS) {
+                            out.println("ERROR: TTS initialization failed (status " + status + ")");
                             return;
                         }
 
                         if ("LIST_AVAILABLE".equals(speechEngine)) {
                             try (JsonWriter writer = new JsonWriter(out)) {
                                 writer.setIndent("  ");
-                                String defaultEngineName = mTts.getDefaultEngine();
+                                String defaultEngineName = tts.getDefaultEngine();
                                 writer.beginArray();
-                                for (EngineInfo info : mTts.getEngines()) {
+                                for (EngineInfo info : tts.getEngines()) {
                                     writer.beginObject();
                                     writer.name("name").value(info.name);
                                     writer.name("label").value(info.label);
@@ -139,69 +121,139 @@ public class TextToSpeechAPI {
                             return;
                         }
 
-                        final AtomicInteger ttsDoneUtterancesCount = new AtomicInteger();
-
-                        mTts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
-                            @Override
-                            public void onStart(String utteranceId) {
-                                // Ignore.
-                            }
-
-                            @Override
-                            public void onError(String utteranceId) {
-                                Logger.logError(LOG_TAG, "UtteranceProgressListener.onError() called");
-                                synchronized (ttsDoneUtterancesCount) {
-                                    ttsDoneUtterancesCount.incrementAndGet();
-                                    ttsDoneUtterancesCount.notify();
-                                }
-                            }
-
-                            @Override
-                            public void onDone(String utteranceId) {
-                                synchronized (ttsDoneUtterancesCount) {
-                                    ttsDoneUtterancesCount.incrementAndGet();
-                                    ttsDoneUtterancesCount.notify();
-                                }
-                            }
-                        });
-
                         if (speechLanguage != null) {
-                            int setLanguageResult = mTts.setLanguage(getLocale(speechLanguage, speechRegion, speechVariant));
-                            if (setLanguageResult != TextToSpeech.LANG_AVAILABLE) {
+                            int setLanguageResult = tts.setLanguage(getLocale(speechLanguage, speechRegion, speechVariant));
+                            if (setLanguageResult < TextToSpeech.LANG_AVAILABLE) {
                                 Logger.logError(LOG_TAG, "tts.setLanguage('" + speechLanguage + "') returned " + setLanguageResult);
                             }
                         }
-
-                        mTts.setPitch(speechPitch);
-                        mTts.setSpeechRate(intent.getFloatExtra("rate", 1.0f));
-
-                        String utteranceId = "utterance_id";
+                        tts.setPitch(speechPitch);
+                        float speechRate = intent.getFloatExtra("rate", 1.0f);
+                        if (tts.setSpeechRate(speechRate) != TextToSpeech.SUCCESS) speechRate = 1.0f;
+                        Utterances utterances = new Utterances(speechRate);
+                        if (tts.setOnUtteranceProgressListener(utterances) != TextToSpeech.SUCCESS) {
+                            out.println("ERROR: Could not register TTS progress listener");
+                            return;
+                        }
                         Bundle params = new Bundle();
                         params.putInt(Engine.KEY_PARAM_STREAM, streamToUse);
-                        params.putString(Engine.KEY_PARAM_UTTERANCE_ID, utteranceId);
 
-                        int submittedUtterances = 0;
-
+                        int nextId = 0;
                         try (BufferedReader reader = new BufferedReader(new InputStreamReader(in))) {
                             String line;
                             while ((line = reader.readLine()) != null) {
-                                if (!line.isEmpty()) {
-                                    submittedUtterances++;
-                                    mTts.speak(line, TextToSpeech.QUEUE_ADD, params, utteranceId);
+                                if (line.isEmpty()) continue;
+                                String id = Integer.toString(nextId++);
+                                // The engine can call back before speak() returns.
+                                utterances.add(id, line.length());
+                                if (tts.speak(line, TextToSpeech.QUEUE_ADD, params, id) != TextToSpeech.SUCCESS) {
+                                    utterances.reject(id);
                                 }
                             }
                         }
 
-                        synchronized (ttsDoneUtterancesCount) {
-                            while (ttsDoneUtterancesCount.get() != submittedUtterances) {
-                                ttsDoneUtterancesCount.wait();
-                            }
-                        }
+                        if (!utterances.awaitCompletion()) out.println("ERROR: Timed out waiting for TTS playback");
+                        if (utterances.hasFailure()) out.println("ERROR: TTS failed to speak one or more lines");
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        out.println("ERROR: TTS interrupted");
                     } catch (Exception e) {
                         Logger.logStackTraceWithMessage(LOG_TAG, "TTS error", e);
+                        out.println("ERROR: TTS failed: " + e.getMessage());
+                    } finally {
+                        if (tts != null) {
+                            try {
+                                tts.shutdown();
+                            } catch (RuntimeException e) {
+                                Logger.logStackTraceWithMessage(LOG_TAG, "Could not shut down TTS", e);
+                            }
+                        }
                     }
                 }
             });
+        }
+
+        static final class Utterances extends UtteranceProgressListener {
+            private final LinkedHashMap<String, Utterance> pending = new LinkedHashMap<>();
+            private final double charsPerSecond;
+            private boolean failed;
+
+            Utterances(float speechRate) {
+                // Android passes the rate to the engine as a whole percentage.
+                charsPerSecond = ESTIMATED_CHARS_PER_SECOND * (int) (speechRate * 100) / 100;
+            }
+
+            synchronized void add(String id, int length) { pending.put(id, new Utterance(length)); }
+
+            synchronized void reject(String id) {
+                pending.remove(id);
+                failed = true;
+            }
+
+            @Override public synchronized void onStart(String id) {
+                Utterance utterance = pending.get(id);
+                if (utterance != null && !utterance.started) recordProgress(utterance);
+            }
+
+            @Override public synchronized void onRangeStart(String id, int start, int end, int frame) {
+                Utterance utterance = pending.get(id);
+                if (utterance != null && start > utterance.rangeStart && start < utterance.length) {
+                    utterance.rangeStart = start;
+                    recordProgress(utterance);
+                }
+            }
+
+            private void recordProgress(Utterance utterance) {
+                utterance.started = true;
+                utterance.progressAt = SystemClock.uptimeMillis();
+                notifyAll();
+            }
+
+            @Override public void onDone(String id) { complete(id, false); }
+
+            @Override public void onError(String id) { complete(id, true); }
+
+            @Override public void onStop(String id, boolean interrupted) { complete(id, true); }
+
+            private synchronized void complete(String id, boolean error) {
+                if (pending.remove(id) != null) {
+                    failed |= error;
+                    notifyAll();
+                }
+            }
+
+            synchronized boolean awaitCompletion() throws InterruptedException {
+                while (!pending.isEmpty()) {
+                    long remaining = remainingWaitMillis();
+                    if (remaining <= 0) return false;
+                    wait(remaining);
+                }
+                return true;
+            }
+
+            synchronized long remainingWaitMillis() {
+                var first = pending.firstEntry();
+                if (first == null) return 0;
+                Utterance utterance = first.getValue();
+                long now = SystemClock.uptimeMillis();
+                // Queued lines get their own deadline when they reach the front of the playback queue.
+                if (utterance.activeSince < 0) utterance.activeSince = now;
+                int remainingChars = utterance.length - Math.max(0, utterance.rangeStart);
+                long allowance = Math.max(MIN_PROGRESS_TIMEOUT_MS, (long) Math.ceil(remainingChars * 1_000.0 / charsPerSecond));
+                return Math.max(utterance.activeSince, utterance.progressAt) + allowance - now;
+            }
+
+            synchronized boolean hasFailure() { return failed; }
+
+            private static final class Utterance {
+                final int length;
+                long activeSince = -1;
+                long progressAt;
+                int rangeStart = -1;
+                boolean started;
+
+                Utterance(int length) { this.length = length; }
+            }
         }
     }
 

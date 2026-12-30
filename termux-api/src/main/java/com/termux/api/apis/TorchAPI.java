@@ -19,11 +19,6 @@ public class TorchAPI {
 
         boolean enabled = intent.getBooleanExtra("enabled", false);
 
-        toggleTorch(context, enabled);
-        ResultReturner.noteDone(apiReceiver, intent);
-    }
-
-    private static void toggleTorch(Context context, boolean enabled) {
         try {
             final CameraManager cameraManager = (CameraManager) context.getSystemService(Context.CAMERA_SERVICE);
             String torchCameraId = getTorchCameraId(cameraManager);
@@ -33,21 +28,21 @@ public class TorchAPI {
             } else {
                 Toast.makeText(context, "Torch unavailable on your device", Toast.LENGTH_LONG).show();
             }
-        } catch (CameraAccessException e) {
+        } catch (CameraAccessException | IllegalArgumentException | SecurityException e) {
             Logger.logStackTraceWithMessage(LOG_TAG, "Error toggling torch", e);
+            ResultReturner.returnData(apiReceiver, intent, out ->
+                out.println("ERROR: Could not toggle torch: " + e.getMessage()));
+            return;
         }
+        ResultReturner.noteDone(apiReceiver, intent);
     }
 
     private static String getTorchCameraId(CameraManager cameraManager) throws CameraAccessException {
-        String[] cameraIdList =  cameraManager.getCameraIdList();
-        String result = null;
-
-        for (String id : cameraIdList) {
-            if (cameraManager.getCameraCharacteristics(id).get(CameraCharacteristics.FLASH_INFO_AVAILABLE)) {
-                result = id;
-                break;
+        for (String id : cameraManager.getCameraIdList()) {
+            if (Boolean.TRUE.equals(cameraManager.getCameraCharacteristics(id).get(CameraCharacteristics.FLASH_INFO_AVAILABLE))) {
+                return id;
             }
         }
-        return result;
+        return null;
     }
 }

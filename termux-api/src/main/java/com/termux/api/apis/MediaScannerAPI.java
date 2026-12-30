@@ -10,8 +10,9 @@ import com.termux.shared.logger.Logger;
 
 import java.io.File;
 import java.io.PrintWriter;
+import java.util.ArrayDeque;
+import java.util.Deque;
 import java.util.Locale;
-import java.util.Stack;
 
 public class MediaScannerAPI {
 
@@ -30,7 +31,11 @@ public class MediaScannerAPI {
 
         ResultReturner.returnData(apiReceiver, intent, out -> {
             scanFiles(out, context, filePaths, totalScanned, verbose);
-            if (recursive) scanFilesRecursively(out, context, filePaths, totalScanned, verbose);
+            if (recursive) {
+                for (String filePath : filePaths) {
+                    scanFilesRecursively(out, context, new File(filePath), totalScanned, verbose);
+                }
+            }
             out.println(String.format(Locale.ENGLISH, "Finished scanning %d file(s)", totalScanned[0]));
         });
     }
@@ -49,33 +54,28 @@ public class MediaScannerAPI {
         totalScanned[0] += filePaths.length;
     }
 
-    private static void scanFilesRecursively(PrintWriter out, Context context, String[] filePaths, Integer[] totalScanned, Boolean verbose) {
-        for (String filePath : filePaths) {
-            Stack<File> subDirs = new Stack<>();
-            File currentPath = new File(filePath);
-            while (currentPath != null && currentPath.isDirectory() && currentPath.canRead()) {
-                File[] fileList = null;
+    static void scanFilesRecursively(PrintWriter out, Context context, File root, Integer[] totalScanned, boolean verbose) {
+        Deque<File> subDirs = new ArrayDeque<>();
+        subDirs.push(root);
+        while (!subDirs.isEmpty()) {
+            File currentPath = subDirs.pop();
+            if (!currentPath.isDirectory() || !currentPath.canRead()) continue;
 
-                try {
-                    fileList = currentPath.listFiles();
-                } catch (SecurityException e) {
-                    Logger.logStackTraceWithMessage(LOG_TAG, String.format("Failed to open '%s'", currentPath.toString()), e);
-                }
+            File[] fileList = null;
 
-                if (fileList != null && fileList.length > 0) {
-                    String[] filesToScan = new String[fileList.length];
-                    for (int i = 0; i < fileList.length; i++) {
-                        filesToScan[i] = fileList[i].toString();
-                        if (fileList[i].isDirectory()) subDirs.push(fileList[i]);
-                    }
-                    scanFiles(out, context, filesToScan, totalScanned, verbose);
-                }
+            try {
+                fileList = currentPath.listFiles();
+            } catch (SecurityException e) {
+                Logger.logStackTraceWithMessage(LOG_TAG, String.format("Failed to open '%s'", currentPath.toString()), e);
+            }
 
-                if (!subDirs.isEmpty()) {
-                    currentPath = new File(subDirs.pop().toString());
-                } else {
-                    currentPath = null;
+            if (fileList != null && fileList.length > 0) {
+                String[] filesToScan = new String[fileList.length];
+                for (int i = 0; i < fileList.length; i++) {
+                    filesToScan[i] = fileList[i].toString();
+                    if (fileList[i].isDirectory()) subDirs.push(fileList[i]);
                 }
+                scanFiles(out, context, filesToScan, totalScanned, verbose);
             }
         }
     }

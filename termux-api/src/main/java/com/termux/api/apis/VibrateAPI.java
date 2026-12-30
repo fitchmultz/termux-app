@@ -1,11 +1,13 @@
 package com.termux.api.apis;
 
+import android.app.NotificationManager;
 import android.content.Context;
 import android.content.Intent;
-import android.media.AudioAttributes;
 import android.media.AudioManager;
+import android.os.VibrationAttributes;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
+import android.os.VibratorManager;
 
 import com.termux.api.TermuxApiReceiver;
 import com.termux.api.util.ResultReturner;
@@ -18,35 +20,29 @@ public class VibrateAPI {
     public static void onReceive(TermuxApiReceiver apiReceiver, Context context, Intent intent) {
         Logger.logDebug(LOG_TAG, "onReceive");
 
-        new Thread() {
-            @Override
-            public void run() {
-                Vibrator vibrator = (Vibrator) context.getSystemService(Context.VIBRATOR_SERVICE);
-                int milliseconds = intent.getIntExtra("duration_ms", 1000);
-                boolean force = intent.getBooleanExtra("force", false);
-
-                AudioManager am = (AudioManager) context.getSystemService(Context.AUDIO_SERVICE);
-                if (am == null) {
-                    Logger.logError(LOG_TAG, "Audio service null");
+        ResultReturner.returnData(apiReceiver, intent, out -> {
+            if (!intent.getBooleanExtra("force", false)) {
+                AudioManager audio = context.getSystemService(AudioManager.class);
+                NotificationManager notifications = context.getSystemService(NotificationManager.class);
+                if ((audio != null && audio.getRingerMode() == AudioManager.RINGER_MODE_SILENT)
+                    || (notifications != null &&
+                        notifications.getCurrentInterruptionFilter() != NotificationManager.INTERRUPTION_FILTER_ALL)) {
                     return;
                 }
-
-                // Do not vibrate if "Silent" ringer mode or "Do Not Disturb" is enabled and -f/--force option is not used.
-                if (am.getRingerMode() != AudioManager.RINGER_MODE_SILENT || force) {
-                    try {
-                        vibrator.vibrate(VibrationEffect.createOneShot(milliseconds, VibrationEffect.DEFAULT_AMPLITUDE),
-                            new AudioAttributes.Builder()
-                                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                                .setUsage(AudioAttributes.USAGE_ALARM)
-                                .build());
-                    } catch (Exception e) {
-                        Logger.logStackTraceWithMessage(LOG_TAG, "Failed to run vibrator", e);
-                    }
-                }
             }
-        }.start();
 
-        ResultReturner.noteDone(apiReceiver, intent);
+            VibratorManager manager = context.getSystemService(VibratorManager.class);
+            Vibrator vibrator = manager == null ? null : manager.getDefaultVibrator();
+            if (vibrator == null) return;
+
+            int milliseconds = intent.getIntExtra("duration_ms", 1000);
+            try {
+                vibrator.vibrate(VibrationEffect.createOneShot(milliseconds, VibrationEffect.DEFAULT_AMPLITUDE),
+                    VibrationAttributes.createForUsage(VibrationAttributes.USAGE_ALARM));
+            } catch (RuntimeException e) {
+                Logger.logStackTraceWithMessage(LOG_TAG, "Failed to run vibrator", e);
+            }
+        });
     }
 
 }

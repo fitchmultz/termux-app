@@ -9,7 +9,6 @@ import android.app.Dialog;
 import android.content.Context;
 import android.content.DialogInterface;
 import android.content.Intent;
-import android.content.pm.ResolveInfo;
 import android.os.Bundle;
 import android.speech.RecognitionListener;
 import android.speech.RecognizerIntent;
@@ -32,7 +31,6 @@ import android.widget.ScrollView;
 import android.widget.Spinner;
 import android.widget.TextView;
 import android.widget.TimePicker;
-import android.widget.Toast;
 
 import androidx.annotation.NonNull;
 import androidx.appcompat.app.AppCompatActivity;
@@ -67,7 +65,7 @@ public class DialogAPI {
     public static void onReceive(final Context context, final Intent intent) {
         Logger.logDebug(LOG_TAG, "onReceive");
 
-        context.startActivity(new Intent(context, DialogActivity.class).putExtras(intent.getExtras()).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        context.startActivity(new Intent(context, DialogActivity.class).putExtras(intent).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
     }
 
 
@@ -79,27 +77,36 @@ public class DialogAPI {
         private volatile boolean resultReturned = false;
         private InputMethod mInputMethod;
 
-        /**
-         * If activity was restarted.
-         */
-        private boolean mIsActivityRecreated = false;
-
         private static final String ARG_ACTIVITY_RECREATED = "activity_recreated";
+        private static final String ARG_RESULT_RETURNED = "result_returned";
+        private static final String BOTTOM_SHEET_TAG = "BOTTOM_SHEET";
 
         @Override
         protected void onCreate(Bundle savedInstanceState) {
             Logger.logDebug(LOG_TAG, "onCreate");
             super.onCreate(savedInstanceState);
 
-            if (savedInstanceState != null)
-                mIsActivityRecreated = savedInstanceState.getBoolean(ARG_ACTIVITY_RECREATED, false);
-            if (mIsActivityRecreated)
+            if (savedInstanceState != null && savedInstanceState.getBoolean(ARG_ACTIVITY_RECREATED)) {
+                resultReturned = savedInstanceState.getBoolean(ARG_RESULT_RETURNED);
+                if (getSupportFragmentManager().findFragmentByTag(BOTTOM_SHEET_TAG) instanceof BottomSheetInputMethod sheet) {
+                    sheet.dismissAllowingStateLoss();
+                }
+                postResult(this, null);
+                finish();
                 return;
+            }
 
             final Intent intent = getIntent();
             final Context context = this;
 
             String methodType = intent.hasExtra("input_method") ? intent.getStringExtra("input_method") : "";
+
+            if ("speech".equals(methodType) && !TermuxApiPermissionActivity.checkAndRequestPermissions(
+                    this, intent, Manifest.permission.RECORD_AUDIO)) {
+                resultReturned = true; // The permission helper already replied to the CLI.
+                finish();
+                return;
+            }
 
             // Set NightMode.APP_NIGHT_MODE
             TermuxThemeUtils.setAppNightMode(context);
@@ -117,6 +124,7 @@ public class DialogAPI {
                 InputResult result = new InputResult();
                 result.error = "Unknown Input Method: " + methodType;
                 postResult(context, result);
+                finish();
             }
         }
 
@@ -132,20 +140,24 @@ public class DialogAPI {
         protected void onDestroy() {
             Logger.logDebug(LOG_TAG, "onDestroy");
 
-            super.onDestroy();
+            if (mInputMethod instanceof SpeechInputMethod speech) {
+                speech.destroyRecognizer();
+            }
 
-            if (!mIsActivityRecreated) {
+            boolean changingConfigurations = isChangingConfigurations();
+            if (!changingConfigurations) {
                 postResult(this, null);
+            }
 
-                if (mInputMethod != null) {
-                    Dialog dialog = mInputMethod.getDialog();
+            if (mInputMethod instanceof InputDialog<?> inputDialog) {
+                Dialog dialog = inputDialog.getDialog();
+                if (dialog != null) {
+                    if (changingConfigurations) dialog.setOnDismissListener(null);
                     dismissDialog(dialog);
                 }
             }
 
-            if (!isFinishing()) {
-                finish();
-            }
+            super.onDestroy();
         }
 
         @Override
@@ -154,6 +166,7 @@ public class DialogAPI {
 
             super.onSaveInstanceState(savedInstanceState);
             savedInstanceState.putBoolean(ARG_ACTIVITY_RECREATED, true);
+            savedInstanceState.putBoolean(ARG_RESULT_RETURNED, resultReturned);
         }
 
         private static void dismissDialog(Dialog dialog) {
@@ -169,17 +182,12 @@ public class DialogAPI {
          * Extract value extras from intent into String array
          */
         static String[] getInputValues(Intent intent) {
-            String[] items = new String[] { };
+            String values = intent == null ? null : intent.getStringExtra("input_values");
+            if (values == null) return new String[0];
 
-            if (intent != null && intent.hasExtra("input_values")) {
-                String[] temp = intent.getStringExtra("input_values").split("(?<!\\\\),");
-                items = new String[temp.length];
-
-                // remove possible whitespace from strings in temp array
-                for (int j = 0; j < temp.length; ++j) {
-                    String s = temp[j];
-                    items[j] = s.trim().replace("\\,", ",");
-                }
+            String[] items = values.split("(?<!\\\\),");
+            for (int j = 0; j < items.length; ++j) {
+                items[j] = items[j].trim().replace("\\,", ",");
             }
             return items;
         }
@@ -295,7 +303,7 @@ public class DialogAPI {
             public String text = "";
             public String error = "";
             public int code = 0;
-            public static int index = -1;
+            public int index = -1;
             public List<Value> values = new ArrayList<>();
         }
 
@@ -440,25 +448,24 @@ public class DialogAPI {
 
                 final Button decrementButton = layout.findViewById(R.id.decrementButton);
                 decrementButton.setOnClickListener(view -> decrement());
-                updateCounterRange();
 
                 return layout;
             }
 
-            void updateCounterRange() {
-                final Intent intent = activity.getIntent();
-
+            @Override
+            public void create(AppCompatActivity activity, InputResultListener resultListener) {
+                Intent intent = activity.getIntent();
                 if (intent.hasExtra("input_range")) {
                     int[] values = intent.getIntArrayExtra("input_range");
-                    if (values.length != RANGE_LENGTH) {
+                    if (values == null || values.length != RANGE_LENGTH) {
                         inputResult.error = "Invalid range! Must be 3 int values!";
-                        postCanceledResult();
-                        dismissDialog(dialog);
-                    } else {
-                        min = Math.min(values[0], values[1]);
-                        max = Math.max(values[0], values[1]);
-                        counter = values[2];
+                        inputResult.code = Dialog.BUTTON_NEGATIVE;
+                        resultListener.onResult(inputResult);
+                        return;
                     }
+                    min = Math.min(values[0], values[1]);
+                    max = Math.max(values[0], values[1]);
+                    counter = values[2];
                 } else {
                     min = DEFAULT_MIN;
                     max = DEFAULT_MAX;
@@ -467,6 +474,7 @@ public class DialogAPI {
                     counter = (DEFAULT_MAX - DEFAULT_MIN) /  2;
                 }
                 updateLabel();
+                super.create(activity, resultListener);
             }
 
             @Override
@@ -649,7 +657,7 @@ public class DialogAPI {
             String getResult() {
                 int radioIndex = radioGroup.indexOfChild(widgetView.findViewById(radioGroup.getCheckedRadioButtonId()));
                 RadioButton radioButton = (RadioButton) radioGroup.getChildAt(radioIndex);
-                InputResult.index = radioIndex;
+                inputResult.index = radioIndex;
                 return (radioButton != null) ? radioButton.getText().toString() : "";
             }
         }
@@ -666,7 +674,7 @@ public class DialogAPI {
             @Override
             public void create(AppCompatActivity activity, InputResultListener resultListener) {
                 this.resultListener = resultListener;
-                show(activity.getSupportFragmentManager(), "BOTTOM_SHEET");
+                show(activity.getSupportFragmentManager(), BOTTOM_SHEET_TAG);
             }
 
             @NonNull
@@ -714,6 +722,7 @@ public class DialogAPI {
                     textView.setTextSize(20);
                     textView.setPadding(56, 56, 56, 56);
                     textView.setOnClickListener(view -> {
+                        if (resultListener == null) return;
                         InputResult result = new InputResult();
                         result.text = values[j];
                         result.index = j;
@@ -762,6 +771,7 @@ public class DialogAPI {
             }
 
             protected void postCanceledResult() {
+                if (resultListener == null) return;
                 InputResult result = new InputResult();
                 result.code = Dialog.BUTTON_NEGATIVE;
                 resultListener.onResult(result);
@@ -781,8 +791,9 @@ public class DialogAPI {
 
             @Override
             String getResult() {
-                InputResult.index = widgetView.getSelectedItemPosition();
-                return widgetView.getSelectedItem().toString();
+                inputResult.index = widgetView.getSelectedItemPosition();
+                Object selected = widgetView.getSelectedItem();
+                return selected == null ? "" : selected.toString();
             }
 
             @Override
@@ -804,6 +815,7 @@ public class DialogAPI {
          * Allow users to use the built in microphone to get text from speech
          */
         static class SpeechInputMethod extends InputDialog<TextView> {
+            private SpeechRecognizer recognizer;
 
             SpeechInputMethod(AppCompatActivity activity) {
                 super(activity);
@@ -823,41 +835,39 @@ public class DialogAPI {
 
             @Override
             public void create(final AppCompatActivity activity, final InputResultListener resultListener) {
-                // Since we're using the microphone, we need to make sure we have proper permission
-                if (!TermuxApiPermissionActivity.checkAndRequestPermissions(activity, activity.getIntent(), Manifest.permission.RECORD_AUDIO)) {
-                    activity.finish();
+                if (!SpeechRecognizer.isRecognitionAvailable(activity)) {
+                    inputResult.code = Dialog.BUTTON_NEGATIVE;
+                    inputResult.error = "No voice recognition service available";
+                    resultListener.onResult(inputResult);
+                    return;
                 }
 
-                if (!hasSpeechRecognizer(activity)) {
-                    Toast.makeText(activity, "No voice recognition found!", Toast.LENGTH_SHORT).show();
-                    activity.finish();
-                }
+                this.resultListener = resultListener;
+                recognizer = createSpeechRecognizer(activity, resultListener);
 
-
-                Intent speechIntent = createSpeechIntent();
-                final SpeechRecognizer recognizer = createSpeechRecognizer(activity, resultListener);
-
-                // create intermediate InputResultListener so that we can stop our speech listening
-                // if user hits the cancel button
-                DialogInterface.OnClickListener clickListener = getClickListener(result -> {
-                    recognizer.stopListening();
-                    resultListener.onResult(result);
-                });
-
-                Dialog dialog = getDialogBuilder(activity, clickListener)
+                dialog = getDialogBuilder(activity, null)
                         .setPositiveButton(null, null)
-                        .setOnDismissListener(null)
+                        .setOnDismissListener(ignored -> {
+                            if (destroyRecognizer()) postCanceledResult();
+                        })
                         .create();
 
                 dialog.setCanceledOnTouchOutside(false);
                 dialog.show();
 
-                recognizer.startListening(speechIntent);
+                recognizer.startListening(createSpeechIntent());
             }
 
-            private boolean hasSpeechRecognizer(Context context) {
-                List<ResolveInfo> installList = context.getPackageManager().queryIntentActivities(new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH), 0);
-                return !installList.isEmpty();
+            private boolean destroyRecognizer() {
+                SpeechRecognizer current = recognizer;
+                if (current == null) return false;
+                recognizer = null;
+                try {
+                    current.stopListening();
+                } finally {
+                    current.destroy();
+                }
+                return true;
             }
 
             private Intent createSpeechIntent() {
@@ -873,6 +883,7 @@ public class DialogAPI {
 
                     @Override
                     public void onResults(Bundle results) {
+                        if (!destroyRecognizer()) return;
                         List<String> voiceResults = results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
 
                         if (voiceResults != null && voiceResults.size() > 0) {
@@ -886,6 +897,7 @@ public class DialogAPI {
                      */
                     @Override
                     public void onError(int error) {
+                        if (!destroyRecognizer()) return;
                         String errorDescription;
 
                         switch (error) {

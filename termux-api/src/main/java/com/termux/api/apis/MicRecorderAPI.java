@@ -17,6 +17,7 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.io.File;
+import java.io.IOException;
 import java.text.DateFormat;
 import java.text.SimpleDateFormat;
 import java.util.Date;
@@ -126,18 +127,37 @@ public class MicRecorderAPI {
             Logger.logDebug(LOG_TAG, "onDestroy");
 
             cleanupMediaRecorder();
+            super.onDestroy();
         }
 
         /**
          * Releases MediaRecorder resources
          */
         protected static void cleanupMediaRecorder() {
-            if (isRecording) {
-                mediaRecorder.stop();
-                isRecording = false;
+            MediaRecorder recorder = mediaRecorder;
+            boolean wasRecording = isRecording;
+            mediaRecorder = null;
+            isRecording = false;
+            file = null;
+            if (recorder == null) return;
+
+            try {
+                if (wasRecording) recorder.stop();
+            } catch (RuntimeException e) {
+                Logger.logStackTraceWithMessage(LOG_TAG, "Could not stop recording", e);
+            } finally {
+                try {
+                    recorder.reset();
+                } catch (RuntimeException e) {
+                    Logger.logStackTraceWithMessage(LOG_TAG, "Could not reset recorder", e);
+                } finally {
+                    try {
+                        recorder.release();
+                    } catch (RuntimeException e) {
+                        Logger.logStackTraceWithMessage(LOG_TAG, "Could not release recorder", e);
+                    }
+                }
             }
-            mediaRecorder.reset();
-            mediaRecorder.release();
         }
 
         @Override
@@ -206,6 +226,10 @@ public class MicRecorderAPI {
             @Override
             public RecorderCommandResult handle(Context context, Intent intent) {
                 RecorderCommandResult result = new RecorderCommandResult();
+                if (isRecording) {
+                    result.error = "Recording already in progress!";
+                    return result;
+                }
 
                 int duration = intent.getIntExtra("limit", DEFAULT_RECORDING_LIMIT);
                 // allow the duration limit to be disabled with zero or negative
@@ -250,42 +274,34 @@ public class MicRecorderAPI {
                 int srate = intent.getIntExtra("srate", 0);
                 int channels = intent.getIntExtra("channels", 0);
 
-                file = new File(filename);
+                File targetFile = new File(filename);
+                Logger.logInfo(LOG_TAG, "MediaRecording file is: " + targetFile.getAbsolutePath());
 
-                Logger.logInfo(LOG_TAG, "MediaRecording file is: " + file.getAbsolutePath());
-
-                if (file.exists()) {
-                    result.error = String.format("File: %s already exists! Please specify a different filename", file.getName());
+                if (targetFile.exists()) {
+                    result.error = String.format("File: %s already exists! Please specify a different filename", targetFile.getName());
                 } else {
-                    if (isRecording) {
-                        result.error = "Recording already in progress!";
-                    } else {
-                        try {
-                            mediaRecorder.setAudioSource(source);
-                            mediaRecorder.setOutputFormat(format);
-                            mediaRecorder.setAudioEncoder(encoder);
-                            mediaRecorder.setOutputFile(filename);
-                            mediaRecorder.setMaxDuration(duration);
-                            if (bitrate > 0)
-                                mediaRecorder.setAudioEncodingBitRate(bitrate);
-                            if (srate > 0)
-                                mediaRecorder.setAudioSamplingRate(srate);
-                            if (channels > 0)
-                                mediaRecorder.setAudioChannels(channels);
-                            mediaRecorder.prepare();
-                            mediaRecorder.start();
-                            isRecording = true;
-                            result.message = String.format("Recording started: %s \nMax Duration: %s",
-                                                           file.getAbsolutePath(),
-                                                           duration <= 0 ?
-                                                           "unlimited" :
-                                                           MediaPlayerAPI.getTimeString(duration /
-                                                                                        1000));
-
-                        } catch (Throwable t) {
-                            Logger.logStackTraceWithMessage(LOG_TAG, "Recording start error", t);
-                            result.error = "Recording start error:\n" + Logger.getStackTraceString(t);
-                        }
+                    try {
+                        mediaRecorder.setAudioSource(source);
+                        mediaRecorder.setOutputFormat(format);
+                        mediaRecorder.setAudioEncoder(encoder);
+                        mediaRecorder.setOutputFile(filename);
+                        mediaRecorder.setMaxDuration(duration);
+                        if (bitrate > 0)
+                            mediaRecorder.setAudioEncodingBitRate(bitrate);
+                        if (srate > 0)
+                            mediaRecorder.setAudioSamplingRate(srate);
+                        if (channels > 0)
+                            mediaRecorder.setAudioChannels(channels);
+                        mediaRecorder.prepare();
+                        mediaRecorder.start();
+                        file = targetFile;
+                        isRecording = true;
+                        result.message = String.format("Recording started: %s \nMax Duration: %s",
+                            targetFile.getAbsolutePath(),
+                            duration <= 0 ? "unlimited" : MediaPlayerAPI.getTimeString(duration / 1000));
+                    } catch (IOException | RuntimeException e) {
+                        Logger.logStackTraceWithMessage(LOG_TAG, "Recording start error", e);
+                        result.error = "Recording start error:\n" + Logger.getStackTraceString(e);
                     }
                 }
                 if (!isRecording)

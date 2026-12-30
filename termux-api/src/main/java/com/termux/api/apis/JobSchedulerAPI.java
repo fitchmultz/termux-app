@@ -100,6 +100,10 @@ public class JobSchedulerAPI {
         boolean idle = intent.getBooleanExtra("idle", false);
         boolean storageNotLow = intent.getBooleanExtra("storage_not_low", false);
 
+        if (periodicMillis < 0) {
+            out.println("Period must be non-negative");
+            return;
+        }
 
         int networkTypeCode;
         if (networkType != null) {
@@ -116,10 +120,12 @@ public class JobSchedulerAPI {
                 case "not_roaming":
                     networkTypeCode = JobInfo.NETWORK_TYPE_NOT_ROAMING;
                     break;
-                default:
                 case "none":
                     networkTypeCode = JobInfo.NETWORK_TYPE_NONE;
                     break;
+                default:
+                    out.println("Unknown network: " + networkType);
+                    return;
             }
         } else { // networkType == null
             networkTypeCode = JobInfo.NETWORK_TYPE_ANY;
@@ -174,6 +180,10 @@ public class JobSchedulerAPI {
 
         JobInfo jobInfo = builder.build();
         final int scheduleResponse = jobScheduler.schedule(jobInfo);
+        if (scheduleResponse != JobScheduler.RESULT_SUCCESS) {
+            printMessage(out, "schedule_job", "Could not schedule job " + jobId + " (response " + scheduleResponse + ")");
+            return;
+        }
         String message = String.format(Locale.ENGLISH, "Scheduling %s - response %d", formatJobInfo(jobInfo), scheduleResponse);
         printMessage(out, "schedule_job", message);
 
@@ -269,6 +279,10 @@ public class JobSchedulerAPI {
 
             PersistableBundle extras = params.getExtras();
             String filePath = extras.getString(SCRIPT_FILE_PATH);
+            if (filePath == null || filePath.isEmpty()) {
+                Logger.logError(LOG_TAG, "Job is missing its script path");
+                return false;
+            }
 
             ExecutionCommand executionCommand = new ExecutionCommand();
             executionCommand.executableUri = new Uri.Builder().scheme(TERMUX_SERVICE.URI_SCHEME_SERVICE_EXECUTE).path(filePath).build();
@@ -280,8 +294,12 @@ public class JobSchedulerAPI {
             executionIntent.putExtra(TERMUX_SERVICE.EXTRA_RUNNER, executionCommand.runner);
 
             Context context = getApplicationContext();
-            // https://developer.android.com/about/versions/oreo/background.html
-            context.startForegroundService(executionIntent);
+            try {
+                context.startForegroundService(executionIntent);
+            } catch (SecurityException | IllegalStateException e) {
+                Logger.logStackTraceWithMessage(LOG_TAG, "Could not start Termux for the scheduled job", e);
+                return false;
+            }
 
             Logger.logInfo(LOG_TAG, "Job started for \"" + filePath + "\"");
 

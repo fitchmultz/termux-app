@@ -99,6 +99,7 @@
             android:exported="false" />
 
         <activity android:name=".apis.DialogAPI$DialogActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|uiMode|density|fontScale"
             android:theme="@style/DialogTheme"
             android:noHistory="true"
             android:excludeFromRecents="true"
@@ -131,11 +132,13 @@
         </activity>
 
         <activity android:name=".apis.SAFAPI$SAFActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|uiMode|density|fontScale"
             android:theme="@style/TransparentTheme"
             android:excludeFromRecents="true"
             android:exported="false" />
 
         <activity android:name=".apis.StorageGetAPI$StorageActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|uiMode|density|fontScale"
             android:theme="@android:style/Theme.Translucent.NoTitleBar"
             android:excludeFromRecents="true"
             android:exported="false" />

@@ -5,6 +5,8 @@ import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 
 import androidx.annotation.Nullable;
 
@@ -17,10 +19,23 @@ import com.termux.shared.logger.Logger;
 import com.termux.shared.termux.TermuxConstants;
 import com.termux.shared.termux.file.TermuxFileUtils;
 
-import java.io.FileOutputStream;
+import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.lang.ref.WeakReference;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.PosixFilePermission;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.util.Set;
+import java.util.concurrent.Executor;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 
 public class StorageGetAPI {
 
@@ -59,7 +74,28 @@ public class StorageGetAPI {
 
     public static class StorageActivity extends Activity {
 
+        private static final int OPEN_DOCUMENT_REQUEST_CODE = 42;
+        private static final String STATE_OUTPUT_FILE = "output_file";
+        private static final String STATE_COPYING = "copying";
+        private static final Set<PosixFilePermission> DEFAULT_NEW_FILE_PERMISSIONS =
+            PosixFilePermissions.fromString("rw-r--r--");
+        private static final ExecutorService COPY_EXECUTOR = Executors.newSingleThreadExecutor(r -> {
+            Thread thread = new Thread(r, "StorageGetCopy");
+            thread.setDaemon(true);
+            return thread;
+        });
+
+        private static final class CopyState {
+            boolean completed;
+            WeakReference<StorageActivity> currentActivity;
+
+            CopyState(StorageActivity activity) {
+                this.currentActivity = new WeakReference<>(activity);
+            }
+        }
+
         private String outputFile;
+        private CopyState activeCopy;
 
         private static final String LOG_TAG = "StorageActivity";
 
@@ -68,25 +104,75 @@ public class StorageGetAPI {
             Logger.logDebug(LOG_TAG, "onCreate");
 
             super.onCreate(savedInstanceState);
+
+            if (savedInstanceState != null) {
+                outputFile = savedInstanceState.getString(STATE_OUTPUT_FILE);
+            }
+            if (outputFile == null) {
+                Intent launchIntent = getIntent();
+                outputFile = launchIntent != null ? launchIntent.getStringExtra(FILE_EXTRA) : null;
+            }
+            if (outputFile == null || outputFile.isEmpty()) {
+                Logger.logError(LOG_TAG, "Missing output file extra");
+                finish();
+                return;
+            }
+
+            if (savedInstanceState == null) {
+                // ACTION_OPEN_DOCUMENT is the intent to choose a file via the system's file browser.
+                Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+
+                // Filter to only show results that can be "opened", such as a
+                // file (as opposed to a list of contacts or timezones)
+                intent.addCategory(Intent.CATEGORY_OPENABLE);
+
+                intent.setType("*/*");
+
+                startActivityForResult(intent, OPEN_DOCUMENT_REQUEST_CODE);
+            } else {
+                @SuppressWarnings("deprecation")
+                Object retained = getLastNonConfigurationInstance();
+                if (retained instanceof CopyState) {
+                    reattachInFlightCopy((CopyState) retained);
+                } else if (savedInstanceState.getBoolean(STATE_COPYING, false)) {
+                    finish();
+                }
+            }
+        }
+
+        private void reattachInFlightCopy(CopyState state) {
+            boolean alreadyCompleted;
+            synchronized (state) {
+                alreadyCompleted = state.completed;
+                if (!alreadyCompleted) {
+                    state.currentActivity = new WeakReference<>(this);
+                    activeCopy = state;
+                }
+            }
+            if (alreadyCompleted) {
+                finish();
+            }
         }
 
         @Override
-        public void onResume() {
-            Logger.logVerbose(LOG_TAG, "onResume");
+        @SuppressWarnings("deprecation")
+        public Object onRetainNonConfigurationInstance() {
+            return activeCopy;
+        }
 
-            super.onResume();
-            outputFile = getIntent().getStringExtra(FILE_EXTRA);
+        @Override
+        protected void onSaveInstanceState(Bundle outState) {
+            super.onSaveInstanceState(outState);
+            if (outputFile != null) {
+                outState.putString(STATE_OUTPUT_FILE, outputFile);
+            }
+            if (activeCopy != null) {
+                outState.putBoolean(STATE_COPYING, true);
+            }
+        }
 
-            // ACTION_OPEN_DOCUMENT is the intent to choose a file via the system's file browser.
-            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-
-            // Filter to only show results that can be "opened", such as a
-            // file (as opposed to a list of contacts or timezones)
-            intent.addCategory(Intent.CATEGORY_OPENABLE);
-
-            intent.setType("*/*");
-
-            startActivityForResult(intent, 42);
+        protected Executor getCopyExecutor() {
+            return COPY_EXECUTOR;
         }
 
         @Override
@@ -94,27 +180,112 @@ public class StorageGetAPI {
             Logger.logVerbose(LOG_TAG, "onActivityResult: requestCode: " + requestCode + ", resultCode: "  + resultCode + ", data: "  + IntentUtils.getIntentString(resultData));
 
             super.onActivityResult(requestCode, resultCode, resultData);
-            if (resultCode == RESULT_OK) {
-                Uri data = resultData.getData();
-                try {
-                    try (InputStream in = getContentResolver().openInputStream(data)) {
-                        try (OutputStream out = new FileOutputStream(outputFile)) {
-                            byte[] buffer = new byte[8192];
-                            while (true) {
-                                int read = in.read(buffer);
-                                if (read <= 0) {
-                                    break;
-                                } else {
-                                    out.write(buffer, 0, read);
+            if (requestCode != OPEN_DOCUMENT_REQUEST_CODE) {
+                return;
+            }
+            if (resultCode == RESULT_OK && resultData != null) {
+                final Uri data = resultData.getData();
+                final String targetFile = outputFile;
+                if (data != null && targetFile != null && !targetFile.isEmpty()) {
+                    final Context appContext = getApplicationContext();
+                    final CopyState copyState = new CopyState(this);
+                    activeCopy = copyState;
+                    final Handler mainHandler = new Handler(Looper.getMainLooper());
+                    boolean scheduled = false;
+                    try {
+                        getCopyExecutor().execute(() -> {
+                            try {
+                                copyDocumentToFile(appContext, data, targetFile);
+                            } finally {
+                                final StorageActivity activityToFinish;
+                                synchronized (copyState) {
+                                    copyState.completed = true;
+                                    activityToFinish = copyState.currentActivity != null
+                                        ? copyState.currentActivity.get() : null;
+                                    copyState.currentActivity = null;
                                 }
+                                mainHandler.post(() -> {
+                                    if (activityToFinish != null
+                                            && !activityToFinish.isFinishing()
+                                            && !activityToFinish.isDestroyed()) {
+                                        activityToFinish.activeCopy = null;
+                                        activityToFinish.finish();
+                                    }
+                                });
                             }
+                        });
+                        scheduled = true;
+                        return;
+                    } catch (RejectedExecutionException e) {
+                        Logger.logStackTraceWithMessage(LOG_TAG, "Failed to schedule copy of " + data + " to " + targetFile, e);
+                    } finally {
+                        if (!scheduled) {
+                            activeCopy = null;
                         }
                     }
-                } catch (IOException e) {
-                    Logger.logStackTraceWithMessage(LOG_TAG, "Error copying " + data + " to " + outputFile, e);
                 }
             }
             finish();
+        }
+
+        private static void copyDocumentToFile(Context appContext, Uri data, String targetFilePath) {
+            File targetFile = new File(targetFilePath);
+            File parentDir = targetFile.getParentFile();
+            if (parentDir == null) {
+                Logger.logError(LOG_TAG, "Output file has no parent directory: " + targetFilePath);
+                return;
+            }
+
+            Path tempPath = null;
+            boolean moved = false;
+            try (InputStream in = appContext.getContentResolver().openInputStream(data)) {
+                if (in == null) {
+                    Logger.logError(LOG_TAG, "Failed to open input stream for " + data);
+                    return;
+                }
+                tempPath = Files.createTempFile(parentDir.toPath(), ".termux-storage-", ".tmp");
+                try (OutputStream out = Files.newOutputStream(tempPath)) {
+                    byte[] buffer = new byte[8192];
+                    int read;
+                    while ((read = in.read(buffer)) != -1) {
+                        if (read > 0) {
+                            out.write(buffer, 0, read);
+                        }
+                    }
+                    out.flush();
+                }
+                Path targetPath = targetFile.toPath();
+                applyTargetPermissions(tempPath, targetPath);
+                try {
+                    Files.move(tempPath, targetPath, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+                } catch (AtomicMoveNotSupportedException e) {
+                    Files.move(tempPath, targetPath, StandardCopyOption.REPLACE_EXISTING);
+                }
+                moved = true;
+            } catch (IOException | RuntimeException e) {
+                Logger.logStackTraceWithMessage(LOG_TAG, "Error copying " + data + " to " + targetFilePath, e);
+            } finally {
+                if (!moved && tempPath != null) {
+                    try {
+                        Files.deleteIfExists(tempPath);
+                    } catch (IOException e) {
+                        Logger.logStackTraceWithMessage(LOG_TAG, "Error deleting temp file " + tempPath, e);
+                    }
+                }
+            }
+        }
+
+        private static void applyTargetPermissions(Path tempPath, Path targetPath) {
+            try {
+                if (Files.isRegularFile(targetPath, LinkOption.NOFOLLOW_LINKS)) {
+                    Set<PosixFilePermission> existingPerms = Files.getPosixFilePermissions(targetPath, LinkOption.NOFOLLOW_LINKS);
+                    Files.setPosixFilePermissions(tempPath, existingPerms);
+                } else if (!Files.exists(targetPath, LinkOption.NOFOLLOW_LINKS)) {
+                    Files.setPosixFilePermissions(tempPath, DEFAULT_NEW_FILE_PERMISSIONS);
+                }
+            } catch (UnsupportedOperationException | IOException e) {
+                Logger.logVerbose(LOG_TAG, "Skipping POSIX permission sync for " + targetPath + ": " + e.getMessage());
+            }
         }
 
     }
