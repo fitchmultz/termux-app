@@ -135,6 +135,8 @@ public abstract class ResultReturner {
     private static final int EXECUTOR_MAX_POOL_SIZE = 16;
     private static final int EXECUTOR_QUEUE_CAPACITY = 64;
     private static final long EXECUTOR_KEEP_ALIVE_SECONDS = 30L;
+    private static final int REJECTION_SOCKET_TIMEOUT_MS = 2_000;
+    private static final int REJECTION_QUEUE_CAPACITY = 128;
 
     interface LocalSocketFactory {
         LocalSocket create();
@@ -152,6 +154,7 @@ public abstract class ResultReturner {
     private static final Map<Intent, Boolean> RETURNED_INTENTS = new WeakHashMap<>();
 
     private static final ExecutorService DEFAULT_EXECUTOR = createDefaultExecutor();
+    private static final ExecutorService DEFAULT_REJECTION_CLEANUP_EXECUTOR = createDefaultRejectionCleanupExecutor();
     private static final ScheduledExecutorService DEADLINE_SCHEDULER =
         Executors.newSingleThreadScheduledExecutor(createDaemonThreadFactory("TermuxApiResultDeadline-"));
 
@@ -163,6 +166,7 @@ public abstract class ResultReturner {
     private static final ApiServerAliveChecker DEFAULT_ALIVE_CHECKER = ResultReturner::isApiServerAlive;
 
     static volatile ExecutorService resultExecutor = DEFAULT_EXECUTOR;
+    static volatile ExecutorService rejectionCleanupExecutor = DEFAULT_REJECTION_CLEANUP_EXECUTOR;
     static volatile LocalSocketFactory socketFactory = DEFAULT_SOCKET_FACTORY;
     static volatile ErrorNotifier errorNotifier = DEFAULT_ERROR_NOTIFIER;
     static volatile ApiServerAliveChecker apiServerAliveChecker = DEFAULT_ALIVE_CHECKER;
@@ -184,6 +188,18 @@ public abstract class ResultReturner {
         return executor;
     }
 
+    private static ExecutorService createDefaultRejectionCleanupExecutor() {
+        return new ThreadPoolExecutor(
+            0,
+            1,
+            15L,
+            TimeUnit.SECONDS,
+            new LinkedBlockingQueue<>(REJECTION_QUEUE_CAPACITY),
+            createDaemonThreadFactory("TermuxApiResultReject-"),
+            new ThreadPoolExecutor.AbortPolicy()
+        );
+    }
+
     private static ThreadFactory createDaemonThreadFactory(String prefix) {
         AtomicInteger counter = new AtomicInteger();
         return runnable -> {
@@ -199,6 +215,7 @@ public abstract class ResultReturner {
 
     static void resetTestHooks() {
         resultExecutor = DEFAULT_EXECUTOR;
+        rejectionCleanupExecutor = DEFAULT_REJECTION_CLEANUP_EXECUTOR;
         socketFactory = DEFAULT_SOCKET_FACTORY;
         errorNotifier = DEFAULT_ERROR_NOTIFIER;
         apiServerAliveChecker = DEFAULT_ALIVE_CHECKER;
@@ -546,6 +563,65 @@ public abstract class ResultReturner {
         }
     }
 
+    private static void sendRejectionErrorAndFinish(@NonNull Intent intent,
+                                                    boolean isOrderedBroadcast,
+                                                    @Nullable PendingResult asyncResult,
+                                                    @Nullable Activity activity,
+                                                    @Nullable Runnable onFinished,
+                                                    @NonNull AtomicBoolean finalized) {
+        String outputSocketAddress = intent.getStringExtra(SOCKET_OUTPUT_EXTRA);
+        if (outputSocketAddress == null || outputSocketAddress.isEmpty()) {
+            if (finalized.compareAndSet(false, true)) {
+                finishResult(isOrderedBroadcast, asyncResult, activity, 1);
+                invokeOnFinished(onFinished);
+            }
+            return;
+        }
+
+        try {
+            rejectionCleanupExecutor.execute(() -> {
+                LocalSocket outputSocket = null;
+                AtomicReference<LocalSocket> activeSocket = new AtomicReference<>();
+                ScheduledFuture<?> abortFuture = null;
+                try {
+                    outputSocket = socketFactory.create();
+                    activeSocket.set(outputSocket);
+                    int timeoutMs = Math.min(socketTimeoutMs > 0 ? socketTimeoutMs : REJECTION_SOCKET_TIMEOUT_MS,
+                        REJECTION_SOCKET_TIMEOUT_MS);
+                    abortFuture = DEADLINE_SCHEDULER.schedule(() -> abortSocket(activeSocket.get()),
+                        timeoutMs, TimeUnit.MILLISECONDS);
+                    outputSocket.connect(getApiLocalSocketAddress(ResultReturner.context, "output", outputSocketAddress));
+                    outputSocket.setSoTimeout(timeoutMs);
+                    OutputStream os = outputSocket.getOutputStream();
+                    os.write("{\"error\": \"Too many concurrent API requests\"}\n".getBytes(StandardCharsets.UTF_8));
+                    os.flush();
+                } catch (Throwable ignored) {
+                    // Best-effort unblock of CLI parent on executor saturation.
+                } finally {
+                    if (abortFuture != null) {
+                        abortFuture.cancel(false);
+                    }
+                    activeSocket.set(null);
+                    if (outputSocket != null) {
+                        try {
+                            outputSocket.close();
+                        } catch (Exception ignored) {
+                        }
+                    }
+                    if (finalized.compareAndSet(false, true)) {
+                        finishResult(isOrderedBroadcast, asyncResult, activity, 1);
+                        invokeOnFinished(onFinished);
+                    }
+                }
+            });
+        } catch (RejectedExecutionException fallbackRejected) {
+            if (finalized.compareAndSet(false, true)) {
+                finishResult(isOrderedBroadcast, asyncResult, activity, 1);
+                invokeOnFinished(onFinished);
+            }
+        }
+    }
+
     static boolean isClientGoneConnectException(@NonNull Throwable t) {
         if (!(t instanceof IOException)) return false;
         String message = t.getMessage();
@@ -781,10 +857,7 @@ public abstract class ResultReturner {
                 Logger.logStackTraceWithMessage(LOG_TAG, message, e);
                 errorNotifier.notifyError(ResultReturner.context, LOG_TAG,
                     TermuxConstants.TERMUX_API_APP_NAME + " Error", header, message, e);
-                if (finalized.compareAndSet(false, true)) {
-                    finishResult(isOrderedBroadcast, asyncResult, activity, 1);
-                    invokeOnFinished(onFinished);
-                }
+                sendRejectionErrorAndFinish(intent, isOrderedBroadcast, asyncResult, activity, onFinished, finalized);
             } catch (Throwable t) {
                 if (finalized.compareAndSet(false, true)) {
                     finishResult(isOrderedBroadcast, asyncResult, activity, 1);

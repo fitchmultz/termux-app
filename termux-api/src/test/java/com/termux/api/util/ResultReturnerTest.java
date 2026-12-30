@@ -389,9 +389,9 @@ public class ResultReturnerTest {
         }
     }
 
-    // R13-5: Bounded daemon ExecutorService and RejectedExecutionException cleanup
+    // R13-5: Bounded daemon ExecutorService and RejectedExecutionException cleanup + socket unblock
     @Test
-    public void r13_5_defaultExecutorIsBoundedDaemonPoolAndRejectionCleansUpOwner() {
+    public void r13_5_defaultExecutorIsBoundedDaemonPoolAndRejectionCleansUpOwner() throws Exception {
         ExecutorService defaultExec = ResultReturner.getDefaultExecutor();
         assertTrue(defaultExec instanceof ThreadPoolExecutor);
         ThreadPoolExecutor pool = (ThreadPoolExecutor) defaultExec;
@@ -411,27 +411,48 @@ public class ResultReturnerTest {
             }
         };
 
+        FakeLocalSocket receiverRejectSocket = new FakeLocalSocket();
+        ResultReturner.socketFactory = () -> receiverRejectSocket;
         OrderedReceiverHarness harness = new OrderedReceiverHarness();
+        CountDownLatch receiverFinished = new CountDownLatch(1);
         AtomicInteger onFinishedCalls = new AtomicInteger();
         ResultReturner.returnData(harness.receiver, new Intent().putExtra("socket_output", "rej-test"),
-            out -> fail("Writer must not execute when rejected"), onFinishedCalls::incrementAndGet);
+            out -> fail("Writer must not execute when rejected"), () -> {
+                onFinishedCalls.incrementAndGet();
+                receiverFinished.countDown();
+            });
 
+        assertTrue("Fallback rejection cleanup must complete off-main", receiverFinished.await(3, TimeUnit.SECONDS));
         assertTrue("PendingResult must finish on rejection", harness.isFinished());
         assertEquals(1, harness.resultCode());
         assertEquals(1, onFinishedCalls.get());
+        assertEquals("Rejected request must connect and close socket_output so CLI does not hang",
+            1, receiverRejectSocket.closeCalls.get());
+        assertTrue("Rejected request must write JSON error to socket_output",
+            receiverRejectSocket.output.toString(StandardCharsets.UTF_8).contains("Too many concurrent API requests"));
         assertTrue("Rejection must notify user via errorNotifier",
             notifications.stream().anyMatch(n -> n.contains("RejectedExecutionException")));
 
         notifications.clear();
+        FakeLocalSocket activityRejectSocket = new FakeLocalSocket();
+        ResultReturner.socketFactory = () -> activityRejectSocket;
         TrackingActivity activity = Robolectric.buildActivity(TrackingActivity.class).create().get();
+        CountDownLatch actFinishedLatch = new CountDownLatch(1);
         AtomicInteger actFinished = new AtomicInteger();
         ResultReturner.returnData(activity, new Intent().putExtra("socket_output", "rej-act"),
-            out -> fail("Writer must not execute when rejected"), actFinished::incrementAndGet);
+            out -> fail("Writer must not execute when rejected"), () -> {
+                actFinished.incrementAndGet();
+                actFinishedLatch.countDown();
+            });
+
+        assertTrue(actFinishedLatch.await(3, TimeUnit.SECONDS));
         shadowOf(Looper.getMainLooper()).idle();
 
         assertEquals(1, shadowOf(activity).getResultCode());
         assertEquals(1, activity.finishCalls.get());
         assertEquals(1, actFinished.get());
+        assertEquals(1, activityRejectSocket.closeCalls.get());
+        assertTrue(activityRejectSocket.output.toString(StandardCharsets.UTF_8).contains("Too many concurrent API requests"));
         assertTrue("Activity rejection must notify user via errorNotifier",
             notifications.stream().anyMatch(n -> n.contains("RejectedExecutionException")));
     }
