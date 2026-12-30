@@ -57,11 +57,8 @@ public class ResultConfig {
 
 
     public boolean isCommandWithPendingResult() {
-        return hasPendingIntentResult() || !DataUtils.isNullOrEmpty(resultDirectoryPath);
-    }
-
-    public boolean hasPendingIntentResult() {
-        return resultPendingIntent != null && !DataUtils.isNullOrEmpty(resultBundleKey);
+        // Plugin result keys are populated only at delivery, after output is captured.
+        return resultPendingIntent != null || !DataUtils.isNullOrEmpty(resultDirectoryPath);
     }
 
 

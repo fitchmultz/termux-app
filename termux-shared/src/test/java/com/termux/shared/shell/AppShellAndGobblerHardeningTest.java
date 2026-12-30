@@ -21,6 +21,7 @@ import com.termux.shared.shell.command.environment.IShellEnvironment;
 import com.termux.shared.shell.command.result.ResultConfig;
 import com.termux.shared.shell.command.result.ResultSender;
 import com.termux.shared.shell.command.runner.app.AppShell;
+import com.termux.shared.termux.plugins.TermuxPluginUtils;
 
 import org.junit.After;
 import org.junit.Before;
@@ -47,6 +48,7 @@ import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -345,6 +347,71 @@ public class AppShellAndGobblerHardeningTest {
         }
     }
 
+    @Test
+    public void cancellationAfterReapingClosesInheritedPipesAndReleasesWorker() throws Exception {
+        // The host JDK may drain pipes on reaping. Model a grandchild holding them open until close.
+        var reading = new CountDownLatch(2);
+        class InheritedPipe extends InputStream {
+            final CompletableFuture<Void> closed = new CompletableFuture<>();
+
+            @Override public int read() {
+                reading.countDown();
+                closed.join();
+                return -1;
+            }
+
+            @Override public void close() { closed.complete(null); }
+        }
+        var stdout = new InheritedPipe();
+        var stderr = new InheritedPipe();
+        var process = new StubProcess(false, 4242) {
+            @Override public boolean isAlive() { return false; }
+            @Override public InputStream getInputStream() { return stdout; }
+            @Override public InputStream getErrorStream() { return stderr; }
+            @Override public void destroy() {}
+        };
+        var command = shellCommand("true");
+        command.setState(ExecutionCommand.ExecutionState.EXECUTING);
+        var callback = new CountDownLatch(1);
+        var shell = createAppShell(process, command, completed -> callback.countDown());
+        var reaped = AppShell.class.getDeclaredField("mProcessReaped");
+        reaped.setAccessible(true);
+        var execution = new FutureTask<Void>(() -> {
+            executeInner(shell, true);
+            return null;
+        });
+        var worker = new Thread(execution, "AppShell-inherited-pipes");
+        worker.start();
+
+        try {
+            assertTrue("Both inherited pipes must be held open", reading.await(5, TimeUnit.SECONDS));
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (true) {
+                synchronized (shell) {
+                    if (reaped.getBoolean(shell)) break;
+                }
+                assertTrue("AppShell must reap its direct child", System.nanoTime() < deadline);
+                TimeUnit.MILLISECONDS.sleep(1);
+            }
+            assertFalse(execution.isDone());
+
+            shell.killIfExecuting(contextWithStrings(), true);
+
+            assertTrue("Cancellation must explicitly close stdout", stdout.closed.isDone());
+            assertTrue("Cancellation must explicitly close stderr", stderr.closed.isDone());
+            execution.get(5, TimeUnit.SECONDS);
+            assertEquals(0, callback.getCount());
+            assertTrue(command.isStateFailed());
+            assertEquals(Integer.valueOf(137), command.resultData.exitCode);
+            assertFalse(process.destroyedForcibly.get());
+            assertTrue(RecordingSignals.killedPids.isEmpty());
+        } finally {
+            stdout.close();
+            stderr.close();
+            worker.join(5000);
+        }
+    }
+
     // --- S16-3: Interruption during AppShell.execute cleans up process/streams, sets ERRNO_CANCELLED & 137, restores interrupt ---
 
     @Test
@@ -388,7 +455,7 @@ public class AppShellAndGobblerHardeningTest {
     // --- S16-7: PendingIntent-only background command caps heap retention and preserves exact original length ---
 
     @Test
-    public void pendingIntentOnlyBackgroundCommandCapsHeapAndReportsExactOriginalLength() throws Exception {
+    public void pendingIntentOnlyPluginCommandCapturesCappedOutputBeforeBundleKeyIsSet() throws Exception {
         Application app = RuntimeEnvironment.getApplication();
         PendingIntent pi = PendingIntent.getBroadcast(app, 7, new Intent("com.termux.TEST_CAPPED_RESULT"),
             PendingIntent.FLAG_MUTABLE);
@@ -399,17 +466,13 @@ public class AppShellAndGobblerHardeningTest {
             new String[]{"-c", "head -c " + emittedCount + " /dev/zero | tr '\\0' 'A'; head -c " + emittedCount + " /dev/zero | tr '\\0' 'B' >&2"},
             null, "/", ExecutionCommand.Runner.APP_SHELL.getName(), false);
         command.backgroundCustomLogLevel = 0;
+        command.isPluginExecutionCommand = true;
         ResultConfig cfg = command.resultConfig;
         cfg.resultDirectoryPath = "";
         cfg.resultPendingIntent = pi;
-        cfg.resultBundleKey = "result";
-        cfg.resultStdoutKey = "stdout";
-        cfg.resultStderrKey = "stderr";
-        cfg.resultStdoutOriginalLengthKey = "stdout_original_length";
-        cfg.resultStderrOriginalLengthKey = "stderr_original_length";
-        cfg.resultExitCodeKey = "exitCode";
-        cfg.resultErrCodeKey = "err";
-        cfg.resultErrmsgKey = "errmsg";
+        assertNull(cfg.resultBundleKey);
+        assertTrue(cfg.isCommandWithPendingResult());
+        assertTrue(command.isPluginExecutionCommandWithPendingResult());
 
         CountDownLatch exited = new CountDownLatch(1);
         AppShell shell = AppShell.execute(app, command, new AppShell.AppShellClient() {
@@ -426,17 +489,20 @@ public class AppShellAndGobblerHardeningTest {
                 command.resultData.stderr.length() <= maxChars);
             assertEquals(Long.valueOf(emittedCount), command.resultData.stdoutOriginalLength);
             assertEquals(Long.valueOf(emittedCount), command.resultData.stderrOriginalLength);
+            assertEquals("A".repeat(maxChars), command.resultData.stdout.toString());
+            assertEquals("B".repeat(maxChars), command.resultData.stderr.toString());
 
+            TermuxPluginUtils.setPluginResultPendingIntentVariables(command);
             assertNull(ResultSender.sendCommandResultDataWithPendingIntent(app, "Test", "cap-test", cfg, command.resultData, false));
             ShadowLooper.idleMainLooper();
             List<Intent> broadcasts = Shadows.shadowOf(app).getBroadcastIntents();
             assertFalse("PendingIntent broadcast should have been sent", broadcasts.isEmpty());
-            Bundle resultBundle = broadcasts.get(broadcasts.size() - 1).getBundleExtra("result");
+            Bundle resultBundle = broadcasts.get(broadcasts.size() - 1).getBundleExtra(cfg.resultBundleKey);
             assertNotNull(resultBundle);
-            assertEquals(String.valueOf(emittedCount), resultBundle.getString("stdout_original_length"));
-            assertEquals(String.valueOf(emittedCount), resultBundle.getString("stderr_original_length"));
-            int totalUtf16Bytes = (resultBundle.getString("stdout", "").length() +
-                resultBundle.getString("stderr", "").length()) * 2;
+            assertEquals(String.valueOf(emittedCount), resultBundle.getString(cfg.resultStdoutOriginalLengthKey));
+            assertEquals(String.valueOf(emittedCount), resultBundle.getString(cfg.resultStderrOriginalLengthKey));
+            int totalUtf16Bytes = (resultBundle.getString(cfg.resultStdoutKey, "").length() +
+                resultBundle.getString(cfg.resultStderrKey, "").length()) * 2;
             assertTrue("Combined UTF-16 bytes must fit within limit: " + totalUtf16Bytes,
                 totalUtf16Bytes <= DataUtils.TRANSACTION_SIZE_LIMIT_IN_BYTES);
         } finally {

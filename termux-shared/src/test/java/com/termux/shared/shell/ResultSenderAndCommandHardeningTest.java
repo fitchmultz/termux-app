@@ -139,7 +139,7 @@ public class ResultSenderAndCommandHardeningTest {
     }
 
     @Test
-    public void emptyDirectoryAndBundleKeyAreTreatedAsUnset() {
+    public void emptyDirectoryIsUnsetAndOnlyPendingIntentSenderRequiresBundleKey() {
         Application app = RuntimeEnvironment.getApplication();
         var config = new ResultConfig();
         config.resultDirectoryPath = "";
@@ -149,10 +149,12 @@ public class ResultSenderAndCommandHardeningTest {
 
         config.resultPendingIntent = PendingIntent.getBroadcast(app, 11, new Intent("com.termux.TEST_EMPTY_KEY"),
             PendingIntent.FLAG_MUTABLE);
-        config.resultBundleKey = "";
-        assertFalse(config.isCommandWithPendingResult());
-        assertTrue(FunctionErrno.ERRNO_NULL_OR_EMPTY_PARAMETER.equalsErrorTypeAndCode(
-            ResultSender.sendCommandResultData(app, "Test", "unset key", config, new ResultData(), false)));
+        for (String key : new String[]{null, ""}) {
+            config.resultBundleKey = key;
+            assertTrue(config.isCommandWithPendingResult());
+            assertTrue(FunctionErrno.ERRNO_NULL_OR_EMPTY_PARAMETER.equalsErrorTypeAndCode(
+                ResultSender.sendCommandResultDataWithPendingIntent(app, "Test", "unset key", config, new ResultData(), false)));
+        }
         config.resultBundleKey = "result";
         assertTrue(config.isCommandWithPendingResult());
         assertNull(ResultSender.sendCommandResultData(app, "Test", "intent only", config, new ResultData(), false));

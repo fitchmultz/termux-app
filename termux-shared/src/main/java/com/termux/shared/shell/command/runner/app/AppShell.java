@@ -156,7 +156,7 @@ public final class AppShell {
                 public void run() {
                     boolean needsOutput = appShellClient != null && appShellClient.needsOutput();
                     boolean capture = executionCommand.resultConfig.isCommandWithPendingResult() || needsOutput;
-                    int maxRetainedChars = (executionCommand.resultConfig.hasPendingIntentResult() &&
+                    int maxRetainedChars = (executionCommand.resultConfig.resultPendingIntent != null &&
                         DataUtils.isNullOrEmpty(executionCommand.resultConfig.resultDirectoryPath) &&
                         !needsOutput)
                         ? DataUtils.TRANSACTION_SIZE_LIMIT_IN_BYTES / 2
@@ -384,15 +384,14 @@ public final class AppShell {
     }
 
     /**
-     * Kill this {@link AppShell} by forcibly terminating {@link #mProcess} if it is still executing.
+     * Cancel an unfinished {@link AppShell}, including output readers still draining a reaped child.
      *
      * @param context The {@link Context} for operations.
      * @param processResult If set to {@code true}, then the {@link #processAppShellResult(AppShell, ExecutionCommand)}
      *                      will be called to process the failure.
      */
     public synchronized void killIfExecuting(@NonNull final Context context, boolean processResult) {
-        // If execution command has already finished executing, then no need to process results or send SIGKILL
-        if (mProcessReaped || mExecutionCommand.hasCompletedExecution()) {
+        if (mExecutionCommand.hasCompletedExecution()) {
             Logger.logDebug(LOG_TAG, "Ignoring sending SIGKILL to \"" + mExecutionCommand.getCommandIdAndLabelLogString() + "\" AppShell since it has already finished executing");
             return;
         }
@@ -406,6 +405,7 @@ public final class AppShell {
         }
 
         kill();
+        // A descendant can keep the output pipes open after the direct child is reaped.
         closeProcessOutputStreams();
     }
 

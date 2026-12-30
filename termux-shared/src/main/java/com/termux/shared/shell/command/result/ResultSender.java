@@ -90,7 +90,8 @@ public class ResultSender {
      * @return Returns the {@link Error} if failed to send the result, otherwise {@code null}.
      */
     public static Error sendCommandResultDataWithPendingIntent(Context context, String logTag, String label, ResultConfig resultConfig, ResultData resultData, boolean logStdoutAndStderr) {
-        if (context == null || resultConfig == null || resultData == null || !resultConfig.hasPendingIntentResult())
+        if (context == null || resultConfig == null || resultData == null ||
+            resultConfig.resultPendingIntent == null || DataUtils.isNullOrEmpty(resultConfig.resultBundleKey))
             return FunctionErrno.ERRNO_NULL_OR_EMPTY_PARAMETER.getError("context, resultConfig, resultData, resultConfig.resultPendingIntent or resultConfig.resultBundleKey", "sendCommandResultDataWithPendingIntent");
 
         logTag = DataUtils.getDefaultIfNull(logTag, LOG_TAG);
