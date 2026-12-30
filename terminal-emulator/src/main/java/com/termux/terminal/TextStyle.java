@@ -86,7 +86,7 @@ public final class TextStyle {
     }
 
     public static int decodeEffect(long style) {
-        return (int) (style & 0b11111111111);
+        return (int) (style & 0b111111111L);
     }
 
 

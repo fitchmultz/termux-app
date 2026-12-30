@@ -286,15 +286,24 @@ public final class TerminalRow {
     }
 
     void fill(int start, int end, int value, long style) {
+        int width = WcWidth.width(value);
         if (value == ' ' && start == 0 && end == mColumns) {
             clear(style);
-        } else if (Character.isBmpCodePoint(value) && WcWidth.width(value) == 1) {
+        } else if (Character.isBmpCodePoint(value) && width == 1) {
             int offset = replaceRange(start, end, end - start, 0, style, style);
             Arrays.fill(mText, offset, offset + end - start, (char) value);
             fillAttributes(start, end, style, 0);
             if (value == ' ' && end == mColumns) mLineWrap = false;
+        } else if (width == 2) {
+            int col = start;
+            while (col + 1 < end) {
+                setChar(col, value, style, 0, true, 2);
+                setStyle(col + 1, style);
+                col += 2;
+            }
+            if (col < end) setChar(col, ' ', style, 0, true, 1);
         } else {
-            for (int col = start; col < end; col++) setChar(col, value, style);
+            for (int col = start; col < end; col++) setChar(col, value, style, 0, true, width);
         }
     }
 

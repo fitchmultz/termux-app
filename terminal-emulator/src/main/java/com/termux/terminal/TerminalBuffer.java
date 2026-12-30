@@ -204,8 +204,8 @@ public final class TerminalBuffer {
             }
             int x1Index = lineObject.findStartOfColumn(x1);
             int x2Index = (x2 < mColumns) ? lineObject.findStartOfColumn(x2) : lineObject.getSpaceUsed();
-            if (x2Index == x1Index && x2 < columns) {
-                // Selected the start of a wide character.
+            if (x2 > x1 && x2 < columns && lineObject.isWideTrail(x2)) {
+                // Selection ends on the base column of a wide character; include the whole glyph.
                 x2Index = lineObject.findStartOfColumn(x2 + 1);
             }
             char[] line = lineObject.mText;
@@ -392,13 +392,13 @@ public final class TerminalBuffer {
 
                 TerminalRow oldLine = oldLines[internalOldRow];
                 boolean cursorAtThisRow = externalOldRow == oldCursorRow;
-                int limit = oldLine == null ? 0 : oldLine.mLineWrap ? oldColumns : oldLine.getContentEnd();
-                // The cursor may sit in otherwise unused padding, or anywhere inside a span.
-                if (cursorAtThisRow && oldCursorColumn < oldColumns) limit = Math.max(limit, oldCursorColumn + 1);
-                if (oldLine == null || limit == 0) {
+                boolean oldLineWrap = oldLine != null && oldLine.mLineWrap;
+                int contentEnd = oldLine == null ? 0 : oldLineWrap ? oldColumns : oldLine.getContentEnd();
+                if ((oldLine == null || contentEnd == 0) && !cursorAtThisRow) {
                     skippedBlankLines++;
                     continue;
-                } else if (skippedBlankLines > 0) {
+                }
+                if (skippedBlankLines > 0) {
                     // After skipping some blank lines we encounter a non-blank line. Insert the skipped blank lines.
                     for (int i = 0; i < skippedBlankLines; i++) {
                         if (currentOutputExternalRow == mScreenRows - 1) {
@@ -412,12 +412,24 @@ public final class TerminalBuffer {
                     skippedBlankLines = 0;
                 }
 
-                for (int start = 0; start < limit; ) {
-                    int end = Math.min(limit, start + mColumns - currentOutputExternalColumn);
+                for (int start = 0; start < contentEnd; ) {
+                    int end = Math.min(contentEnd, start + mColumns - currentOutputExternalColumn);
                     if (oldLine.isWideTrail(end)) end--;
                     if (end == start) {
-                        if (currentOutputExternalColumn == 0)
-                            throw new IllegalArgumentException("Cannot fit wide character in one column");
+                        if (currentOutputExternalColumn == 0) {
+                            TerminalRow output = ensureRowWritable(externalToInternalRow(currentOutputExternalRow));
+                            output.setChar(0, TerminalEmulator.UNICODE_REPLACEMENT_CHAR,
+                                oldLine.getStyle(start), oldLine.getHyperlink(start));
+                            int next = Math.min(contentEnd, start + 2);
+                            if (cursorAtThisRow && start <= oldCursorColumn && oldCursorColumn < next) {
+                                newCursorColumn = 0;
+                                newCursorRow = currentOutputExternalRow;
+                                newCursorPlaced = true;
+                            }
+                            currentOutputExternalColumn = 1;
+                            start = next;
+                            continue;
+                        }
                         setLineWrap(currentOutputExternalRow);
                         if (currentOutputExternalRow == mScreenRows - 1) {
                             if (newCursorPlaced) newCursorRow--;
@@ -438,8 +450,30 @@ public final class TerminalBuffer {
                     currentOutputExternalColumn += end - start;
                     start = end;
                 }
+                if (cursorAtThisRow && !newCursorPlaced && oldCursorColumn >= 0) {
+                    if (currentOutputExternalColumn == mColumns && !oldLineWrap
+                        && oldCursorColumn == contentEnd && oldCursorColumn < oldColumns) {
+                        // Immediate insertion point after a full row wraps to col 0 on the next row.
+                        setLineWrap(currentOutputExternalRow);
+                        if (currentOutputExternalRow == mScreenRows - 1) {
+                            scrollDownOneLine(0, mScreenRows, currentStyle);
+                        } else {
+                            currentOutputExternalRow++;
+                        }
+                        currentOutputExternalColumn = 0;
+                        newCursorColumn = 0;
+                        newCursorRow = currentOutputExternalRow;
+                        newCursorPlaced = true;
+                    } else {
+                        // Cap unstyled cursor padding to the current output row without wrapping or evicting rows.
+                        int paddingOffset = Math.max(0, oldCursorColumn - contentEnd);
+                        newCursorColumn = Math.min(mColumns - 1, currentOutputExternalColumn + paddingOffset);
+                        newCursorRow = currentOutputExternalRow;
+                        newCursorPlaced = true;
+                    }
+                }
                 // Old row has been copied. Check if we need to insert newline if old line was not wrapping:
-                if (externalOldRow != (oldScreenRows - 1) && !oldLine.mLineWrap) {
+                if (externalOldRow != (oldScreenRows - 1) && !oldLineWrap) {
                     if (currentOutputExternalRow == mScreenRows - 1) {
                         // Don't evict the cursor just to expose trailing blank rows. Defer this
                         // newline until there is another non-blank row to put below it.
@@ -460,8 +494,11 @@ public final class TerminalBuffer {
             cursor[1] = newCursorRow;
         }
 
-        // Handle cursor scrolling off screen:
-        if (cursor[0] < 0 || cursor[1] < 0) cursor[0] = cursor[1] = 0;
+        // Handle cursor scrolling off screen by clamping each axis independently:
+        if (cursor[0] < 0) cursor[0] = 0;
+        else if (cursor[0] >= mColumns) cursor[0] = mColumns - 1;
+        if (cursor[1] < 0) cursor[1] = 0;
+        else if (cursor[1] >= mScreenRows) cursor[1] = mScreenRows - 1;
     }
 
     /**
