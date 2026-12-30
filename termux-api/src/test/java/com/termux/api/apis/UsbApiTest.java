@@ -2,6 +2,8 @@ package com.termux.api.apis;
 
 import android.app.Application;
 import android.app.PendingIntent;
+import android.content.BroadcastReceiver;
+import android.content.Context;
 import android.content.Intent;
 import android.hardware.usb.UsbDevice;
 import android.hardware.usb.UsbDeviceConnection;
@@ -144,10 +146,10 @@ public class UsbApiTest {
             assertNotNull(first);
             sendPermission(first, OTHER_DEVICE, false);
             // A wrong-device callback must leave the receiver registered for the correct result.
-            assertEquals(1, shadowOf(app).getReceiversForIntent(new Intent(UsbAPI.ACTION_USB_PERMISSION)).size());
+            assertEquals(1, permissionReceiverCount());
             sendPermission(first, DEVICE, true);
             assertEquals("Permission granted.\n", replyAndFinish());
-            assertTrue(shadowOf(app).getReceiversForIntent(new Intent(UsbAPI.ACTION_USB_PERMISSION)).isEmpty());
+            assertEquals(0, permissionReceiverCount());
 
             service.onStartCommand(request("permission").putExtra("request", true).putExtra("device", OTHER_DEVICE), 0, 2);
             PendingIntent second = UsbHost.permissionRequests.poll(2, TimeUnit.SECONDS);
@@ -173,7 +175,13 @@ public class UsbApiTest {
             reply.text().equals("USB request interrupted.\n") && reply.interrupted()));
         assertTrue(replies.stream().anyMatch(reply -> reply.text().equals("USB request canceled.\n")));
         for (var reply : replies) reply.finished().run();
-        assertTrue(shadowOf(app).getReceiversForIntent(new Intent(UsbAPI.ACTION_USB_PERMISSION)).isEmpty());
+        assertEquals(0, permissionReceiverCount());
+    }
+
+    private long permissionReceiverCount() {
+        return shadowOf(app).getRegisteredReceivers().stream()
+            .filter(wrapper -> wrapper.intentFilter.hasAction(UsbAPI.ACTION_USB_PERMISSION))
+            .count();
     }
 
     @Test public void onReceiveCatchesStartServiceRestrictionsAndReturnsCliError() throws Exception {
@@ -322,12 +330,7 @@ public class UsbApiTest {
         record Reply(Object owner, String text, Runnable finished, boolean interrupted) {}
         static final BlockingQueue<Reply> replies = new LinkedBlockingQueue<>();
 
-        @Implementation protected static void returnData(Object context, Intent intent,
-                ResultReturner.ResultWriter writer) throws Exception {
-            returnData(context, intent, writer, () -> {});
-        }
-
-        @Implementation protected static void returnData(Object context, Intent intent,
+        @Implementation protected static void returnData(BroadcastReceiver receiver, Context context, Intent intent,
                 ResultReturner.ResultWriter writer, Runnable finished) throws Exception {
             StringWriter output = new StringWriter();
             if (writer instanceof ResultReturner.WithAncillaryFd ancillary) {
@@ -342,7 +345,9 @@ public class UsbApiTest {
             } else {
                 writer.writeResult(new PrintWriter(output));
             }
-            replies.add(new Reply(context, output.toString(), finished, Thread.currentThread().isInterrupted()));
+            Object owner = receiver != null ? receiver : context;
+            Runnable onFinished = finished != null ? finished : () -> {};
+            replies.add(new Reply(owner, output.toString(), onFinished, Thread.currentThread().isInterrupted()));
         }
     }
 }

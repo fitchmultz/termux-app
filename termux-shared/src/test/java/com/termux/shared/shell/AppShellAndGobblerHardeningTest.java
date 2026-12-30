@@ -734,10 +734,11 @@ public class AppShellAndGobblerHardeningTest {
         assertEquals(List.of("first", "second"), lines);
     }
 
-    @SuppressWarnings("deprecation")
     private static Context contextWithStrings() {
         Application app = RuntimeEnvironment.getApplication();
         Resources base = app.getResources();
+        // A Resources subclass supplies strings without loading app resources.
+        @SuppressWarnings("deprecation")
         Resources stubResources = new Resources(base.getAssets(), base.getDisplayMetrics(), base.getConfiguration()) {
             @NonNull @Override public String getString(int id) {
                 return "res#" + id;

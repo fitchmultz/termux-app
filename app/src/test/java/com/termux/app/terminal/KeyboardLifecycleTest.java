@@ -9,6 +9,7 @@ import android.view.WindowInsets;
 import android.view.autofill.AutofillManager;
 import android.view.autofill.AutofillValue;
 
+import com.termux.R;
 import com.termux.app.TermuxActivity;
 import com.termux.shared.termux.settings.properties.TermuxPropertyConstants;
 import com.termux.terminal.TerminalSession;
@@ -98,8 +99,8 @@ public class KeyboardLifecycleTest extends KeyboardNavigationFixture {
         var terminal = activity.getTerminalView();
         var dispatcher = activity.getOnBackPressedDispatcher();
         Shadows.shadowOf(activity.getSystemService(AutofillManager.class)).setEnabled(true);
-        int id = ReflectionHelpers.getStaticField(TermuxActivity.class, "CONTEXT_MENU_AUTOFILL_USERNAME");
-        var request = TermuxActivityTestLifecycle.createContextMenu(activity, terminal).findItem(id);
+        var menu = TermuxActivityTestLifecycle.createContextMenu(activity, terminal);
+        var request = TermuxActivityTestLifecycle.findMenuItem(activity, menu, R.string.action_autofill_username);
         activity.onContextItemSelected(request);
         assertTrue(dispatcher.hasEnabledCallbacks());
         dispatcher.onBackPressed();

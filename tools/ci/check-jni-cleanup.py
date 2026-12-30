@@ -2,7 +2,7 @@
 """Compile/run included-source JNI fault tests on the Linux CI host, not Android.
 
 Requires a host C23 compiler, Clang Static Analyzer, libc development headers,
-and JDK 25 JAVA_HOME. The actual termux.c is included by jni_cleanup_harness.c,
+and JDK 25 JAVA_HOME. The actual termux.c is included by jni_cleanup_harness_test.c,
 with fake JNI callbacks, tracked allocators, and PTM/fork stubs. It never starts
 a terminal subprocess. A separate full NDK build remains required; this is not an
 ART or socket test.
@@ -18,15 +18,18 @@ import tempfile
 from pathlib import Path
 
 from native_gate_common import (
+    android_analyzer,
+    check_native_sources,
     check_sanitizer_runtime,
+    check_static_analyzer,
     find_executable,
     is_clang,
     run,
     sanitizer_env,
 )
 
-CLANG_CANDIDATES = ("clang-22", "clang-21", "clang-20", "clang")
-CC_CANDIDATES = (*CLANG_CANDIDATES, "gcc-15", "gcc-14", "gcc")
+CLANG_CANDIDATES = ("clang-23", "clang-22", "clang-21", "clang-20", "clang")
+CC_CANDIDATES = (*CLANG_CANDIDATES, "gcc-16", "gcc-15", "gcc-14", "gcc")
 
 C23_FLAGS = [
     "-std=c23",
@@ -34,6 +37,8 @@ C23_FLAGS = [
     "-Wextra",
     "-Werror",
     "-Wpedantic",
+    "-Wmissing-prototypes",
+    "-Wundef",
     "-Wswitch-enum",
     "-Wformat=2",
     "-Wconversion",
@@ -96,13 +101,15 @@ def main() -> int:
         parser.error(f"JNI headers missing from JAVA_HOME: {include}")
 
     source = args.source.resolve(strict=True)
-    harness = root / "tools/ci/jni_cleanup_harness.c"
+    jni_dir = root / "terminal-emulator/src/main/jni"
+    log_header = root / "termux-shared/src/test/cpp/android/log.h"
+    harness = root / "tools/ci/jni_cleanup_harness_test.c"
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     env = sanitizer_env()
     base = [compiler, *C23_FLAGS, "-g", "-O1"]
-    optimized = [compiler, *C23_FLAGS, "-O2", "-DNDEBUG"]
+    optimized = [compiler, *C23_FLAGS, "-O2", "-DNDEBUG", "-DCOMPAT_C23_FORCE_FALLBACK"]
     sanitizer_flags = [
-        "-fsanitize=address,undefined",
+        "-fsanitize=address,undefined,float-divide-by-zero",
         "-fno-sanitize-recover=all",
         "-fno-omit-frame-pointer",
     ]
@@ -111,33 +118,28 @@ def main() -> int:
 
     literal = str(source).replace("\\", "\\\\").replace('"', '\\"')
     common_cppflags = [
+        "-I" + str(jni_dir),
         "-I" + str(include),
         "-I" + str(include / "linux"),
         '-DTERMUX_JNI_SOURCE="' + literal + '"',
     ]
 
+    check_native_sources(
+        [compiler, *C23_FLAGS, *common_cppflags],
+        (source, harness),
+        (jni_dir / "termux_jni.h", jni_dir / "compat_c23.h", log_header),
+        language="c",
+        env=env,
+        fallback=True,
+    )
+    check_static_analyzer(
+        [analyzer, *C23_FLAGS, *common_cppflags], (source, harness), env=env
+    )
+    if ndk := android_analyzer("c", env):
+        check_static_analyzer([*ndk, *C23_FLAGS], (source,), env=env)
+
     with tempfile.TemporaryDirectory(prefix="termux-jni-cleanup-") as temporary:
         work = Path(temporary)
-        # Clang Static Analyzer must pass with findings fatal before runtime checks.
-        run(
-            [
-                analyzer,
-                *C23_FLAGS,
-                "-O2",
-                "-DNDEBUG",
-                "--analyze",
-                "-Xanalyzer",
-                "-analyzer-output=text",
-                "-Xanalyzer",
-                "-analyzer-werror",
-                *common_cppflags,
-                str(harness),
-                "-o",
-                "/dev/null",
-            ],
-            env=env,
-        )
-
         asan_build = [*base, *sanitizer_flags]
         check_sanitizer_runtime(
             asan_build,
@@ -145,7 +147,6 @@ def main() -> int:
             language="c",
             env=env,
         )
-        print("ASan/LSan/UBSan enabled (fatal, fail-closed)", flush=True)
 
         binary = work / "jni-cleanup-harness"
         run(
@@ -172,11 +173,10 @@ def main() -> int:
             env=env,
         )
         run([str(opt_binary), *([args.case] if args.case else [])], env=env, timeout=20)
-    print(
-        "Included-source JNI fault harness passed (C23 + Clang Static Analyzer + fatal ASan/UBSan + -O2 runtime). "
-        "Full NDK, ART, process-lifecycle, and real-socket integration remain separate gates.",
-        flush=True,
+    sys.stdout.write(
+        "JNI fault harness passed: C23, Clang Static Analyzer, fatal ASan/UBSan, and -O2/-DNDEBUG.\n",
     )
+    sys.stdout.flush()
     return 0
 
 

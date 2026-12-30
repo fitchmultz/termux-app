@@ -1,5 +1,7 @@
 """Run the lsof build shell script with disposable build tools and a real publish."""
 
+from __future__ import annotations
+
 import os
 import shutil
 import subprocess
@@ -7,7 +9,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import bootstrap as b
+import bootstrap_metadata as bm
 
 
 class LsofBuildTests(unittest.TestCase):
@@ -72,16 +74,22 @@ esac
 
     def stub(self, name, body):
         script = self.bin / name
-        script.write_text("#!/bin/sh\nset -eu\n" + body + "\n")
+        script.write_text("#!/bin/sh\nset -eu\n" + body + "\n", encoding="utf-8")
         script.chmod(0o700)
 
     def build(self, *, tmpdir, race="none", cdpath=""):
-        return subprocess.run(
-            ["bash", b.HERE / "lsof/build.sh", self.source, self.official, self.output],
+        return subprocess.run(  # noqa: S603 -- runs local lsof/build.sh with disposable test fixtures
+            [
+                "bash",
+                bm.HERE / "lsof/build.sh",
+                self.source,
+                self.official,
+                self.output,
+            ],
             cwd=self.work,
             env={
                 **os.environ,
-                "PREFIX": b.PREFIX.rstrip("/"),
+                "PREFIX": bm.PREFIX_ROOT,
                 "PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}",
                 "TMPDIR": tmpdir,
                 "CDPATH": cdpath,

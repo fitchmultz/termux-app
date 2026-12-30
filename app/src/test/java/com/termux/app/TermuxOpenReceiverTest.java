@@ -205,7 +205,7 @@ public class TermuxOpenReceiverTest {
             assertNull(provider.getType(contentUriFor(noExt.getAbsolutePath())));
             Locale previous = Locale.getDefault();
             try {
-                Locale.setDefault(new Locale("tr", "TR"));
+                Locale.setDefault(Locale.of("tr", "TR"));
                 assertEquals("image/gif", provider.getType(contentUriFor(gif.getAbsolutePath())));
             } finally {
                 Locale.setDefault(previous);

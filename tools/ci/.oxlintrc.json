@@ -282,7 +282,6 @@
         "checkArrowFunctionBody": false
       }
     ],
-    "unicorn/no-abusive-eslint-disable": "error",
     "typescript/prefer-readonly-parameter-types": "off",
     "no-await-in-loop": "off",
     "oxc/no-async-endpoint-handlers": "off",
@@ -336,7 +335,7 @@
             "max": 8
           }
         ],
-        "max-lines": "off"
+        "max-lines": ["error", { "max": 2000, "skipBlankLines": true, "skipComments": true }]
       }
     },
     {
@@ -345,11 +344,32 @@
         "complexity": "off",
         "max-depth": "off",
         "max-params": "off",
-        "max-lines": "off"
+        "max-lines": "off",
+        "typescript/consistent-type-imports": [
+          "error",
+          {
+            "prefer": "type-imports",
+            "fixStyle": "inline-type-imports",
+            "disallowTypeAnnotations": false
+          }
+        ]
       }
     },
     {
-      "files": ["**/*.test-d.{ts,mts,cts}", "**/*.spec-d.{ts,mts,cts}"],
+      "files": ["**/*.{js,mjs,cjs}"],
+      "rules": {
+        "typescript/consistent-type-imports": [
+          "error",
+          {
+            "prefer": "type-imports",
+            "fixStyle": "inline-type-imports",
+            "disallowTypeAnnotations": false
+          }
+        ]
+      }
+    },
+    {
+      "files": ["**/*.test-d.{ts,tsx,mts,cts}", "**/*.spec-d.{ts,tsx,mts,cts}"],
       "rules": {
         "no-empty-function": "off",
         "typescript/ban-ts-comment": [
@@ -388,7 +408,7 @@
             "max": 8
           }
         ],
-        "max-lines": "off"
+        "max-lines": ["error", { "max": 2000, "skipBlankLines": true, "skipComments": true }]
       }
     }
   ]

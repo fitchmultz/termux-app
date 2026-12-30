@@ -20,7 +20,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import static org.junit.Assert.*;
 
 @RunWith(RobolectricTestRunner.class)
-@Config(sdk = 37, manifest = Config.NONE)
+@Config(sdk = 37)
 public class ReflectionUtilsTest {
     @Test public void fieldAndMethodResultsDistinguishSuccessNullAndFailure() throws Exception {
         Fixture target = new Fixture();

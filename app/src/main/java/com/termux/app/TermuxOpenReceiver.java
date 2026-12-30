@@ -62,13 +62,14 @@ public class TermuxOpenReceiver extends BroadcastReceiver {
 
         String scheme = data.getScheme();
         if (scheme != null && !UriScheme.SCHEME_FILE.equals(scheme)) {
-            Intent urlIntent = new Intent(effectiveAction, data);
+            Intent urlIntent = new Intent(effectiveAction);
             if (effectiveAction.equals(Intent.ACTION_SEND)) {
                 urlIntent.putExtra(Intent.EXTRA_TEXT, data.toString());
-                urlIntent.setData(null);
                 urlIntent.setType(contentTypeExtra != null ? contentTypeExtra : "text/plain");
             } else if (contentTypeExtra != null) {
                 urlIntent.setDataAndType(data, contentTypeExtra);
+            } else {
+                urlIntent.setData(data);
             }
             urlIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             try {

@@ -1,5 +1,6 @@
 package com.termux.shared.android;
 
+import android.annotation.SuppressLint;
 import android.content.Context;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
@@ -46,8 +47,11 @@ public class AndroidUtils {
             markdownString.append(appInfo);
 
         String filesDir = context.getFilesDir().getAbsolutePath();
-        if (!filesDir.equals("/data/user/0/" + context.getPackageName() + "/files") &&
-            !filesDir.equals("/data/data/" + context.getPackageName() + "/files"))
+        // Compare the resolved directory with both primary-user spellings to report only non-default paths.
+        @SuppressLint("SdCardPath") boolean primaryUserFilesDir =
+            filesDir.equals("/data/user/0/" + context.getPackageName() + "/files") ||
+            filesDir.equals("/data/data/" + context.getPackageName() + "/files");
+        if (!primaryUserFilesDir)
             AndroidUtils.appendPropertyToMarkdown(markdownString,"FILES_DIR", filesDir);
 
         Long userId = PackageUtils.getUserIdForPackage(context);

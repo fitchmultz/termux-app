@@ -22,8 +22,8 @@ android {
         minSdk = providers.gradleProperty("minSdkVersion").get().toInteger()
         targetSdk = providers.gradleProperty("targetSdkVersion").get().toInteger()
         // Upstream v0.54.1 is 1004. Keep Fold companion updates monotonic independently of :app.
-        versionCode = 1009
-        versionName = "0.54.1-fold.5"
+        versionCode = 1010
+        versionName = "0.54.1-fold.6"
         manifestPlaceholders.TERMUX_PACKAGE_NAME = "com.termux"
         ndk {
             abiFilters.addAll(rootProject.ext.foldProfile.supportedAbis)
@@ -55,7 +55,10 @@ android {
     }
 
     lint {
-        disable 'NewApi' // Fold runs API 37 despite the shared target SDK.
+        abortOnError = true
+        warningsAsErrors = true
+        // Standing waiver android-target-sdk-28-fold8 (.fitchhub/standards-record.json).
+        disable 'NewApi', 'InlinedApi'
     }
 
     testOptions {

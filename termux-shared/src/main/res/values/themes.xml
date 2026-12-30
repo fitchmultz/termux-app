@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<resources xmlns:tools="http://schemas.android.com/tools">
+<resources>
     <!--
      The light themes are only for day mode and must not be defined in night/theme.xml.
      https://material.io/develop/android/theming/dark
@@ -21,11 +21,11 @@
         <item name="colorOnSecondary">@color/white</item>
 
         <!-- Toolbar / ActionBar background color. -->
-        <item name="colorPrimaryDark" tools:targetApi="l">@color/white</item>
+        <item name="colorPrimaryDark">@color/white</item>
 
         <!-- Status bar color. -->
-        <item name="android:statusBarColor" tools:targetApi="l">@color/white</item>
-        <item name="android:windowLightStatusBar" tools:targetApi="m">true</item>
+        <item name="android:statusBarColor">@color/white</item>
+        <item name="android:windowLightStatusBar">true</item>
 
         <!-- Text color. -->
         <item name="android:textColorPrimary">@color/black</item>
@@ -86,8 +86,8 @@
         <item name="colorOnSecondary">@color/white</item>
 
         <!-- Surface color. -->
-        <item name="colorSurface">@color/design_default_color_surface</item>
-        <item name="colorOnSurface">@color/design_default_color_on_surface</item>
+        <item name="colorSurface">@color/white</item>
+        <item name="colorOnSurface">@color/black</item>
 
         <!-- Dialog title panel style. -->
         <item name="materialAlertDialogTitlePanelStyle">@style/BaseDialog.Title.Panel</item>

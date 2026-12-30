@@ -15,6 +15,8 @@ import java.util.List;
 
 public class ResultData implements Serializable {
 
+    private static final long serialVersionUID = 1L;
+
     /** The stdout of command. */
     public final StringBuilder stdout = new StringBuilder();
     /** Exact original stdout length when streaming output was capped, or {@code null} if uncapped. */
@@ -27,7 +29,7 @@ public class ResultData implements Serializable {
     public Integer exitCode;
 
     /** The internal errors list of command. */
-    public List<Error> errorsList =  new ArrayList<>();
+    public ArrayList<Error> errorsList = new ArrayList<>();
 
 
     public ResultData() {

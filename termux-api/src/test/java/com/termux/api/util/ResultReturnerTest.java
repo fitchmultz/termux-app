@@ -71,7 +71,6 @@ public class ResultReturnerTest {
     @Before
     public void setUp() {
         app = RuntimeEnvironment.getApplication();
-        ResultReturner.setContext(app);
         ResultReturner.resetTestHooks();
         FakePfdShadow.events.clear();
         notifications.clear();
@@ -278,7 +277,7 @@ public class ResultReturnerTest {
         OrderedReceiverHarness harness = new OrderedReceiverHarness();
         Intent intent = new Intent().putExtra("socket_output", "write-err-test");
 
-        ResultReturner.returnData(harness.receiver, intent, out -> out.print("payload"));
+        ResultReturner.returnData(harness.receiver, app, intent, out -> out.print("payload"));
 
         assertTrue("PendingResult must be finished", harness.isFinished());
         assertEquals("checkError() must fail the result with code 1", 1, harness.resultCode());
@@ -295,7 +294,7 @@ public class ResultReturnerTest {
         ResultReturner.resultExecutor = DIRECT_EXECUTOR;
 
         OrderedReceiverHarness okHarness = new OrderedReceiverHarness();
-        ResultReturner.returnData(okHarness.receiver, new Intent().putExtra("socket_output", "close-ok"), out -> {
+        ResultReturner.returnData(okHarness.receiver, app, new Intent().putExtra("socket_output", "close-ok"), out -> {
             out.print("sensor-ok");
             out.flush();
             out.close();
@@ -313,7 +312,7 @@ public class ResultReturnerTest {
         ResultReturner.socketFactory = () -> brokenSocket;
 
         OrderedReceiverHarness failHarness = new OrderedReceiverHarness();
-        ResultReturner.returnData(failHarness.receiver, new Intent().putExtra("socket_output", "close-fail"), out -> {
+        ResultReturner.returnData(failHarness.receiver, app, new Intent().putExtra("socket_output", "close-fail"), out -> {
             out.print("sensor-ok");
             out.flush();
             out.close();
@@ -335,7 +334,7 @@ public class ResultReturnerTest {
         OrderedReceiverHarness harness = new OrderedReceiverHarness();
         Intent intent = new Intent().putExtra("socket_output", "json-test");
 
-        ResultReturner.returnData(harness.receiver, intent, new ResultReturner.ResultJsonWriter() {
+        ResultReturner.returnData(harness.receiver, app, intent, new ResultReturner.ResultJsonWriter() {
             @Override
             public void writeJson(JsonWriter out) throws Exception {
                 out.beginObject().name("ok").value(true).endObject();
@@ -416,7 +415,7 @@ public class ResultReturnerTest {
         OrderedReceiverHarness harness = new OrderedReceiverHarness();
         CountDownLatch receiverFinished = new CountDownLatch(1);
         AtomicInteger onFinishedCalls = new AtomicInteger();
-        ResultReturner.returnData(harness.receiver, new Intent().putExtra("socket_output", "rej-test"),
+        ResultReturner.returnData(harness.receiver, app, new Intent().putExtra("socket_output", "rej-test"),
             out -> fail("Writer must not execute when rejected"), () -> {
                 onFinishedCalls.incrementAndGet();
                 receiverFinished.countDown();
@@ -499,7 +498,7 @@ public class ResultReturnerTest {
         try {
             OrderedReceiverHarness harness = new OrderedReceiverHarness();
             CountDownLatch onFinished = new CountDownLatch(1);
-            ResultReturner.returnData(harness.receiver, new Intent().putExtra("socket_output", "stuck-out"), out -> {
+            ResultReturner.returnData(harness.receiver, app, new Intent().putExtra("socket_output", "stuck-out"), out -> {
                 // Block until the transport deadline closes the socket or interrupts us.
                 if (!stuckSocket.closedLatch.await(3, TimeUnit.SECONDS)) {
                     throw new AssertionError("Deadline never closed stuck socket");
@@ -574,7 +573,7 @@ public class ResultReturnerTest {
             copied.hasExtra(ResultReturner.__RETURN_DATA_CALLED_EXTRA));
 
         OrderedReceiverHarness harness = new OrderedReceiverHarness();
-        ResultReturner.returnData(harness.receiver, spoofed, out -> out.print("first"));
+        ResultReturner.returnData(harness.receiver, app, spoofed, out -> out.print("first"));
         assertTrue(harness.isFinished());
         assertEquals("First call with spoofed extra must succeed", 0, harness.resultCode());
         assertFalse("__return_data_called must be stripped from intent",
@@ -582,7 +581,7 @@ public class ResultReturnerTest {
         assertTrue(notifications.isEmpty());
 
         // Second call with the exact same Intent instance MUST be caught as a duplicate.
-        ResultReturner.returnData(harness.receiver, spoofed, out -> out.print("second"));
+        ResultReturner.returnData(harness.receiver, app, spoofed, out -> out.print("second"));
         assertTrue("Duplicate call on same Intent must trigger IllegalStateException notification",
             notifications.stream().anyMatch(n -> n.contains("IllegalStateException")));
     }
@@ -596,7 +595,7 @@ public class ResultReturnerTest {
         FakeLocalSocket enoentConnect = new FakeLocalSocket();
         enoentConnect.connectError = new IOException("No such file or directory");
         ResultReturner.socketFactory = () -> enoentConnect;
-        ResultReturner.apiServerAliveChecker = (intent, log) -> false;
+        ResultReturner.apiServerAliveChecker = (ctx, intent, log) -> false;
         ResultReturner.returnData(app, new Intent().putExtra("socket_output", "s1"), out -> {});
         assertTrue("Connect-phase ENOENT with dead server must suppress notification", notifications.isEmpty());
 
@@ -604,7 +603,7 @@ public class ResultReturnerTest {
         FakeLocalSocket refusedConnect = new FakeLocalSocket();
         refusedConnect.connectError = new IOException("Connection refused");
         ResultReturner.socketFactory = () -> refusedConnect;
-        ResultReturner.apiServerAliveChecker = (intent, log) -> null;
+        ResultReturner.apiServerAliveChecker = (ctx, intent, log) -> null;
         ResultReturner.returnData(app, new Intent().putExtra("socket_output", "s2"), out -> {});
         assertTrue("Connect-phase ECONNREFUSED with null alive state must suppress notification", notifications.isEmpty());
 
@@ -612,7 +611,7 @@ public class ResultReturnerTest {
         FakeLocalSocket enoentAlive = new FakeLocalSocket();
         enoentAlive.connectError = new IOException("No such file or directory");
         ResultReturner.socketFactory = () -> enoentAlive;
-        ResultReturner.apiServerAliveChecker = (intent, log) -> true;
+        ResultReturner.apiServerAliveChecker = (ctx, intent, log) -> true;
         ResultReturner.returnData(app, new Intent().putExtra("socket_output", "s3"), out -> {});
         assertEquals("Connect-phase ENOENT with alive server must notify", 1, notifications.size());
 
@@ -620,7 +619,7 @@ public class ResultReturnerTest {
         notifications.clear();
         FakeLocalSocket postConnect = new FakeLocalSocket();
         ResultReturner.socketFactory = () -> postConnect;
-        ResultReturner.apiServerAliveChecker = (intent, log) -> false;
+        ResultReturner.apiServerAliveChecker = (ctx, intent, log) -> false;
         ResultReturner.returnData(app, new Intent().putExtra("socket_output", "s4"), out -> {
             throw new IOException("Connection refused");
         });

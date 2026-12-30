@@ -4,11 +4,11 @@ import android.app.Activity;
 import android.view.View;
 
 import com.termux.app.TermuxActivity;
+import com.termux.app.TermuxActivityTestBridge;
 
 import org.junit.rules.ExternalResource;
 import org.robolectric.Robolectric;
 import org.robolectric.android.controller.ActivityController;
-import org.robolectric.util.ReflectionHelpers;
 
 import java.util.ArrayDeque;
 import java.util.Deque;
@@ -35,17 +35,11 @@ public final class TestActivities extends ExternalResource {
 
     /** Between onStart() and onStop(). */
     static void markStarted(TermuxActivity activity) {
-        setLifecycle(activity, "STARTED");
+        TermuxActivityTestBridge.markStarted(activity);
     }
 
     /** Between onStop() and onStart(). */
     static void markCreated(TermuxActivity activity) {
-        setLifecycle(activity, "CREATED");
-    }
-
-    @SuppressWarnings({"unchecked", "rawtypes"})
-    private static void setLifecycle(TermuxActivity activity, String name) {
-        Object current = ReflectionHelpers.getField(activity, "mLifecycle");
-        ReflectionHelpers.setField(activity, "mLifecycle", Enum.valueOf((Class) current.getClass(), name));
+        TermuxActivityTestBridge.markCreated(activity);
     }
 }

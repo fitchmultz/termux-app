@@ -18,7 +18,7 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 @RunWith(RobolectricTestRunner.class)
-@Config(sdk = 37, manifest = Config.NONE)
+@Config(sdk = 37)
 public class IntentUtilsTest {
     @Test public void malformedExtrasAndNullIntentsUseDefaults() {
         Intent broken = new Intent() {
@@ -111,6 +111,7 @@ public class IntentUtilsTest {
     }
 
     private static class VisitProbe implements Serializable {
+        private static final long serialVersionUID = 1L;
         private int visits;
 
         @Override public String toString() {
@@ -121,6 +122,7 @@ public class IntentUtilsTest {
     }
 
     private static class ThrowingDescription implements Serializable {
+        private static final long serialVersionUID = 1L;
         @Override public String toString() {
             throw new IllegalStateException("Cannot format value");
         }

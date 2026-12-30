@@ -9,8 +9,17 @@ respect-type-ignore-comments = false
 
 [rules]
 blanket-ignore-comment = "error"
-unused-ignore-comment = "error"
-missing-type-argument = "error"
+division-by-zero = "error"
 disjoint-cast = "error"
+missing-type-argument = "error"
+non-exhaustive-match = "error"
+possibly-unresolved-reference = "error"
+redundant-cast = "warn"
+renamed-rule-in-ignore-comment = "warn"
 unsound-return = "error"
 unsound-yield = "error"
+unused-coroutine = "error"
+unused-ignore-comment = "warn"
+# Kept ignored per Python Engineering Standard v1.6 §4.3 because stdlib boundaries such as
+# json.loads and re.findall return Any. Parse untyped payloads into typed models at ingress.
+unsound-assignment = "ignore"

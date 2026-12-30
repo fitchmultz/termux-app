@@ -1,6 +1,5 @@
 package com.termux.app.terminal;
 
-import android.annotation.SuppressLint;
 import android.app.AlertDialog;
 import android.graphics.Color;
 import android.graphics.Paint;
@@ -64,7 +63,6 @@ public class TermuxSessionsListViewController extends ArrayAdapter<TermuxSession
         return item == null ? null : item.getTerminalSession();
     }
 
-    @SuppressLint("SetTextI18n")
     @NonNull
     @Override
     public View getView(int position, View convertView, @NonNull ViewGroup parent) {
@@ -89,7 +87,7 @@ public class TermuxSessionsListViewController extends ArrayAdapter<TermuxSession
             row.position = boundPosition;
             row.name = name;
             row.title = title;
-            row.titleView.setText(session == null ? "null session" : sessionLabel(position, name, title));
+            row.titleView.setText(session == null ? mActivity.getString(R.string.session_null_label) : sessionLabel(position, name, title));
         }
 
         boolean running = session == null || session.isRunning();

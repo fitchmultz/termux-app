@@ -21,6 +21,7 @@ import java.io.IOException;
 import java.text.DateFormat;
 import java.text.SimpleDateFormat;
 import java.util.Date;
+import java.util.Locale;
 
 import static android.media.MediaRecorder.MEDIA_RECORDER_INFO_MAX_DURATION_REACHED;
 import static android.media.MediaRecorder.MEDIA_RECORDER_INFO_MAX_FILESIZE_REACHED;
@@ -120,7 +121,7 @@ public class MicRecorderAPI {
          */
         protected static void getMediaRecorder(MicRecorderService service) {
             cleanupMediaRecorder();
-            mediaRecorder = new MediaRecorder();
+            mediaRecorder = new MediaRecorder(service);
             mediaRecorder.setOnErrorListener(service);
             mediaRecorder.setOnInfoListener(service);
         }
@@ -187,7 +188,7 @@ public class MicRecorderAPI {
         }
 
         protected static String getDefaultRecordingFilename() {
-            DateFormat dateFormat = new SimpleDateFormat("yyyy-MM-dd_HH-mm-ss");
+            DateFormat dateFormat = new SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", Locale.US);
             Date date = new Date();
             return Environment.getExternalStorageDirectory().getAbsolutePath() + "/TermuxAudioRecording_" + dateFormat.format(date);
         }
@@ -245,7 +246,7 @@ public class MicRecorderAPI {
                 encoder_map.put("amr_wb", MediaRecorder.AudioEncoder.AMR_WB);
                 encoder_map.put("opus", MediaRecorder.AudioEncoder.OPUS);
 
-                Integer encoder = encoder_map.get(sencoder.toLowerCase());
+                Integer encoder = encoder_map.get(sencoder.toLowerCase(Locale.ROOT));
                 if (encoder == null)
                     encoder = MediaRecorder.AudioEncoder.AAC;
 

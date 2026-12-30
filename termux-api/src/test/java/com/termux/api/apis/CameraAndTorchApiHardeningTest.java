@@ -1,6 +1,9 @@
 package com.termux.api.apis;
 
+import android.Manifest;
 import android.app.Application;
+import android.content.BroadcastReceiver;
+import android.content.Context;
 import android.content.Intent;
 import android.hardware.camera2.CameraAccessException;
 import android.hardware.camera2.CameraCaptureSession;
@@ -10,6 +13,7 @@ import android.hardware.camera2.CameraManager;
 import android.hardware.camera2.CameraMetadata;
 import android.hardware.camera2.CaptureFailure;
 import android.hardware.camera2.CaptureRequest;
+import android.hardware.camera2.params.SessionConfiguration;
 import android.hardware.camera2.params.StreamConfigurationMap;
 import android.os.Handler;
 import android.os.Looper;
@@ -47,6 +51,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.Assert.*;
+import static org.robolectric.Shadows.shadowOf;
 
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 37, application = Application.class, shadows = {
@@ -57,6 +62,7 @@ public class CameraAndTorchApiHardeningTest {
     private final Application app = RuntimeEnvironment.getApplication();
 
     @Before public void resetCameraHal() {
+        shadowOf(app).grantPermissions(Manifest.permission.CAMERA);
         CameraHal.openFailure = false;
         CameraHal.disconnect = false;
         CameraHal.dropOpenCallback = false;
@@ -189,11 +195,12 @@ public class CameraAndTorchApiHardeningTest {
     public static class Output {
         static String stdout;
 
-        @Implementation protected static void returnData(Object context, Intent intent,
-                ResultReturner.ResultWriter writer) throws Exception {
+        @Implementation protected static void returnData(BroadcastReceiver receiver, Context context, Intent intent,
+                ResultReturner.ResultWriter writer, Runnable onFinished) throws Exception {
             StringWriter output = new StringWriter();
             if (writer != null) writer.writeResult(new PrintWriter(output));
             stdout = output.toString();
+            if (onFinished != null) onFinished.run();
         }
     }
 
@@ -244,13 +251,12 @@ public class CameraAndTorchApiHardeningTest {
         static boolean failConfiguration;
         static Surface previewSurface;
 
-        @Implementation @Override protected void createCaptureSession(List<Surface> outputs,
-                CameraCaptureSession.StateCallback callback, Handler handler) {
-            previewSurface = outputs.get(1);
+        @Implementation @Override protected void createCaptureSession(SessionConfiguration config) {
+            previewSurface = config.getOutputConfigurations().get(1).getSurface();
             CameraCaptureSession session = (CameraCaptureSession) Shadow.newInstanceOf(
                 "android.hardware.camera2.impl.CameraCaptureSessionImpl");
-            Handler target = handler == null ? new Handler(Looper.myLooper()) : handler;
-            target.post(() -> {
+            CameraCaptureSession.StateCallback callback = config.getStateCallback();
+            config.getExecutor().execute(() -> {
                 if (failConfiguration) callback.onConfigureFailed(session);
                 else callback.onConfigured(session);
             });

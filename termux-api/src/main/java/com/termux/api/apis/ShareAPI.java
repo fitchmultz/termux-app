@@ -61,7 +61,7 @@ public class ShareAPI {
 
         if (fileExtra == null) {
             // Read text to share from stdin.
-            ResultReturner.returnData(apiReceiver, intent, new ResultReturner.WithStringInput() {
+            ResultReturner.returnData(apiReceiver, context, intent, new ResultReturner.WithStringInput() {
                 @Override
                 protected boolean trimInput() {
                     return false;
@@ -96,7 +96,7 @@ public class ShareAPI {
             });
         } else {
             // Share specified file.
-            ResultReturner.returnData(apiReceiver, intent, out -> {
+            ResultReturner.returnData(apiReceiver, context, intent, out -> {
                 final File fileToShare = new File(fileExtra);
                 if (!(fileToShare.isFile() && fileToShare.canRead())) {
                     out.println("ERROR: Not a readable file: '" + fileToShare.getAbsolutePath() + "'");

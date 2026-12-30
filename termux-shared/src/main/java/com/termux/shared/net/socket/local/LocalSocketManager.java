@@ -37,15 +37,15 @@ public class LocalSocketManager {
     @NonNull protected final LocalSocketRunConfig mLocalSocketRunConfig;
 
     /** The {@link LocalServerSocket} for the {@link LocalSocketManager}. */
-    @NonNull protected final LocalServerSocket mServerSocket;
+    protected volatile LocalServerSocket mServerSocket;
 
     /** The {@link ILocalSocketManager} client for the {@link LocalSocketManager}. */
     @NonNull protected final ILocalSocketManager mLocalSocketManagerClient;
 
     /** The {@link Thread.UncaughtExceptionHandler} used for client thread started by {@link LocalSocketManager}. */
-    @NonNull protected final Thread.UncaughtExceptionHandler mLocalSocketManagerClientThreadUEH;
+    protected volatile Thread.UncaughtExceptionHandler mLocalSocketManagerClientThreadUEH;
 
-    /** Whether the {@link LocalServerSocket} managed by {@link LocalSocketManager} in running or not. */
+    // Whether the LocalServerSocket managed by LocalSocketManager is running or not.
     /**
      * Server lifecycle. A manager starts once and then either runs or is closed; its listener
      * thread cannot be started twice, so a closed server reports that instead of appearing to run.
@@ -64,9 +64,7 @@ public class LocalSocketManager {
     public LocalSocketManager(@NonNull Context context, @NonNull LocalSocketRunConfig localSocketRunConfig) {
         mContext = context.getApplicationContext();
         mLocalSocketRunConfig = localSocketRunConfig;
-        mServerSocket = new LocalServerSocket(this);
         mLocalSocketManagerClient = mLocalSocketRunConfig.getLocalSocketManagerClient();
-        mLocalSocketManagerClientThreadUEH = getLocalSocketManagerClientThreadUEHOrDefault();
     }
 
     /**
@@ -93,7 +91,7 @@ public class LocalSocketManager {
             }
         }
 
-        Error error = mServerSocket.start();
+        Error error = getServerSocket().start();
         if (error == null) mState = State.RUNNING;
         return error;
     }
@@ -106,7 +104,7 @@ public class LocalSocketManager {
             if (Logger.getLogLevel() >= Logger.LOG_LEVEL_DEBUG)
                 Logger.logDebugExtended(LOG_TAG, "stop\n" + mLocalSocketRunConfig);
             mState = State.CLOSED;
-            Error error = mServerSocket.stop();
+            Error error = getServerSocket().stop();
             mStopCleanupPending = (error != null);
             return error;
         }
@@ -415,12 +413,32 @@ public class LocalSocketManager {
 
     /** Get {@link #mServerSocket}. */
     public LocalServerSocket getServerSocket() {
-        return mServerSocket;
+        LocalServerSocket socket = mServerSocket;
+        if (socket == null) {
+            synchronized (this) {
+                socket = mServerSocket;
+                if (socket == null) {
+                    socket = new LocalServerSocket(this);
+                    mServerSocket = socket;
+                }
+            }
+        }
+        return socket;
     }
 
     /** Get {@link #mLocalSocketManagerClientThreadUEH}. */
     public Thread.UncaughtExceptionHandler getLocalSocketManagerClientThreadUEH() {
-        return mLocalSocketManagerClientThreadUEH;
+        Thread.UncaughtExceptionHandler handler = mLocalSocketManagerClientThreadUEH;
+        if (handler == null) {
+            synchronized (this) {
+                handler = mLocalSocketManagerClientThreadUEH;
+                if (handler == null) {
+                    handler = getLocalSocketManagerClientThreadUEHOrDefault();
+                    mLocalSocketManagerClientThreadUEH = handler;
+                }
+            }
+        }
+        return handler;
     }
 
     /**

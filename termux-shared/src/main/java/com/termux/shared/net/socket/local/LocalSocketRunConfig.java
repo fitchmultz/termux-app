@@ -15,6 +15,8 @@ import java.nio.charset.StandardCharsets;
  */
 public class LocalSocketRunConfig implements Serializable {
 
+    private static final long serialVersionUID = 1L;
+
     /** The {@link LocalSocketManager} title. */
     protected final String mTitle;
 
@@ -46,7 +48,7 @@ public class LocalSocketRunConfig implements Serializable {
     protected final boolean mAbstractNamespaceSocket;
 
     /** The {@link ILocalSocketManager} client for the {@link LocalSocketManager}. */
-    protected final ILocalSocketManager mLocalSocketManagerClient;
+    protected final transient ILocalSocketManager mLocalSocketManagerClient;
 
     /**
      * The {@link LocalServerSocket} file descriptor.

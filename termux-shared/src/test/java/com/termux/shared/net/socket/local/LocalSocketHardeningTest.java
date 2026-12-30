@@ -35,7 +35,7 @@ import java.util.function.Supplier;
 import static org.junit.Assert.*;
 
 @RunWith(RobolectricTestRunner.class)
-@Config(sdk = 37, manifest = Config.NONE, shadows = {
+@Config(sdk = 37, shadows = {
     LocalSocketHardeningTest.MockNativeSocket.class,
     LocalSocketHardeningTest.TestHostStat.class
 })

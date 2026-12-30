@@ -94,16 +94,16 @@ public class TermuxApiReceiver extends BroadcastReceiver {
                 MarkdownUtils.getMarkdownCodeForString(Logger.getMessageAndStackTraceString(message, t), true),
                 false, false, true);
 
-            ResultReturner.noteDone(this, intent);
+            ResultReturner.noteDone(this, context, intent);
         }
     }
 
-    private void returnJsonError(Intent intent, String errorMessage) {
-        returnJsonError(intent, errorMessage, null);
+    private void returnJsonError(Context context, Intent intent, String errorMessage) {
+        returnJsonError(context, intent, errorMessage, null);
     }
 
-    private void returnJsonError(Intent intent, String errorMessage, @Nullable Runnable onFinished) {
-        ResultReturner.returnData(this, intent, new ResultReturner.ResultJsonWriter() {
+    private void returnJsonError(Context context, Intent intent, String errorMessage, @Nullable Runnable onFinished) {
+        ResultReturner.returnData(this, context, intent, new ResultReturner.ResultJsonWriter() {
             @Override
             public void writeJson(JsonWriter out) throws Exception {
                 out.beginObject().name("error").value(errorMessage).endObject();
@@ -124,7 +124,7 @@ public class TermuxApiReceiver extends BroadcastReceiver {
         String apiMethod = intent.getStringExtra("api_method");
         if (apiMethod == null || apiMethod.isEmpty()) {
             Logger.logError(LOG_TAG, "Missing 'api_method' extra");
-            returnJsonError(intent, "Missing 'api_method' extra");
+            returnJsonError(context, intent, "Missing 'api_method' extra");
             return;
         }
 
@@ -142,7 +142,7 @@ public class TermuxApiReceiver extends BroadcastReceiver {
                     Intent settingsIntent = new Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS,
                         Uri.parse("package:" + context.getPackageName()));
                     settingsIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                    returnJsonError(intent, "Please grant the following permission to use this command: "
+                    returnJsonError(context, intent, "Please grant the following permission to use this command: "
                         + Manifest.permission.WRITE_SETTINGS, () -> runOnMainLooper(() -> {
                         Toast.makeText(appContext, "Please enable permission for Termux:API", Toast.LENGTH_LONG).show();
                         appContext.startActivity(settingsIntent);
@@ -195,7 +195,7 @@ public class TermuxApiReceiver extends BroadcastReceiver {
                 JobSchedulerAPI.onReceive(this, context, intent);
                 break;
             case "Keystore":
-                KeystoreAPI.onReceive(this, intent);
+                KeystoreAPI.onReceive(this, context, intent);
                 break;
             case "Location":
                 if (TermuxApiPermissionActivity.checkAndRequestPermissions(this, context, intent, Manifest.permission.ACCESS_FINE_LOCATION)) {
@@ -225,7 +225,7 @@ public class TermuxApiReceiver extends BroadcastReceiver {
                     Context appContext = context.getApplicationContext();
                     Intent settingsIntent = new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                    returnJsonError(intent, "Please give Termux:API Notification Access", () -> runOnMainLooper(() -> {
+                    returnJsonError(context, intent, "Please give Termux:API Notification Access", () -> runOnMainLooper(() -> {
                         Toast.makeText(appContext, "Please give Termux:API Notification Access", Toast.LENGTH_LONG).show();
                         appContext.startActivity(settingsIntent);
                     }));
@@ -321,7 +321,7 @@ public class TermuxApiReceiver extends BroadcastReceiver {
                 break;
             default:
                 Logger.logError(LOG_TAG, "Unrecognized 'api_method' extra: '" + apiMethod + "'");
-                returnJsonError(intent, "Unrecognized 'api_method' extra: '" + apiMethod + "'");
+                returnJsonError(context, intent, "Unrecognized 'api_method' extra: '" + apiMethod + "'");
                 break;
         }
     }

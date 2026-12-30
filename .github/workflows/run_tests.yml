@@ -58,6 +58,12 @@ jobs:
         with:
           packages: gnupg ca-certificates git curl unzip binutils dpkg gpgv gzip xz-utils zip jq make file libstdc++6 libc6-dev clang-22 clang-format-22 libclang-rt-22-dev
 
+      - name: Ensure git metadata is present for tracked files and source provenance
+        if: ${{ steps.prepare.outputs.git_present_before != 'true' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
       - name: Set up pinned Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -68,7 +74,7 @@ jobs:
           set -euo pipefail
           tools_dir="$FOLD_CI_WORK/quality-tools"
           mkdir -p "$tools_dir/bin"
-          curl_args=(--disable --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --retry 3)
+          curl_args=(--disable --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --retry 3 --connect-timeout 15 --max-time 60)
 
           install_tarball() {
             local url="$1" sha="$2" name="$3" bin_rel="$4"
@@ -137,30 +143,35 @@ jobs:
       - name: Run Python, JavaScript, Shell, Workflow, and C/C++ format checks
         run: |
           set -euo pipefail
+          # Checkout's temporary Git configuration does not persist into this container step.
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
           ruff check .
           ruff format --check .
           ty check --error-on-warning --output-format concise
-          shellcheck \
-            .github/actions/prepare-fold-container/prepare.sh \
-            tools/ci/check-static-profile.sh \
-            tools/ci/local-verify.sh \
-            tools/ci/restore-robolectric-seed.sh \
-            tools/ci/verify-release-apk.sh \
-            tools/bootstrap/lsof/build.sh \
-            gradlew \
-            termux-shared/src/main/res/raw/apt_info_script.sh
+          command -v shellcheck >/dev/null
+          git ls-files --deduplicate -z -- '*.sh' gradlew | xargs -0 shellcheck --
           actionlint -config-file .github/actionlint.yaml -shellcheck "$(command -v shellcheck)" .github/workflows/*.yml
           clang-format-22 --dry-run --Werror \
-            tools/ci/jni_cleanup_harness.c \
+            terminal-emulator/src/main/jni/termux.c \
+            terminal-emulator/src/main/jni/termux_jni.h \
+            terminal-emulator/src/main/jni/compat_c23.h \
+            termux-shared/src/main/cpp/local-socket.cpp \
+            termux-shared/src/main/cpp/local-socket-core.cpp \
+            termux-shared/src/main/cpp/local-socket-core.h \
             termux-shared/src/test/cpp/local-socket-test.cpp \
-            termux-shared/src/test/cpp/android/log.h
-          (cd tools/ci && npm ci --ignore-scripts && npm run check)
+            termux-shared/src/test/cpp/android/log.h \
+            tools/ci/jni_cleanup_harness_test.c
+          (cd tools/ci && npm ci --ignore-scripts && npm run check && npm run audit)
+          sh tools/check-size.sh --root .
+          sh tools/ci/check-java-size.sh --root .
+          node tools/ci/check-waivers.mjs --root . --probe
+          python3 -I -B tools/ci/check_action_pins.py
 
       - name: Static profile and bootstrap runner checks
         run: |
           set -euo pipefail
           env_out="$(bash tools/ci/check-static-profile.sh --print-env)"
-          python3 -B -m unittest discover -s tools/ci -p 'test_*.py'
+          python3 -B -W error -m unittest discover -s tools/ci -p 'test_*.py'
           value() { awk -F= -v key="$1" '$1 == key {print substr($0, index($0, "=") + 1); exit}' <<<"$env_out"; }
           {
             printf 'FOLD_VERSION_NAME=%s\n' "$(value versionName)"
@@ -174,19 +185,7 @@ jobs:
           java-version: ${{ env.JDK_VERSION }}
           check-latest: true
 
-      - name: Check native socket ownership and buffer boundaries on Linux
-        run: python3 tools/ci/check-local-sockets.py
-
-      - name: Check JNI cleanup failure paths on host
-        run: python3 tools/ci/check-jni-cleanup.py --sanitizers require
-
       # Stage 2: Android qualification.
-      - name: Ensure git metadata is present for source provenance
-        if: ${{ steps.prepare.outputs.git_present_before != 'true' }}
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
       - name: Install pinned Android SDK
         uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
         with:
@@ -194,19 +193,25 @@ jobs:
           accept-android-sdk-licenses: false # These tools no longer support the legacy --licenses handshake.
           packages: ${{ env.ANDROID_SDK_PACKAGES }}
 
+      - name: Check native socket ownership and buffers (Linux and Android analyzer)
+        run: python3 tools/ci/check-local-sockets.py
+
+      - name: Check JNI cleanup failure paths (Linux and Android analyzer)
+        run: python3 tools/ci/check-jni-cleanup.py --sanitizers require
+
       - name: Validate wrapper and restore Gradle state
         uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
 
       - name: Prepare optional verified Robolectric test seed
         run: bash tools/ci/restore-robolectric-seed.sh
 
-      - name: Run unit tests and compile unsigned release APK
+      - name: Run unit tests and Android lint, and compile unsigned release APK
         run: |
           set -euo pipefail
           SOURCE_DATE_EPOCH="$(git -c safe.directory="$GITHUB_WORKSPACE" log -1 --format=%ct)"
           export SOURCE_DATE_EPOCH
           ./gradlew --no-daemon --build-cache --init-script tools/ci/robolectric-seed.init.gradle \
-            testDebugUnitTest :app:assembleRelease
+            testDebugUnitTest lintDebug :app:assembleRelease
 
       - name: Verify unsigned release APK
         run: |

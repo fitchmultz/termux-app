@@ -36,7 +36,7 @@ public class CallLogAPI {
         int requestedLimit = intent.getIntExtra("limit", DEFAULT_LIMIT);
         final int limit = requestedLimit < 0 ? DEFAULT_LIMIT : requestedLimit;
 
-        ResultReturner.returnData(apiReceiver != null ? apiReceiver : context, intent, new ResultReturner.ResultJsonWriter() {
+        ResultReturner.returnData(apiReceiver, context, intent, new ResultReturner.ResultJsonWriter() {
             public void writeJson(JsonWriter out) throws Exception {
                 getCallLogs(context, out, offset, limit);
             }

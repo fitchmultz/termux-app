@@ -1,6 +1,7 @@
 package com.termux.api.activities;
 
 import android.app.Activity;
+import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
@@ -32,7 +33,7 @@ public class TermuxApiPermissionActivity extends Activity {
      * @return if all permissions were already granted
      */
     public static boolean checkAndRequestPermissions(Context context, Intent intent, String... permissions) {
-        return checkAndRequestPermissions(context, context, intent, permissions);
+        return checkAndRequestPermissions(null, context, intent, permissions);
     }
 
     /**
@@ -42,7 +43,7 @@ public class TermuxApiPermissionActivity extends Activity {
      *
      * @return if all permissions were already granted
      */
-    public static boolean checkAndRequestPermissions(@Nullable Object resultOwner, Context context, Intent intent, String... permissions) {
+    public static boolean checkAndRequestPermissions(@Nullable BroadcastReceiver resultOwner, Context context, Intent intent, String... permissions) {
         final ArrayList<String> permissionsToRequest = new ArrayList<>();
         for (String permission : permissions) {
             if (context.checkSelfPermission(permission) != PackageManager.PERMISSION_GRANTED) {
@@ -53,7 +54,7 @@ public class TermuxApiPermissionActivity extends Activity {
         if (permissionsToRequest.isEmpty()) {
             return true;
         } else {
-            ResultReturner.returnData(resultOwner != null ? resultOwner : context, intent, new ResultReturner.ResultJsonWriter() {
+            ResultReturner.returnData(resultOwner, context, intent, new ResultReturner.ResultJsonWriter() {
                 @Override
                 public void writeJson(JsonWriter out) throws Exception {
                     String errorMessage = "Please grant the following permission"

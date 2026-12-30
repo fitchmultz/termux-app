@@ -421,7 +421,8 @@ public final class PiSelectionResolver {
 
     private static String queryInbox(Lookup lookup, String path, byte[] request) throws IOException, ErrnoException {
         if (!validInbox(path, Os.getuid(), Os::lstat)) return null;
-        try (LocalSocket socket = new LocalSocket()) {
+        LocalSocket socket = new LocalSocket();
+        try {
             lookup.onCancel(() -> {
                 try { socket.shutdownInput(); } catch (IOException ignored) {}
                 try { socket.close(); } catch (IOException ignored) {}
@@ -431,6 +432,7 @@ public final class PiSelectionResolver {
             return exchange(socket.getInputStream(), socket.getOutputStream(), request);
         } finally {
             lookup.clearCancel();
+            try { socket.close(); } catch (IOException ignored) {}
         }
     }
 

@@ -1,0 +1,12 @@
+# Generated, vendored, and frozen artifacts (synchronized with .gitattributes)
+/gradlew
+/gradlew.bat
+/gradle/wrapper/gradle-wrapper.jar
+/tools/bootstrap/bootstrap.lock.json
+/tools/bootstrap/bootstrap.lock.InRelease
+/tools/ci/package-lock.json
+/app/src/test/resources/pi-iterm2-preview.ansi
+/app/src/test/resources/pi-kitty-preview.ansi
+/app/src/main/baseline-prof.txt
+/termux-api/src/main/res/drawable/ic_*.xml
+/site/assets/sponsors/*.png

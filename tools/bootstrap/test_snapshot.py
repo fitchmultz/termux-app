@@ -1,5 +1,7 @@
 """Snapshot transport regressions; every curl invocation is mocked, never live."""
 
+from __future__ import annotations
+
 import hashlib
 import io
 import json
@@ -42,11 +44,11 @@ class SnapshotTransportTests(unittest.TestCase):
         }
         self.backport_path = self.root / "lsof/backport.json"
         self.backport_path.parent.mkdir()
-        self.backport_path.write_text(json.dumps(self.backport))
+        self.backport_path.write_text(json.dumps(self.backport), encoding="utf-8")
         release = b"fixture signed-index envelope\n"
         packages = b"fixture Packages index\n"
         self.profile.write_text(
-            json.dumps({"sources": {"generator": self.source_hash}})
+            json.dumps({"sources": {"generator": self.source_hash}}), encoding="utf-8"
         )
         self.lock.with_suffix(".InRelease").write_bytes(release)
         self.lock.write_text(
@@ -67,7 +69,8 @@ class SnapshotTransportTests(unittest.TestCase):
                         "index_sha256": hashlib.sha256(packages).hexdigest(),
                     },
                 }
-            )
+            ),
+            encoding="utf-8",
         )
         self.members = {
             "inputs/" + self.source_hash: self.source,
@@ -102,7 +105,7 @@ class SnapshotTransportTests(unittest.TestCase):
         self.digest = hashlib.sha256(self.payload).hexdigest()
         self.archive_name = f"bootstrap-inputs-{self.digest}.tar"
         (self.root / "snapshots.json").write_text(
-            json.dumps({s.sha(self.lock): self.digest})
+            json.dumps({s.sha(self.lock): self.digest}), encoding="utf-8"
         )
 
     def metadata(self):
@@ -336,7 +339,7 @@ class SnapshotTransportTests(unittest.TestCase):
         self.archives.mkdir()
         recorded = s.sha(output)
         (self.root / "snapshots.json").write_text(
-            json.dumps({s.sha(self.lock): recorded})
+            json.dumps({s.sha(self.lock): recorded}), encoding="utf-8"
         )
         output.rename(self.archives / f"bootstrap-inputs-{recorded}.tar")
         (self.cache / self.package_hash).unlink()
@@ -438,6 +441,83 @@ class SnapshotTransportTests(unittest.TestCase):
         ):
             s.write_archive(output, {"input": source}, {"input": self.source_hash})
         self.assertEqual(set(self.root.iterdir()), before)
+
+    def test_ingress_parsers_reject_malformed_snapshot_json(self):
+        valid_lock = json.loads(self.lock.read_text(encoding="utf-8"))
+        for label, bad_raw, pattern in (
+            ("not_dict", [], "JSON object"),
+            (
+                "bad_profile_sha",
+                {**valid_lock, "profile_sha256": "short"},
+                "profile_sha256",
+            ),
+            ("bad_provenance", {**valid_lock, "provenance": []}, "provenance"),
+            ("empty_packages", {**valid_lock, "packages": []}, "nonempty list"),
+            ("non_dict_pkg", {**valid_lock, "packages": [123]}, "must be an object"),
+            (
+                "bad_pkg_size",
+                {
+                    **valid_lock,
+                    "packages": [{**valid_lock["packages"][0], "Size": "0"}],
+                },
+                "Size",
+            ),
+            (
+                "bad_pkg_sha",
+                {
+                    **valid_lock,
+                    "packages": [{**valid_lock["packages"][0], "SHA256": "xyz"}],
+                },
+                "SHA-256",
+            ),
+        ):
+            with (
+                self.subTest(lock_case=label),
+                self.assertRaisesRegex(ValueError, pattern),
+            ):
+                s.parse_snapshot_lock(bad_raw)
+
+        for label, bad_raw, pattern in (
+            ("profile_not_dict", [], "JSON object"),
+            ("profile_empty_sources", {"sources": {}}, "nonempty"),
+            ("profile_bad_digest", {"sources": {"a": "bad"}}, "SHA-256"),
+        ):
+            with (
+                self.subTest(profile_case=label),
+                self.assertRaisesRegex(ValueError, pattern),
+            ):
+                s.parse_snapshot_profile(bad_raw)
+
+        for label, bad_raw, pattern in (
+            ("backport_not_dict", [], "JSON object"),
+            (
+                "backport_bad_url",
+                {**self.backport, "url": "http://example.invalid/a.deb"},
+                "url",
+            ),
+            (
+                "backport_bad_filename",
+                {**self.backport, "filename": "pool/../evil.deb"},
+                "filename",
+            ),
+            ("backport_bad_size", {**self.backport, "size": "0"}, "size"),
+        ):
+            with (
+                self.subTest(backport_case=label),
+                self.assertRaisesRegex(ValueError, pattern),
+            ):
+                s.parse_snapshot_backport(bad_raw)
+
+        for label, bad_raw, pattern in (
+            ("manifest_not_dict", [], "Invalid snapshot manifest"),
+            ("manifest_bad_key", {"not-a-sha": "a" * 64}, "key SHA-256"),
+            ("manifest_bad_val", {"a" * 64: "not-a-sha"}, "Invalid snapshot SHA-256"),
+        ):
+            with (
+                self.subTest(manifest_case=label),
+                self.assertRaisesRegex(ValueError, pattern),
+            ):
+                s.parse_snapshot_manifest(bad_raw)
 
 
 if __name__ == "__main__":

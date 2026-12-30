@@ -79,19 +79,19 @@ public class JobSchedulerAPI {
         final boolean cancelAll = intent.getBooleanExtra("cancel_all", false);
 
         if (pending) {
-            ResultReturner.returnData(apiReceiver, intent, out -> {
+            ResultReturner.returnData(apiReceiver, context, intent, out -> {
                 runDisplayPendingJobsAction(context, out);
             });
         } else if (cancelAll) {
-            ResultReturner.returnData(apiReceiver, intent, out -> {
+            ResultReturner.returnData(apiReceiver, context, intent, out -> {
                 runCancelAllJobsAction(context, out);
             });
         } else if (cancel) {
-            ResultReturner.returnData(apiReceiver, intent, out -> {
+            ResultReturner.returnData(apiReceiver, context, intent, out -> {
                 runCancelJobAction(context, intent, out);
             });
         } else {
-            ResultReturner.returnData(apiReceiver, intent, out -> {
+            ResultReturner.returnData(apiReceiver, context, intent, out -> {
                 runScheduleJobAction(context, intent, out);
             });
         }
@@ -131,10 +131,9 @@ public class JobSchedulerAPI {
                 return;
             }
             // The CLI defaults to observing descendants, and callers can disable it with false or 0.
-            @SuppressWarnings("deprecation")
-            Object flag = intent.getExtras().get("trigger_content_flag");
-            int flags = Boolean.FALSE.equals(flag) || Integer.valueOf(0).equals(flag)
-                ? 0 : FLAG_NOTIFY_FOR_DESCENDANTS;
+            boolean disabled = !intent.getBooleanExtra("trigger_content_flag", true)
+                || intent.getIntExtra("trigger_content_flag", 1) == 0;
+            int flags = disabled ? 0 : FLAG_NOTIFY_FOR_DESCENDANTS;
             contentTrigger = new JobInfo.TriggerContentUri(uri, flags);
         }
 

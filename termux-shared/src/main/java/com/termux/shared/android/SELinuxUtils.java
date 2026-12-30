@@ -27,6 +27,7 @@ public class SELinuxUtils {
         ReflectionUtils.bypassHiddenAPIReflectionRestrictions();
         String methodName = "getContext";
         try {
+            // Android has no public API for the current process's SELinux context.
             @SuppressLint("PrivateApi") Class<?> clazz = Class.forName(ANDROID_OS_SELINUX_CLASS);
             Method method = ReflectionUtils.getDeclaredMethod(clazz, methodName);
             if (method == null) {
@@ -53,6 +54,7 @@ public class SELinuxUtils {
         ReflectionUtils.bypassHiddenAPIReflectionRestrictions();
         String methodName = "getPidContext";
         try {
+            // Android has no public API for a PID's SELinux context.
             @SuppressLint("PrivateApi") Class<?> clazz = Class.forName(ANDROID_OS_SELINUX_CLASS);
             Method method = ReflectionUtils.getDeclaredMethod(clazz, methodName, int.class);
             if (method == null) {
@@ -79,6 +81,7 @@ public class SELinuxUtils {
         ReflectionUtils.bypassHiddenAPIReflectionRestrictions();
         String methodName = "getFileContext";
         try {
+            // Android has no public API for a file's SELinux context.
             @SuppressLint("PrivateApi") Class<?> clazz = Class.forName(ANDROID_OS_SELINUX_CLASS);
             Method method = ReflectionUtils.getDeclaredMethod(clazz, methodName, String.class);
             if (method == null) {

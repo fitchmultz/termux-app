@@ -28,7 +28,7 @@ import java.util.function.Supplier;
 import static org.junit.Assert.*;
 
 @RunWith(RobolectricTestRunner.class)
-@Config(sdk = 37, manifest = Config.NONE, shadows = LocalServerSocketTest.NativeSocket.class)
+@Config(sdk = 37, shadows = LocalServerSocketTest.NativeSocket.class)
 public class LocalServerSocketTest {
     private final CountDownLatch failed = new CountDownLatch(1);
     private final AtomicReference<Throwable> uncaught = new AtomicReference<>();

@@ -31,7 +31,7 @@ import java.nio.file.Path;
 import static org.junit.Assert.*;
 
 @RunWith(RobolectricTestRunner.class)
-@Config(sdk = 37, manifest = Config.NONE)
+@Config(sdk = 37)
 public class ReportActivityTest {
     private static final String EXTRA_PREFIX = ReportActivity.class.getCanonicalName() + ".EXTRA_REPORT_INFO_OBJECT";
     private static final String REPORT_PATH = EXTRA_PREFIX + "_FILE_PATH";
@@ -95,6 +95,7 @@ public class ReportActivityTest {
 
     @Test public void unserializableReportDoesNotCreateAnIntent() {
         ReportInfo report = new ReportInfo("test", "activity test", "Broken report") {
+            private static final long serialVersionUID = 1L;
             private final Object unserializable = new Object();
         };
         var result = ReportActivity.newInstance(RuntimeEnvironment.getApplication(), report);
@@ -114,10 +115,11 @@ public class ReportActivityTest {
 
         @Override public void setContentView(int resource) {
             reportView = new RecyclerView(this);
+            reportView.setId(R.id.recycler_view);
         }
 
         @Override public <T extends View> T findViewById(int id) {
-            return id == R.id.recycler_view ? (T) reportView : null;
+            return id == R.id.recycler_view && reportView != null ? reportView.findViewById(id) : null;
         }
 
         @Override public ActionBar getSupportActionBar() { return null; }

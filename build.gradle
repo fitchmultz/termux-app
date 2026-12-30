@@ -21,3 +21,14 @@ buildscript {
         classpath "org.jetbrains.kotlin:kotlin-gradle-plugin:2.5.0"
     }
 }
+
+subprojects {
+    tasks.withType(JavaCompile).configureEach {
+        def isUnitTest = name.endsWith("UnitTestJavaWithJavac")
+        options.compilerArgs.addAll(
+            isUnitTest
+                ? ["-Xlint:all", "-Xlint:-classfile", "-Werror"]
+                : ["-Xlint:all", "-Werror"]
+        )
+    }
+}

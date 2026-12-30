@@ -17,6 +17,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.Executor;
@@ -488,7 +489,7 @@ public class SocketListener {
         Matcher m = EXTRA_BOOLEAN.matcher(cmdline);
         while (m.find()) {
             String value = m.group(2);
-            value = value != null ? value.toLowerCase() : null;
+            value = value != null ? value.toLowerCase(Locale.ROOT) : null;
             Boolean arg = null;
 
             if ("true".equals(value) || "t".equals(value)) {

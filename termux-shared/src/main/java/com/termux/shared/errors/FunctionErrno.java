@@ -1,7 +1,7 @@
 package com.termux.shared.errors;
 
 /** The {@link Class} that defines function error messages and codes. */
-public class FunctionErrno extends Errno {
+public class FunctionErrno {
 
     public static final String TYPE = "Function Error";
 
@@ -14,9 +14,5 @@ public class FunctionErrno extends Errno {
     public static final Errno ERRNO_INVALID_PARAMETER = new Errno(TYPE, 104, "The %1$s parameter passed to \"%2$s\" is invalid.\"%3$s\"");
     public static final Errno ERRNO_PARAMETER_NOT_INSTANCE_OF = new Errno(TYPE, 105, "The %1$s parameter passed to \"%2$s\" is not an instance of %3$s.");
 
-
-    FunctionErrno(final String type, final int code, final String message) {
-        super(type, code, message);
-    }
 
 }

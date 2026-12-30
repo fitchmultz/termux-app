@@ -105,8 +105,10 @@ public class TermuxCrashUtilsTest {
 
     @Test
     public void zeroByteCrashLogIsDeletedWithoutWipingGoodBackup() throws Exception {
-        File crashLog = new File(tempFolder.getRoot(), "crash_log.md");
-        File backupLog = new File(tempFolder.getRoot(), "crash_log_backup.md");
+        // Secure deletion rejects symlinked ancestors, including macOS's /var temp-directory alias.
+        File directory = tempFolder.getRoot().getCanonicalFile();
+        File crashLog = new File(directory, "crash_log.md");
+        File backupLog = new File(directory, "crash_log_backup.md");
         Files.writeString(crashLog.toPath(), "", StandardCharsets.UTF_8);
         Files.writeString(backupLog.toPath(), "GOOD_PREVIOUS_CRASH_BACKUP", StandardCharsets.UTF_8);
 

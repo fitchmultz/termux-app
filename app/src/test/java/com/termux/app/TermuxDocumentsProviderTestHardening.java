@@ -55,6 +55,7 @@ public class TermuxDocumentsProviderTestHardening {
         Path fifo = home.resolve("pipe.png");
         assertEquals(0, new ProcessBuilder("mkfifo", fifo.toString()).start().waitFor());
         try (var open = FileChannel.open(fifo, READ, WRITE)) {
+            assertTrue(open.isOpen());
             for (Path path : new Path[]{directory, fifo}) {
                 assertThrows(FileNotFoundException.class, () -> provider.openDocument(path.toString(), "r", null));
                 assertThrows(FileNotFoundException.class,

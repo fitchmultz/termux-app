@@ -1,18 +1,27 @@
 // Linux socket boundary tests. JNI values use a small table, not an Android VM.
-#include <cassert>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
 #include <fstream>
 #include <future>
 #include <iostream>
-#include <new>
+#include <limits>
 #include <string>
 #include <thread>
 #include <vector>
-#include <linux/sockios.h>
 #include <sys/syscall.h>
 #include <unistd.h>
+
+[[noreturn]] static void checkFailed(const char *expression, int line) {
+    std::cerr << "FAIL line " << line << ": " << expression << '\n';
+    std::abort();
+}
+#define CHECK(expr)                       \
+    do {                                  \
+        if (!(expr))                      \
+            checkFailed(#expr, __LINE__); \
+    } while (false)
 
 static std::promise<void> *firstReadCompleted;
 static std::atomic<bool> observedFirstRead;
@@ -24,22 +33,13 @@ static ssize_t observedRead(int fd, void *buffer, size_t length) {
     return count;
 }
 
-// Simulate an allocation failure during deadline handling while the array is borrowed.
-static thread_local bool failDeadlineCheck;
-static int checkedClockGettime(clockid_t id, timespec *value) {
-    if (failDeadlineCheck)
-        throw std::bad_alloc();
-    return ::clock_gettime(id, value);
-}
-
 #ifndef LOCAL_SOCKET_SOURCE
 #define LOCAL_SOCKET_SOURCE "../../main/cpp/local-socket.cpp"
 #endif
 #define read observedRead
-#define clock_gettime checkedClockGettime
-#include LOCAL_SOCKET_SOURCE
-#undef clock_gettime
+#include "../../main/cpp/local-socket-core.cpp"
 #undef read
+#include LOCAL_SOCKET_SOURCE
 
 struct ByteArray {
     std::vector<jbyte> bytes;
@@ -56,6 +56,14 @@ thread_local NativeResult result;
 
 static thread_local bool lookupException;
 static thread_local bool failNewObject;
+static thread_local bool failBorrow;
+static thread_local bool failStringLength;
+static thread_local bool failStringChars;
+static thread_local int stringReleases;
+static thread_local int failIntField;
+static thread_local int intFieldWrites;
+static thread_local std::array<jint, 3> peerIdsWritten;
+static thread_local int peerStringsWritten;
 static int methodLookups;
 static int fieldLookups;
 static std::atomic<int> newStringCalls;
@@ -90,8 +98,7 @@ static jstring JNICALL newString(JNIEnv *, const jchar *unicode, jsize len) {
 static void JNICALL deleteLocalRef(JNIEnv *, jobject ref) {
     if (ref != nullptr) {
         int prev = liveLocalRefs.fetch_sub(1);
-        (void)prev;
-        assert(prev > 0);
+        CHECK(prev > 0);
     }
 }
 static jobject JNICALL newObjectV(JNIEnv *, jclass, jmethodID, va_list arguments) {
@@ -106,6 +113,8 @@ static jobject JNICALL newObjectV(JNIEnv *, jclass, jmethodID, va_list arguments
 static jbyte *JNICALL getByteArrayElements(JNIEnv *, jbyteArray array, jboolean *) {
     auto *buffer = reinterpret_cast<ByteArray *>(array);
     buffer->releaseMode = -1;
+    if (failBorrow)
+        lookupException = true;
     return buffer->bytes.data();
 }
 static jsize JNICALL getArrayLength(JNIEnv *, jarray array) {
@@ -113,8 +122,9 @@ static jsize JNICALL getArrayLength(JNIEnv *, jarray array) {
 }
 static void JNICALL releaseByteArrayElements(JNIEnv *, jbyteArray array, jbyte *data, jint mode) {
     auto *buffer = reinterpret_cast<ByteArray *>(array);
-    assert(buffer->releaseMode == -1 && data == buffer->bytes.data());
+    CHECK(buffer->releaseMode == -1 && data == buffer->bytes.data());
     buffer->releaseMode = mode;
+    errno = EDOM; // JNI cleanup must not clobber the syscall failure in JniResult.
 }
 
 static JNIEnv environment() {
@@ -132,15 +142,32 @@ static JNIEnv environment() {
         };
         table.DeleteGlobalRef = [](JNIEnv *, jobject) {};
         table.DeleteLocalRef = deleteLocalRef;
-        table.ExceptionOccurred = [](JNIEnv *) -> jthrowable {
-            if (!lookupException)
-                return nullptr;
-            ++liveLocalRefs;
-            return reinterpret_cast<jthrowable>(1);
-        };
-        table.Throw = [](JNIEnv *, jthrowable) -> jint {
-            lookupException = true;
+        table.EnsureLocalCapacity = [](JNIEnv *, jint) -> jint {
+            CHECK(!lookupException);
             return JNI_OK;
+        };
+        table.GetStringLength = [](JNIEnv *, jstring) -> jsize {
+            CHECK(!lookupException);
+            lookupException = failStringLength;
+            return 1;
+        };
+        table.GetStringChars = [](JNIEnv *, jstring, jboolean *) -> const jchar * {
+            CHECK(!lookupException);
+            lookupException = failStringChars;
+            static constexpr jchar title = 'T';
+            return &title;
+        };
+        table.ReleaseStringChars = [](JNIEnv *, jstring, const jchar *) { ++stringReleases; };
+        table.SetIntField = [](JNIEnv *, jobject, jfieldID, jint value) {
+            CHECK(!lookupException);
+            CHECK(intFieldWrites < static_cast<int>(peerIdsWritten.size()));
+            peerIdsWritten[static_cast<std::size_t>(intFieldWrites)] = value;
+            if (++intFieldWrites == failIntField)
+                lookupException = true;
+        };
+        table.SetObjectField = [](JNIEnv *, jobject, jfieldID, jobject value) {
+            CHECK(!lookupException && value != nullptr && !lastNewString.empty());
+            ++peerStringsWritten;
         };
         table.ThrowNew = [](JNIEnv *, jclass, const char *) -> jint {
             lookupException = true;
@@ -201,9 +228,9 @@ static void closeWakesBlockedAccept() {
                     reinterpret_cast<jbyte *>(address.sun_path) + name.size() + 1}};
     Java_com_termux_shared_net_socket_local_LocalSocketManager_createServerSocketNative(
         &env, nullptr, nullptr, reinterpret_cast<jbyteArray>(&path), 1);
-    assert(result.retval == 0);
+    CHECK(result.retval == 0);
     int server = result.data;
-    assert((fcntl(server, F_GETFD) & FD_CLOEXEC) == FD_CLOEXEC);
+    CHECK((fcntl(server, F_GETFD) & FD_CLOEXEC) == FD_CLOEXEC);
     std::promise<pid_t> listenerTid;
     auto tid = listenerTid.get_future();
     auto accepted = std::async(std::launch::async, [&] {
@@ -213,18 +240,18 @@ static void closeWakesBlockedAccept() {
             &listenerEnv, nullptr, nullptr, server);
         return result;
     });
-    assert(tid.wait_for(std::chrono::seconds(1)) == std::future_status::ready);
-    assert(waitForBlockedAccept(tid.get(), server));
+    CHECK(tid.wait_for(std::chrono::seconds(1)) == std::future_status::ready);
+    CHECK(waitForBlockedAccept(tid.get(), server));
     Java_com_termux_shared_net_socket_local_LocalSocketManager_closeSocketNative(&env, nullptr,
                                                                                  nullptr, server);
-    assert(result.retval == 0);
+    CHECK(result.retval == 0);
     bool stopped = accepted.wait_for(std::chrono::seconds(1)) == std::future_status::ready;
     if (!stopped) {
         // Let the baseline's leaked accept finish, so a failing test leaves no blocked worker.
         int client = socket(AF_UNIX, SOCK_STREAM, 0);
         socklen_t exactLen =
             static_cast<socklen_t>(offsetof(sockaddr_un, sun_path) + name.size() + 1);
-        assert(connect(client, reinterpret_cast<sockaddr *>(&address), exactLen) == 0);
+        CHECK(connect(client, reinterpret_cast<sockaddr *>(&address), exactLen) == 0);
         close(client);
     }
     NativeResult acceptResult = accepted.get();
@@ -239,9 +266,9 @@ static void closeWakesBlockedAccept() {
 
 static void fragmentedReadStaysWithinArray() {
     int sockets[2];
-    assert(socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) == 0);
+    CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) == 0);
     ByteArray output{std::vector<jbyte>(8)};
-    assert(write(sockets[1], "A", 1) == 1);
+    CHECK(write(sockets[1], "A", 1) == 1);
     std::promise<void> firstFragment;
     firstReadCompleted = &firstFragment;
     observedFirstRead = false;
@@ -254,19 +281,19 @@ static void fragmentedReadStaysWithinArray() {
     });
     // Observe completion, not queue emptiness: recv can still copy newly arriving data before
     // returning.
-    assert(firstFragment.get_future().wait_for(std::chrono::seconds(1)) ==
-           std::future_status::ready);
-    assert(write(sockets[1], "BCDEFGHI", 8) == 8);
+    CHECK(firstFragment.get_future().wait_for(std::chrono::seconds(1)) ==
+          std::future_status::ready);
+    CHECK(write(sockets[1], "BCDEFGHI", 8) == 8);
     shutdown(sockets[1], SHUT_WR);
-    assert(reader.wait_for(std::chrono::seconds(1)) == std::future_status::ready);
+    CHECK(reader.wait_for(std::chrono::seconds(1)) == std::future_status::ready);
     NativeResult readResult = reader.get();
     firstReadCompleted = nullptr;
-    assert(readResult.retval == 0);
-    assert(readResult.data == 8);
-    assert(std::string(output.bytes.begin(), output.bytes.end()) == "ABCDEFGH");
+    CHECK(readResult.retval == 0);
+    CHECK(readResult.data == 8);
+    CHECK(std::string(output.bytes.begin(), output.bytes.end()) == "ABCDEFGH");
     char remaining = 0;
-    assert(read(sockets[0], &remaining, 1) == 1);
-    assert(remaining == 'I');
+    CHECK(read(sockets[0], &remaining, 1) == 1);
+    CHECK(remaining == 'I');
     close(sockets[0]);
     close(sockets[1]);
     std::cout << "PASS fragmented JNI read stays within array and leaves remaining byte\n";
@@ -275,49 +302,62 @@ static void fragmentedReadStaysWithinArray() {
 static void shortReadAndOffsetSend() {
     JNIEnv env = environment();
     int sockets[2];
-    assert(socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) == 0);
+    CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) == 0);
     ByteArray input{{'x', 'A', 0, 'y'}};
     ByteArray output{{'1', '2', '3', '4', '5'}};
     Java_com_termux_shared_net_socket_local_LocalSocketManager_sendNative(
         &env, nullptr, nullptr, sockets[1], reinterpret_cast<jbyteArray>(&input), 1, 2, 0);
-    assert(result.retval == 0 && result.data == 2 && input.releaseMode == JNI_ABORT);
+    CHECK(result.retval == 0 && result.data == 2 && input.releaseMode == JNI_ABORT);
     // Keep the peer open: a fill-buffer read would hang waiting for a third byte.
     Java_com_termux_shared_net_socket_local_LocalSocketManager_readNative(
         &env, nullptr, nullptr, sockets[0], reinterpret_cast<jbyteArray>(&output), 1, 3, 0,
         JNI_FALSE);
-    assert(result.retval == 0 && result.data == 2 && output.releaseMode == 0);
-    assert(output.bytes == std::vector<jbyte>({'1', 'A', 0, '4', '5'}));
+    CHECK(result.retval == 0 && result.data == 2 && output.releaseMode == 0);
+    CHECK(output.bytes == std::vector<jbyte>({'1', 'A', 0, '4', '5'}));
     Java_com_termux_shared_net_socket_local_LocalSocketManager_readNative(
         &env, nullptr, nullptr, sockets[0], reinterpret_cast<jbyteArray>(&output), 0, 5, 1,
         JNI_FALSE);
-    assert(result.retval == -1 && output.releaseMode == 0);
+    CHECK(result.retval == -1 && output.releaseMode == 0);
     close(sockets[0]);
     close(sockets[1]);
     std::cout << "PASS short JNI read, offset send, NUL and deadline\n";
 }
 
-static void releaseArraysOnUnwind() {
+static void releaseArraysOnEarlyReturn() {
     JNIEnv env = environment();
-    assert(!env.ExceptionCheck());
     ByteArray buffer{{'x'}};
     auto array = reinterpret_cast<jbyteArray>(&buffer);
-    failDeadlineCheck = true;
-    assert(!Java_com_termux_shared_net_socket_local_LocalSocketManager_readNative(
-        &env, nullptr, nullptr, 0, array, 0, 1, 1, JNI_FALSE));
-    assert(env.ExceptionCheck() && buffer.releaseMode == 0);
+    int sockets[2];
+    CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) == 0);
+    failBorrow = true; // Return acquired elements with a pending VM error; only release is legal.
+    CHECK(!Java_com_termux_shared_net_socket_local_LocalSocketManager_readNative(
+        &env, nullptr, nullptr, sockets[0], array, 0, 1, 0, JNI_FALSE));
+    CHECK(env.ExceptionCheck() && buffer.releaseMode == 0);
     env.ExceptionClear();
-    assert(!Java_com_termux_shared_net_socket_local_LocalSocketManager_sendNative(
-        &env, nullptr, nullptr, 0, array, 0, 1, 1));
-    assert(env.ExceptionCheck() && buffer.releaseMode == JNI_ABORT);
+    CHECK(!Java_com_termux_shared_net_socket_local_LocalSocketManager_sendNative(
+        &env, nullptr, nullptr, sockets[0], array, 0, 1, 0));
+    CHECK(env.ExceptionCheck() && buffer.releaseMode == JNI_ABORT);
     env.ExceptionClear();
-    failDeadlineCheck = false;
-    std::cout << "PASS JNI read and send release arrays on C++ unwinding\n";
+    failBorrow = false;
+
+    // The real syscall fails and ReleaseByteArrayElements sets an unrelated errno.
+    close(sockets[0]);
+    CHECK(Java_com_termux_shared_net_socket_local_LocalSocketManager_readNative(
+        &env, nullptr, nullptr, sockets[0], array, 0, 1, 0, JNI_FALSE));
+    CHECK(result.retval == -1 && result.error == EBADF && buffer.releaseMode == 0);
+    CHECK(Java_com_termux_shared_net_socket_local_LocalSocketManager_sendNative(
+        &env, nullptr, nullptr, sockets[0], array, 0, 1, 0));
+    CHECK(result.retval == -1 && result.error == EBADF && buffer.releaseMode == JNI_ABORT);
+    close(sockets[1]);
+    std::cout << "PASS JNI read and send preserve errors and release arrays on early return\n";
 }
 
 static int64_t currentTimeMs() {
-    struct timespec ts = {};
-    assert(::clock_gettime(CLOCK_REALTIME, &ts) == 0);
-    return timespec_to_milliseconds(&ts);
+    timespec ts{};
+    int64_t milliseconds;
+    CHECK(::clock_gettime(CLOCK_REALTIME, &ts) == 0);
+    CHECK(socket_core::timespec_to_milliseconds(ts, milliseconds));
+    return milliseconds;
 }
 
 static std::string lastNewStringAscii() {
@@ -341,29 +381,29 @@ static void abstractSocketExactLengthAndMax108() {
 
     Java_com_termux_shared_net_socket_local_LocalSocketManager_createServerSocketNative(
         &env, nullptr, nullptr, reinterpret_cast<jbyteArray>(&path), 4);
-    assert(result.retval == 0);
+    CHECK(result.retval == 0);
     int serverFd = result.data;
 
     // Exact-length abstract connect must succeed; NUL-padded sizeof(addr) must fail.
     int exactClient = socket(AF_UNIX, SOCK_STREAM, 0);
-    assert(exactClient >= 0);
+    CHECK(exactClient >= 0);
     socklen_t exactLen = static_cast<socklen_t>(offsetof(sockaddr_un, sun_path) + pathBytes);
-    assert(connect(exactClient, reinterpret_cast<sockaddr *>(&addr), exactLen) == 0);
+    CHECK(connect(exactClient, reinterpret_cast<sockaddr *>(&addr), exactLen) == 0);
     close(exactClient);
 
     int paddedClient = socket(AF_UNIX, SOCK_STREAM, 0);
-    assert(paddedClient >= 0);
-    assert(connect(paddedClient, reinterpret_cast<sockaddr *>(&addr), sizeof(addr)) == -1);
-    assert(errno == ECONNREFUSED);
+    CHECK(paddedClient >= 0);
+    CHECK(connect(paddedClient, reinterpret_cast<sockaddr *>(&addr), sizeof(addr)) == -1);
+    CHECK(errno == ECONNREFUSED);
     close(paddedClient);
 
     // Duplicate bind error must format abstract socket path safely (not empty "").
     lastNewString.clear();
     Java_com_termux_shared_net_socket_local_LocalSocketManager_createServerSocketNative(
         &env, nullptr, nullptr, reinterpret_cast<jbyteArray>(&path), 4);
-    assert(result.retval == -1 && result.error == EADDRINUSE);
+    CHECK(result.retval == -1 && result.error == EADDRINUSE);
     std::string errMsg = lastNewStringAscii();
-    assert(errMsg.find("@" + name) != std::string::npos);
+    CHECK(errMsg.find("@" + name) != std::string::npos);
 
     close(serverFd);
 
@@ -371,7 +411,7 @@ static void abstractSocketExactLengthAndMax108() {
     constexpr size_t kSunPathLen = sizeof(static_cast<sockaddr_un *>(nullptr)->sun_path);
     std::string maxName = "termux-max-" + std::to_string(getpid()) + "-";
     maxName.append(kSunPathLen - 1 - maxName.size(), 'x');
-    assert(maxName.size() == kSunPathLen - 1);
+    CHECK(maxName.size() == kSunPathLen - 1);
     sockaddr_un maxAddr{};
     maxAddr.sun_family = AF_UNIX;
     maxAddr.sun_path[0] = '\0';
@@ -380,12 +420,12 @@ static void abstractSocketExactLengthAndMax108() {
                        reinterpret_cast<jbyte *>(maxAddr.sun_path) + kSunPathLen}};
     Java_com_termux_shared_net_socket_local_LocalSocketManager_createServerSocketNative(
         &env, nullptr, nullptr, reinterpret_cast<jbyteArray>(&maxPath), 4);
-    assert(result.retval == 0);
+    CHECK(result.retval == 0);
     int maxServerFd = result.data;
 
     int maxClient = socket(AF_UNIX, SOCK_STREAM, 0);
-    assert(maxClient >= 0);
-    assert(connect(maxClient, reinterpret_cast<sockaddr *>(&maxAddr), sizeof(maxAddr)) == 0);
+    CHECK(maxClient >= 0);
+    CHECK(connect(maxClient, reinterpret_cast<sockaddr *>(&maxAddr), sizeof(maxAddr)) == 0);
     close(maxClient);
     close(maxServerFd);
 
@@ -394,17 +434,36 @@ static void abstractSocketExactLengthAndMax108() {
     tooLongAbstract.bytes[0] = 0;
     Java_com_termux_shared_net_socket_local_LocalSocketManager_createServerSocketNative(
         &env, nullptr, nullptr, reinterpret_cast<jbyteArray>(&tooLongAbstract), 4);
-    assert(result.retval == -1);
+    CHECK(result.retval == -1);
     std::cout << "PASS abstract socket exact addrlen, error formatting, and 108-byte limit\n";
 }
 
+class SocketDirectory {
+  public:
+    SocketDirectory() {
+        CHECK(mkdtemp(directory_) == directory_);
+    }
+    ~SocketDirectory() {
+        unlink(path("server.sock").c_str());
+        unlink(path("nul.sock").c_str());
+        rmdir(directory_);
+    }
+    SocketDirectory(const SocketDirectory &) = delete;
+    SocketDirectory &operator=(const SocketDirectory &) = delete;
+    std::string path(std::string_view name) const {
+        return std::string(directory_) + '/' + std::string(name);
+    }
+
+  private:
+    char directory_[sizeof("/tmp/termux-test-XXXXXX")] = "/tmp/termux-test-XXXXXX";
+};
+
 static void filesystemSocketNulLengthAndPostBindUnlink() {
     JNIEnv env = environment();
-    const std::string pidStr = std::to_string(getpid());
+    const SocketDirectory directory;
 
     // Embedded NUL in filesystem path must be rejected without creating the prefix file.
-    const std::string nulPrefix = "/tmp/termux-nul-" + pidStr + ".sock";
-    unlink(nulPrefix.c_str());
+    const std::string nulPrefix = directory.path("nul.sock");
     std::string withEmbeddedNul = nulPrefix;
     withEmbeddedNul.push_back('\0');
     withEmbeddedNul.append("tail");
@@ -413,22 +472,22 @@ static void filesystemSocketNulLengthAndPostBindUnlink() {
          reinterpret_cast<const jbyte *>(withEmbeddedNul.data()) + withEmbeddedNul.size()}};
     Java_com_termux_shared_net_socket_local_LocalSocketManager_createServerSocketNative(
         &env, nullptr, nullptr, reinterpret_cast<jbyteArray>(&nulPath), 4);
-    assert(result.retval == -1);
-    assert(access(nulPrefix.c_str(), F_OK) == -1 && errno == ENOENT);
+    CHECK(result.retval == -1);
+    CHECK(access(nulPrefix.c_str(), F_OK) == -1 && errno == ENOENT);
 
     // 108-byte filesystem path must be rejected (max is 107).
     constexpr size_t kSunPathLen = sizeof(static_cast<sockaddr_un *>(nullptr)->sun_path);
-    std::string tooLongFs = "/tmp/" + std::string(kSunPathLen - 5, 'f');
-    assert(tooLongFs.size() == kSunPathLen);
+    std::string tooLongFs = directory.path("long");
+    tooLongFs.resize(kSunPathLen, 'f');
+    CHECK(tooLongFs.size() == kSunPathLen);
     ByteArray tooLongFsPath{{reinterpret_cast<const jbyte *>(tooLongFs.data()),
                              reinterpret_cast<const jbyte *>(tooLongFs.data()) + tooLongFs.size()}};
     Java_com_termux_shared_net_socket_local_LocalSocketManager_createServerSocketNative(
         &env, nullptr, nullptr, reinterpret_cast<jbyteArray>(&tooLongFsPath), 4);
-    assert(result.retval == -1);
+    CHECK(result.retval == -1);
 
     // Post-bind failure (null JniResult) must unlink the newly created filesystem socket.
-    const std::string fsSock = "/tmp/termux-unlink-" + pidStr + ".sock";
-    unlink(fsSock.c_str());
+    const std::string fsSock = directory.path("server.sock");
     ByteArray fsPath{{reinterpret_cast<const jbyte *>(fsSock.data()),
                       reinterpret_cast<const jbyte *>(fsSock.data()) + fsSock.size()}};
     failNewObject = true;
@@ -436,23 +495,22 @@ static void filesystemSocketNulLengthAndPostBindUnlink() {
         Java_com_termux_shared_net_socket_local_LocalSocketManager_createServerSocketNative(
             &env, nullptr, nullptr, reinterpret_cast<jbyteArray>(&fsPath), 4);
     failNewObject = false;
-    assert(nullResult == nullptr);
-    assert(access(fsSock.c_str(), F_OK) == -1 && errno == ENOENT);
+    CHECK(nullResult == nullptr);
+    CHECK(access(fsSock.c_str(), F_OK) == -1 && errno == ENOENT);
 
     // Normal bind creates the file, and a conflicting EADDRINUSE bind must not unlink it.
     Java_com_termux_shared_net_socket_local_LocalSocketManager_createServerSocketNative(
         &env, nullptr, nullptr, reinterpret_cast<jbyteArray>(&fsPath), 4);
-    assert(result.retval == 0);
+    CHECK(result.retval == 0);
     int boundFd = result.data;
-    assert(access(fsSock.c_str(), F_OK) == 0);
+    CHECK(access(fsSock.c_str(), F_OK) == 0);
 
     Java_com_termux_shared_net_socket_local_LocalSocketManager_createServerSocketNative(
         &env, nullptr, nullptr, reinterpret_cast<jbyteArray>(&fsPath), 4);
-    assert(result.retval == -1 && result.error == EADDRINUSE);
-    assert(access(fsSock.c_str(), F_OK) == 0);
+    CHECK(result.retval == -1 && result.error == EADDRINUSE);
+    CHECK(access(fsSock.c_str(), F_OK) == 0);
 
     close(boundFd);
-    unlink(fsSock.c_str());
     std::cout
         << "PASS filesystem socket embedded NUL, 107-byte limit, and post-bind unlink guard\n";
 }
@@ -460,7 +518,7 @@ static void filesystemSocketNulLengthAndPostBindUnlink() {
 static void deadlinePollsBlockingReadAndReportsPartialProgress() {
     JNIEnv env = environment();
     int sockets[2];
-    assert(socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) == 0);
+    CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) == 0);
 
     // Blocking read on silent peer must time out via poll() instead of blocking indefinitely.
     ByteArray emptyBuf{std::vector<jbyte>(4, 0)};
@@ -471,18 +529,18 @@ static void deadlinePollsBlockingReadAndReportsPartialProgress() {
     auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
                          std::chrono::steady_clock::now() - start)
                          .count();
-    assert(result.retval == -1 && result.data == 0 && emptyBuf.releaseMode == 0);
-    assert(elapsedMs >= 30 && elapsedMs < 2000);
+    CHECK(result.retval == -1 && result.data == 0 && emptyBuf.releaseMode == 0);
+    CHECK(elapsedMs >= 30 && elapsedMs < 2000);
 
     // Partial read followed by deadline timeout must report bytesRead in intData and preserve
     // bytes.
-    assert(write(sockets[1], "ABC", 3) == 3);
+    CHECK(write(sockets[1], "ABC", 3) == 3);
     ByteArray partialBuf{std::vector<jbyte>(8, 0)};
     Java_com_termux_shared_net_socket_local_LocalSocketManager_readNative(
         &env, nullptr, nullptr, sockets[0], reinterpret_cast<jbyteArray>(&partialBuf), 0, 8,
         currentTimeMs() + 50, JNI_TRUE);
-    assert(result.retval == -1 && result.data == 3 && partialBuf.releaseMode == 0);
-    assert(std::string(partialBuf.bytes.begin(), partialBuf.bytes.begin() + 3) == "ABC");
+    CHECK(result.retval == -1 && result.data == 3 && partialBuf.releaseMode == 0);
+    CHECK(std::string(partialBuf.bytes.begin(), partialBuf.bytes.begin() + 3) == "ABC");
 
     close(sockets[0]);
     close(sockets[1]);
@@ -493,7 +551,7 @@ static void deadlinePollsBlockingReadAndReportsPartialProgress() {
 static void deadlinePollsBlockingSendAndReportsPartialProgress() {
     JNIEnv env = environment();
     int sockets[2];
-    assert(socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) == 0);
+    CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) == 0);
 
     int smallBuf = 4096;
     setsockopt(sockets[1], SOL_SOCKET, SO_SNDBUF, &smallBuf, sizeof(smallBuf));
@@ -508,9 +566,9 @@ static void deadlinePollsBlockingSendAndReportsPartialProgress() {
     auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
                          std::chrono::steady_clock::now() - start)
                          .count();
-    assert(result.retval == -1 && payload.releaseMode == JNI_ABORT);
-    assert(result.data > 0 && result.data < kLargeSize);
-    assert(elapsedMs >= 30 && elapsedMs < 2000);
+    CHECK(result.retval == -1 && payload.releaseMode == JNI_ABORT);
+    CHECK(result.data > 0 && result.data < kLargeSize);
+    CHECK(elapsedMs >= 30 && elapsedMs < 2000);
 
     close(sockets[0]);
     close(sockets[1]);
@@ -518,67 +576,117 @@ static void deadlinePollsBlockingSendAndReportsPartialProgress() {
         << "PASS sendNative enforces blocking deadline via poll() and reports partial bytesSent\n";
 }
 
+static void jniErrorsShortCircuit() {
+    JNIEnv env = environment();
+    auto title = reinterpret_cast<jstring>(1);
+    failStringLength = true;
+    CHECK(!getJniResult(&env, title, -1, 0, "error", 0));
+    CHECK(env.ExceptionCheck() && stringReleases == 0);
+    env.ExceptionClear();
+    failStringLength = false;
+    failStringChars = true;
+    CHECK(!getJniResult(&env, title, -1, 0, "error", 0));
+    CHECK(env.ExceptionCheck() && stringReleases == 1);
+    env.ExceptionClear();
+    failStringChars = false;
+    CHECK(getJniResult(&env, title, -1, 0, "error", 0));
+    CHECK(lastNewStringAscii() == "T: error" && stringReleases == 2);
+
+    int sockets[2];
+    CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) == 0);
+    for (failIntField = 1; failIntField <= 3; ++failIntField) {
+        intFieldWrites = 0;
+        CHECK(!Java_com_termux_shared_net_socket_local_LocalSocketManager_getPeerCredNative(
+            &env, nullptr, nullptr, sockets[0], reinterpret_cast<jobject>(1)));
+        CHECK(env.ExceptionCheck() && intFieldWrites == failIntField);
+        env.ExceptionClear();
+    }
+    failIntField = 0;
+    intFieldWrites = 0;
+    CHECK(Java_com_termux_shared_net_socket_local_LocalSocketManager_getPeerCredNative(
+        &env, nullptr, nullptr, sockets[0], reinterpret_cast<jobject>(1)));
+    CHECK(intFieldWrites == 3 && peerIdsWritten[0] == getpid() &&
+          peerIdsWritten[1] == static_cast<jint>(getuid()) &&
+          peerIdsWritten[2] == static_cast<jint>(getgid()));
+    CHECK(peerStringsWritten == 2 && liveLocalRefs == 0 && result.retval == 0);
+    CHECK(Java_com_termux_shared_net_socket_local_LocalSocketManager_setSocketReadTimeoutNative(
+        &env, nullptr, nullptr, sockets[0], -1));
+    CHECK(result.retval == -1 && result.error == EINVAL);
+    close(sockets[0]);
+    close(sockets[1]);
+
+    int64_t milliseconds;
+    CHECK(!socket_core::timespec_to_milliseconds({std::numeric_limits<time_t>::max(), 0},
+                                                 milliseconds));
+    CHECK(!socket_core::timespec_to_milliseconds({INT64_MAX / 1000, 999'000'000}, milliseconds));
+    std::cout << "PASS JNI errors short-circuit and time conversions reject invalid input\n";
+}
+
 int main(int argc, char **argv) {
     JNIEnv env = environment();
-    assert(!getJniResult(&env, nullptr));
-    assert(lookupException);
+    CHECK(!getJniResult(&env, nullptr));
+    CHECK(lookupException);
     env.ExceptionClear();
-    assert(getJniResult(&env, nullptr));
-    assert(getJniResult(&env, nullptr));
-    assert(result.retval == 0 && result.message == nullptr);
-    assert(newStringCalls == 0);
-    assert(newStringUtfCalls == 0);
-    assert(getJniResult(&env, nullptr, -1, "boom"));
-    assert(result.retval == -1 && result.message != nullptr);
-    assert(newStringCalls == 1);
-    assert(newStringUtfCalls == 0);
-    assert(liveLocalRefs == 0);
-    assert(lastNewString == std::vector<jchar>({'b', 'o', 'o', 'm'}));
+    CHECK(getJniResult(&env, nullptr));
+    CHECK(getJniResult(&env, nullptr));
+    CHECK(result.retval == 0 && result.message == nullptr);
+    CHECK(newStringCalls == 0);
+    CHECK(newStringUtfCalls == 0);
+    CHECK(getJniResult(&env, nullptr, -1, 0, "boom", 0));
+    CHECK(result.retval == -1 && result.message != nullptr);
+    CHECK(newStringCalls == 1);
+    CHECK(newStringUtfCalls == 0);
+    CHECK(liveLocalRefs == 0);
+    CHECK(lastNewString == std::vector<jchar>({'b', 'o', 'o', 'm'}));
     // Verify non-BMP UTF-8 (U+1F600) -> surrogate pair and invalid raw bytes -> U+FFFD without
     // NewStringUTF.
     std::string rawBytes = "ok\xF0\x9F\x98\x80\xFF\xFE\xC0\xAF\xED\xA0\x80";
-    assert(getJniResult(&env, nullptr, -1, rawBytes));
-    assert(newStringUtfCalls == 0);
-    assert(liveLocalRefs == 0);
-    assert(lastNewString == std::vector<jchar>({'o', 'k', 0xD83D, 0xDE00, 0xFFFD, 0xFFFD, 0xFFFD,
-                                                0xFFFD, 0xFFFD, 0xFFFD, 0xFFFD}));
+    CHECK(getJniResult(&env, nullptr, -1, 0, rawBytes, 0));
+    CHECK(newStringUtfCalls == 0);
+    CHECK(liveLocalRefs == 0);
+    CHECK(lastNewString == std::vector<jchar>({'o', 'k', 0xD83D, 0xDE00, 0xFFFD, 0xFFFD, 0xFFFD,
+                                               0xFFFD, 0xFFFD, 0xFFFD, 0xFFFD}));
     // Verify null array and invalid fd guards.
     result.retval = 0;
-    assert(Java_com_termux_shared_net_socket_local_LocalSocketManager_createServerSocketNative(
-               &env, nullptr, nullptr, nullptr, 1) != nullptr);
-    assert(result.retval == -1);
+    CHECK(Java_com_termux_shared_net_socket_local_LocalSocketManager_createServerSocketNative(
+              &env, nullptr, nullptr, nullptr, 1) != nullptr);
+    CHECK(result.retval == -1);
     result.retval = 0;
-    assert(Java_com_termux_shared_net_socket_local_LocalSocketManager_readNative(
-               &env, nullptr, nullptr, 0, nullptr, 0, 1, 0, JNI_FALSE) != nullptr);
-    assert(result.retval == -1);
+    CHECK(Java_com_termux_shared_net_socket_local_LocalSocketManager_readNative(
+              &env, nullptr, nullptr, 0, nullptr, 0, 1, 0, JNI_FALSE) != nullptr);
+    CHECK(result.retval == -1);
     result.retval = 0;
-    assert(Java_com_termux_shared_net_socket_local_LocalSocketManager_sendNative(
-               &env, nullptr, nullptr, 0, nullptr, 0, 1, 0) != nullptr);
-    assert(result.retval == -1);
+    CHECK(Java_com_termux_shared_net_socket_local_LocalSocketManager_sendNative(
+              &env, nullptr, nullptr, 0, nullptr, 0, 1, 0) != nullptr);
+    CHECK(result.retval == -1);
     result.retval = 0;
-    assert(Java_com_termux_shared_net_socket_local_LocalSocketManager_shutdownSocketNative(
-               &env, nullptr, nullptr, -1) != nullptr);
-    assert(result.retval == -1);
-    assert(liveLocalRefs == 0);
-    assert(methodLookups == 2);
-    assert(get_string_till_first_delim("", '\0').empty());
-    assert(get_string_till_first_delim(std::string("\0foo", 4), '\0').empty());
-    assert(get_string_till_first_delim("foo", '\0') == "foo");
-    assert(get_string_till_first_delim(std::string("foo\0bar\0", 8), '\0') == "foo");
-    assert(replace_null_with_space("").empty());
-    assert(replace_null_with_space("foo") == "foo");
-    assert(replace_null_with_space(std::string("foo\0", 4)) == "foo");
-    assert(replace_null_with_space(std::string("foo\0bar\0", 8)) == "foo bar");
-    assert(replace_null_with_space(std::string("foo\0\0bar\0", 9)) == "foo  bar");
-    assert(replace_null_with_space(std::string("\0foo", 4)) == " foo");
-    assert(replace_null_with_space(std::string("\0", 1)).empty());
-    assert(replace_null_with_space(std::string("\0\0", 2)) == " ");
-    assert(!peerIds.ensure(&env));
-    assert(lookupException);
+    CHECK(Java_com_termux_shared_net_socket_local_LocalSocketManager_shutdownSocketNative(
+              &env, nullptr, nullptr, -1) != nullptr);
+    CHECK(result.retval == -1);
+    CHECK(liveLocalRefs == 0);
+    CHECK(methodLookups == 2);
+    const auto spaced = [](std::string value) {
+        return std::string(socket_core::space_process_cmdline(value));
+    };
+    CHECK(socket_core::get_process_name("").empty());
+    CHECK(socket_core::get_process_name(std::string("\0foo", 4)).empty());
+    CHECK(socket_core::get_process_name("foo") == "foo");
+    CHECK(socket_core::get_process_name(std::string("foo\0bar\0", 8)) == "foo");
+    CHECK(spaced("").empty());
+    CHECK(spaced("foo") == "foo");
+    CHECK(spaced(std::string("foo\0", 4)) == "foo");
+    CHECK(spaced(std::string("foo\0bar\0", 8)) == "foo bar");
+    CHECK(spaced(std::string("foo\0\0bar\0", 9)) == "foo  bar");
+    CHECK(spaced(std::string("\0foo", 4)) == " foo");
+    CHECK(spaced(std::string("\0", 1)).empty());
+    CHECK(spaced(std::string("\0\0", 2)) == " ");
+    CHECK(!peerIds.ensure(&env));
+    CHECK(lookupException);
     env.ExceptionClear();
-    assert(peerIds.ensure(&env));
-    assert(peerIds.ensure(&env));
-    assert(fieldLookups == 7);
+    CHECK(peerIds.ensure(&env));
+    CHECK(peerIds.ensure(&env));
+    CHECK(fieldLookups == 7);
+    jniErrorsShortCircuit();
     std::cout << "PASS failed JNI lookups preserve exceptions, retry and cache on success\n";
     if (argc == 1 || std::string(argv[1]) == "close") {
         closeWakesBlockedAccept();
@@ -588,7 +696,7 @@ int main(int argc, char **argv) {
     if (argc == 1 || std::string(argv[1]) == "read") {
         fragmentedReadStaysWithinArray();
         shortReadAndOffsetSend();
-        releaseArraysOnUnwind();
+        releaseArraysOnEarlyReturn();
         deadlinePollsBlockingReadAndReportsPartialProgress();
         deadlinePollsBlockingSendAndReportsPartialProgress();
     }

@@ -1,14 +1,19 @@
 """Fetch transport regressions; all subprocesses are mocked, never live."""
 
+from __future__ import annotations
+
 import hashlib
 import json
 import subprocess
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 
 import bootstrap as b
+import bootstrap_metadata as bm
+import snapshot
 
 
 class FetchTransportTests(unittest.TestCase):
@@ -18,15 +23,17 @@ class FetchTransportTests(unittest.TestCase):
         self.cache = Path(self.directory.name) / "cache"
         self.payload = b"pinned lsof package fixture\n"
         self.digest = hashlib.sha256(self.payload).hexdigest()
-        self.url = b.LSOF_BACKPORT["url"]
-        self.filename = Path(b.LSOF_BACKPORT["filename"]).name
+        base_backport = bm.default_lsof_backport()
+        self.url = base_backport.url
+        self.filename = Path(base_backport.filename).name
+        self.backport = replace(base_backport, sha256=self.digest)
         # Use a tiny fixture pin, not a downloaded package; SHA-256 validation stays real.
-        pin = mock.patch.dict(b.LSOF_BACKPORT, {"sha256": self.digest})
+        pin = mock.patch.object(bm, "default_lsof_backport", return_value=self.backport)
         pin.start()
         self.addCleanup(pin.stop)
         # bootstrap and snapshot share subprocess: any unhandled request fails this test.
         run = mock.patch.object(
-            b.subprocess,
+            subprocess,
             "run",
             side_effect=AssertionError("Unexpected curl invocation"),
         )
@@ -69,7 +76,7 @@ class FetchTransportTests(unittest.TestCase):
             request = command[-1]
             if request == url:
                 response = browser
-            elif request == b.snapshot.RELEASE_API:
+            elif request == snapshot.RELEASE_API:
                 self.assertIn("Accept: application/vnd.github+json", command)
                 self.assertTrue(kwargs["capture_output"])
                 self.assertTrue(kwargs["text"])
@@ -78,7 +85,7 @@ class FetchTransportTests(unittest.TestCase):
                 return subprocess.CompletedProcess(
                     command, 0, stdout=json.dumps(metadata)
                 )
-            elif request == f"{b.snapshot.ASSETS_API}/694379798":
+            elif request == f"{snapshot.ASSETS_API}/694379798":
                 self.assertIn("Accept: application/octet-stream", command)
                 response = asset
             else:
@@ -115,7 +122,7 @@ class FetchTransportTests(unittest.TestCase):
         self.assertEqual(self.fetch().read_bytes(), self.payload)
         self.assertEqual(
             [call.args[0][-1] for call in self.run_mock.call_args_list],
-            [self.url, b.snapshot.RELEASE_API, f"{b.snapshot.ASSETS_API}/694379798"],
+            [self.url, snapshot.RELEASE_API, f"{snapshot.ASSETS_API}/694379798"],
         )
         self.recover.assert_not_called()
         self.assertFalse(list(self.cache.glob("download-*")))
@@ -158,7 +165,7 @@ class FetchTransportTests(unittest.TestCase):
         self.assert_unpublished()
 
     def test_lsof_fallback_rejects_repository_path_instead_of_basename(self):
-        metadata = {"assets": [{"name": b.LSOF_BACKPORT["filename"], "id": 694379798}]}
+        metadata = {"assets": [{"name": self.backport.filename, "id": 694379798}]}
         self.curl(
             browser=subprocess.CalledProcessError(22, ["curl"]), metadata=metadata
         )

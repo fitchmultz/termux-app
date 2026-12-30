@@ -8,6 +8,7 @@ import android.hardware.SensorEvent;
 import android.hardware.SensorEventListener;
 import android.hardware.SensorManager;
 import android.net.LocalSocket;
+import android.net.LocalSocketAddress;
 import android.os.IBinder;
 
 import com.termux.api.util.ResultReturner;
@@ -26,7 +27,7 @@ import java.util.Locale;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.function.Function;
+import java.util.function.BiFunction;
 
 
 /**
@@ -404,7 +405,7 @@ public class SensorAPI {
                         result.type = ResultType.SINGLE;
                     } else {
                         writerToStop = outputWriter;
-                        outputWriter = createSensorOutputWriter(intent);
+                        outputWriter = createSensorOutputWriter(context, intent);
                         writerToStart = outputWriter;
                         if (activeService != null && !activeService.destroyed) {
                             writerToStart.ownerService = activeService;
@@ -518,15 +519,15 @@ public class SensorAPI {
         }
 
 
-        static Function<String, SensorOutputWriter> writerFactory = SensorOutputWriter::new;
+        static BiFunction<Context, String, SensorOutputWriter> writerFactory = SensorOutputWriter::new;
 
         /**
          * Creates SensorOutputWriter to write sensor values to stdout
          */
-        protected static SensorOutputWriter createSensorOutputWriter(Intent intent) {
+        protected static SensorOutputWriter createSensorOutputWriter(Context context, Intent intent) {
             String socketAddress = intent.getStringExtra("socket_output");
 
-            SensorOutputWriter writer = writerFactory.apply(socketAddress);
+            SensorOutputWriter writer = writerFactory.apply(context, socketAddress);
             writer.setOnFinishListener(SensorReaderService::onWriterFinished);
 
             int delay = intent.getIntExtra("delay", SensorOutputWriter.DEFAULT_DELAY);
@@ -558,6 +559,8 @@ public class SensorAPI {
             }
 
             protected String outputSocketAddress;
+            private final LocalSocketAddress resolvedSocketAddress;
+            private final RuntimeException socketAddressError;
             protected volatile boolean isRunning;
             private final AtomicBoolean stopped = new AtomicBoolean(false);
             private final AtomicReference<ActiveOutput> activeOutput = new AtomicReference<>();
@@ -568,13 +571,24 @@ public class SensorAPI {
             SensorReaderService ownerService;
 
 
-            public SensorOutputWriter(String outputSocketAddress, int delay) {
+            public SensorOutputWriter(Context context, String outputSocketAddress, int delay) {
                 this.outputSocketAddress = outputSocketAddress;
                 this.delay = normalizeDelay(delay);
+                LocalSocketAddress addr = null;
+                RuntimeException addrErr = null;
+                if (context != null && outputSocketAddress != null) {
+                    try {
+                        addr = ResultReturner.getApiLocalSocketAddress(context, "output", outputSocketAddress);
+                    } catch (RuntimeException e) {
+                        addrErr = e;
+                    }
+                }
+                this.resolvedSocketAddress = addr;
+                this.socketAddressError = addrErr;
             }
 
-            public SensorOutputWriter(String outputSocketAddress) {
-                this(outputSocketAddress, DEFAULT_DELAY);
+            public SensorOutputWriter(Context context, String outputSocketAddress) {
+                this(context, outputSocketAddress, DEFAULT_DELAY);
             }
 
             static int normalizeDelay(int delay) {
@@ -674,11 +688,17 @@ public class SensorAPI {
             }
 
             protected void runSession() throws IOException, JSONException {
-                try (LocalSocket outputSocket = new LocalSocket()) {
+                LocalSocket outputSocket = new LocalSocket();
+                try {
                     // Even if cancelled before connect(), connect once and close immediately so
                     // termux-api CLI accept() receives clean EOF instead of blocking forever.
-                    outputSocket.connect(ResultReturner.getApiLocalSocketAddress(
-                            ResultReturner.context, "output", this.outputSocketAddress));
+                    if (this.socketAddressError != null) {
+                        throw this.socketAddressError;
+                    }
+                    if (this.resolvedSocketAddress == null) {
+                        throw new IOException("Missing output socket address");
+                    }
+                    outputSocket.connect(this.resolvedSocketAddress);
                     if (stopped.get() || isInterrupted()) {
                         return;
                     }
@@ -707,6 +727,10 @@ public class SensorAPI {
                     }
                 } finally {
                     closeActiveOutput();
+                    try {
+                        outputSocket.close();
+                    } catch (IOException ignored) {
+                    }
                 }
             }
 

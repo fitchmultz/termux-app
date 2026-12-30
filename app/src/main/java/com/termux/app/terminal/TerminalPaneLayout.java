@@ -104,10 +104,7 @@ public final class TerminalPaneLayout extends LinearLayout {
             terminal.setDefaultFocusHighlightEnabled(false);
             terminal.setSaveEnabled(false);
             terminal.setBackgroundColor(Color.BLACK);
-            terminal.setOnTouchListener((v, event) -> {
-                if (event.getActionMasked() == MotionEvent.ACTION_DOWN) activate(index, true);
-                return false;
-            });
+            terminal.setOnTouchDownListener(() -> activate(index, true));
             pane.addView(terminal, new LayoutParams(LayoutParams.MATCH_PARENT, 0, 1));
         }
         divider = new View(context);
@@ -427,7 +424,8 @@ public final class TerminalPaneLayout extends LinearLayout {
             if (TextUtils.isEmpty(name)) name = context.getString(R.string.split_session);
             if (!styleChanged && name.equals(displayedNames[i])) continue;
             displayedNames[i] = name;
-            titles[i].setText((i == active ? "● " : "○ ") + (i == 0 ? "A · " : "B · ") + name);
+            titles[i].setText(context.getString(R.string.split_pane_title,
+                i == active ? "●" : "○", i == 0 ? "A" : "B", name));
             titles[i].setContentDescription(context.getString(i == active ? R.string.split_active_pane : R.string.split_focus_pane, name));
             if (singlePaneTitle != null && i == active) {
                 singlePaneTitle.setText(showingBoth ? context.getString(R.string.application_name) : name);

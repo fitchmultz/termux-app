@@ -31,7 +31,7 @@ For local recovery media, run `./gradlew :app:generateBootstrap` and rename `app
 
 ```sh
 # Fast unit suites:
-python3 -B -m unittest discover -s tools/bootstrap
+python3 -B -W error -m unittest discover -s tools/bootstrap -p 'test_*.py'
 
 # Intentional reviewed lock refresh + input snapshot archive (never run from CI/Gradle):
 mkdir -p build/bootstrap-review

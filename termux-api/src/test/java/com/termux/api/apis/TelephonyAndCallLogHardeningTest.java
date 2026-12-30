@@ -2,6 +2,7 @@ package com.termux.api.apis;
 
 import android.app.Application;
 import android.content.ActivityNotFoundException;
+import android.content.BroadcastReceiver;
 import android.content.ContentProvider;
 import android.content.ContentValues;
 import android.content.Context;
@@ -14,7 +15,6 @@ import android.net.Uri;
 import android.os.Looper;
 import android.provider.CallLog;
 import android.telephony.CellInfo;
-import android.telephony.CellInfoCdma;
 import android.telephony.TelephonyManager;
 
 import androidx.annotation.NonNull;
@@ -87,9 +87,9 @@ public class TelephonyAndCallLogHardeningTest {
         }
 
         @Implementation
-        protected static void returnData(Object context, Intent intent,
-                ResultReturner.ResultWriter writer) throws Exception {
-            lastContext = context;
+        protected static void returnData(BroadcastReceiver receiver, Context context, Intent intent,
+                ResultReturner.ResultWriter writer, Runnable onFinished) throws Exception {
+            lastContext = receiver != null ? receiver : context;
             if (writer instanceof ResultReturner.WithInput input) {
                 input.setInput(new ByteArrayInputStream(stdin.getBytes(StandardCharsets.UTF_8)));
             }
@@ -98,6 +98,7 @@ public class TelephonyAndCallLogHardeningTest {
                 writer.writeResult(new PrintWriter(output));
             }
             stdout = output.toString();
+            if (onFinished != null) onFinished.run();
         }
     }
 
@@ -239,6 +240,8 @@ public class TelephonyAndCallLogHardeningTest {
         assertEquals(0, arr.length());
     }
 
+    // Verifies legacy CellInfoCdma decoding omits unavailable fields without throwing.
+    @SuppressWarnings("deprecation")
     @Test
     public void cellInfoOmitsUnavailableMeasurementsButKeepsKnownSignals() throws Exception {
         ConfigurableTelephonyShadow.cellInfoSupplier = () -> List.of(
@@ -250,7 +253,7 @@ public class TelephonyAndCallLogHardeningTest {
                 .setRssi(CellInfo.UNAVAILABLE).build()).build(),
             CellInfoWcdmaBuilder.newBuilder().setCellSignalStrength(CellSignalStrengthWcdmaBuilder.newBuilder()
                 .setRssi(CellInfo.UNAVAILABLE).setRscp(CellInfo.UNAVAILABLE).build()).build(),
-            Shadow.newInstanceOf(CellInfoCdma.class),
+            Shadow.newInstanceOf(android.telephony.CellInfoCdma.class),
             CellInfoLteBuilder.newBuilder().setCellSignalStrength(CellSignalStrengthLteBuilder.newBuilder()
                 .setRsrp(-100).build()).build());
 

@@ -18,9 +18,9 @@ public class BrightnessAPI {
 
         String error = writeSettings(context, intent);
         if (error == null) {
-            ResultReturner.noteDone(receiver, intent);
+            ResultReturner.noteDone(receiver, context, intent);
         } else {
-            ResultReturner.returnData(receiver, intent, out -> out.println("ERROR: " + error));
+            ResultReturner.returnData(receiver, context, intent, out -> out.println("ERROR: " + error));
         }
     }
 

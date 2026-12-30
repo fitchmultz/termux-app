@@ -1,5 +1,6 @@
 package com.termux.shared.android;
 
+import android.annotation.SuppressLint;
 import android.app.ActivityManager;
 import android.app.admin.DevicePolicyManager;
 import android.content.ComponentName;
@@ -720,7 +721,10 @@ public class PackageUtils {
             if (packageManager != null) {
                 Intent intent = new Intent();
                 intent.setClassName(packageName, className);
-                return packageManager.queryIntentActivities(intent, PackageManager.ResolveInfoFlags.of(flags)).size() > 0;
+                // The current target SDK (28) is exempt from Android 11 package visibility filtering.
+                @SuppressLint("QueryPermissionsNeeded") boolean exists =
+                    !packageManager.queryIntentActivities(intent, PackageManager.ResolveInfoFlags.of(flags)).isEmpty();
+                return exists;
             }
         } catch (final Exception e) {
             // ignore

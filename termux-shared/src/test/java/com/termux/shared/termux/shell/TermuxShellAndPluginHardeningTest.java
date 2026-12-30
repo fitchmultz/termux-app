@@ -99,8 +99,7 @@ public class TermuxShellAndPluginHardeningTest {
         ReflectionHelpers.setStaticField(TermuxShellManager.class, "SHELL_ID", 0);
         ReflectionHelpers.setStaticField(TermuxAppSharedProperties.class, "properties", null);
         ReflectionHelpers.setStaticField(TermuxAmSocketServer.class, "termuxAmSocketServer", null);
-        ReflectionHelpers.setStaticField(TermuxAmSocketServer.class, "TERMUX_APP_AM_SOCKET_SERVER_STATE",
-            Enum.valueOf(getAmServerStateClass(), "SETUP_NOT_RUN"));
+        TermuxAmSocketServer.setStateForTesting(TermuxAmSocketServer.State.SETUP_NOT_RUN);
     }
 
     @After
@@ -293,6 +292,8 @@ public class TermuxShellAndPluginHardeningTest {
     @Test
     public void r12_15_executeLeavesCommandUnmutatedAndUnclaimedWhenSetStateExecutingFails() {
         Application app = RuntimeEnvironment.getApplication();
+        // A Resources subclass supplies the formatted error without loading app resources.
+        @SuppressWarnings("deprecation")
         Resources customResources = new Resources(
             app.getAssets(), app.getResources().getDisplayMetrics(), app.getResources().getConfiguration()) {
             @NonNull
@@ -394,8 +395,7 @@ public class TermuxShellAndPluginHardeningTest {
         assertNull(TermuxAmSocketServer.getTermuxAmSocketServer());
 
         // updateState() keeps TERMUX_APP_AM_SOCKET_SERVER_STATE and environment in sync
-        ReflectionHelpers.setStaticField(TermuxAmSocketServer.class, "TERMUX_APP_AM_SOCKET_SERVER_STATE",
-            Enum.valueOf(getAmServerStateClass(), "ENABLED"));
+        TermuxAmSocketServer.setStateForTesting(TermuxAmSocketServer.State.ENABLED);
         ReflectionHelpers.setStaticField(TermuxAmSocketServer.class, "termuxAmSocketServer", fakeManager);
         TermuxAmSocketServer.updateState(termuxContext);
         assertNull("updateState with null/disabled properties stops server",
@@ -577,15 +577,6 @@ public class TermuxShellAndPluginHardeningTest {
             assertEquals(0, p2.getAndIncrementTerminalSessionNumberSinceBoot());
         } finally {
             pool.shutdownNow();
-        }
-    }
-
-    @SuppressWarnings({"unchecked", "rawtypes"})
-    private static Class<Enum> getAmServerStateClass() {
-        try {
-            return (Class<Enum>) Class.forName(TermuxAmSocketServer.class.getName() + "$State");
-        } catch (ClassNotFoundException e) {
-            throw new AssertionError(e);
         }
     }
 

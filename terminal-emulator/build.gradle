@@ -10,8 +10,8 @@ java {
 
 android {
     lint {
-        // Personal Fold 8 runs Android 17 (API 37); targetSdk 28 keeps prefix execve() working.
-        disable 'NewApi'
+        abortOnError = true
+        warningsAsErrors = true
     }
 
     namespace = "com.termux.emulator"
@@ -30,7 +30,12 @@ android {
         }
         externalNativeBuild {
             ndkBuild {
-                cFlags.addAll(["-std=c23", "-Wall", "-Wextra", "-Werror", "-Os", "-ffunction-sections", "-fdata-sections"])
+                cFlags.addAll([
+                    "-std=c23", "-Wall", "-Wextra", "-Werror", "-Wpedantic",
+                    "-Wswitch-enum", "-Wformat=2", "-Wmissing-prototypes", "-Wundef",
+                    "-Wconversion", "-Wsign-conversion", "-Wshadow",
+                    "-Os", "-ffunction-sections", "-fdata-sections"
+                ])
             }
         }
     }
@@ -44,10 +49,6 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_25
         targetCompatibility = JavaVersion.VERSION_25
-    }
-
-    testOptions {
-        unitTests.returnDefaultValues = true
     }
 }
 

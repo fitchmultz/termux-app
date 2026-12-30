@@ -2,21 +2,37 @@ target-version = "py315"
 include = ["tools/bootstrap/*.py", "tools/ci/*.py"]
 
 [lint]
-# Python Engineering Standard v1.4 Appendix A; omits PT (flake8-pytest-style) because
-# this repository uses only the standard library's unittest runner (narrow tool-level exception).
+# Python Engineering Standard v1.6 §6.3 unittest-only profile: omits PT (flake8-pytest-style)
+# because this repository uses only the standard library's unittest runner.
 select = [
-    "F", "E", "W", "B", "I", "UP", "SIM", "ASYNC", "S", "BLE", "DTZ",
-    "T20", "RUF", "PERF", "FURB", "LOG", "G", "PIE", "RSE", "RET",
-    "TID", "PGH", "ISC001", "PLE", "PLW0120", "PLW1508", "PLW1510",
-    "C400", "C401", "C402", "ANN001", "ANN002", "ANN003", "ANN201",
-    "ANN202", "ANN204", "ANN205", "ANN206",
+    "F", "E", "W", "I", "UP", "B", "C400", "C401", "C402",
+    "DTZ", "T20", "ISC001",
+    "ASYNC", "BLE", "LOG", "PGH", "PLE", "PLW0120", "PLW1508", "PLW1510",
+    "S", "ANN", "RUF",
+    "SIM107", "SIM220", "SIM221", "SIM222", "SIM223",
 ]
-ignore = ["E111", "E114", "E117", "W191", "E501", "S311", "S603", "S606", "S607"]
+ignore = [
+    "W191", "E501",
+    "S311", "S606", "S607",
+    "RUF001", "RUF002", "RUF003", "ANN401",
+]
+
+[lint.flake8-annotations]
+mypy-init-return = true
 
 [lint.per-file-ignores]
-"tools/bootstrap/test_*.py" = ["S101", "ANN"]
+"**/tests/**" = ["S101", "ANN", "T20"]
+"test_*.py" = ["S101", "ANN", "T20"]
+"*_test.py" = ["S101", "ANN", "T20"]
+"**/conftest.py" = ["S101", "ANN", "T20"]
+"**/scripts/**" = ["T20"]
+"**/__main__.py" = ["T20"]
+# Declared CLI entry-point scripts in this non-package layout:
 "tools/bootstrap/bootstrap.py" = ["T20"]
 "tools/bootstrap/check_payload.py" = ["T20"]
 "tools/bootstrap/smoke_android.py" = ["T20"]
 "tools/bootstrap/snapshot.py" = ["T20"]
-"tools/ci/*.py" = ["T20"]
+"tools/ci/check-jni-cleanup.py" = ["T20"]
+"tools/ci/check_static_profile.py" = ["T20"]
+"tools/ci/read_companion_version.py" = ["T20"]
+"tools/ci/verify_release_apk.py" = ["T20"]

@@ -16,6 +16,8 @@ import java.io.Serializable;
  */
 public class AmSocketServerRunConfig extends LocalSocketRunConfig implements Serializable {
 
+    private static final long serialVersionUID = 1L;
+
     /**
      * Check if {@link Manifest.permission#SYSTEM_ALERT_WINDOW} has been granted if running on Android `>= 10`
      * if starting activities. Will also check when starting services in case starting foreground

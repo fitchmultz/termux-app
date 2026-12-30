@@ -4,8 +4,7 @@
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
     android:orientation="vertical"
-    android:paddingHorizontal="8dp"
-    android:background="@color/fold_chrome_surface">
+    android:paddingHorizontal="8dp">
     <TextView
         android:id="@+id/evidence_target"
         android:layout_width="match_parent"
@@ -13,8 +12,7 @@
         android:textColor="@color/fold_chrome_accent_text"
         android:textSize="13sp"
         android:singleLine="true"
-        android:ellipsize="end"
-        android:labelFor="@id/terminal_toolbar_stacked_text_input" />
+        android:ellipsize="end" />
     <EditText
         android:id="@+id/terminal_toolbar_stacked_text_input"
         android:layout_width="match_parent"

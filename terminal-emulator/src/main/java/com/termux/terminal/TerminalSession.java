@@ -1,6 +1,5 @@
 package com.termux.terminal;
 
-import android.annotation.SuppressLint;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.Message;
@@ -14,6 +13,7 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.lang.ref.WeakReference;
 import java.nio.charset.StandardCharsets;
 import java.util.UUID;
 import java.util.ArrayList;
@@ -144,7 +144,7 @@ public final class TerminalSession extends TerminalOutput {
     /** Set by the application for user identification of session, not by terminal. */
     public String mSessionName;
 
-    final Handler mMainThreadHandler = new MainThreadHandler();
+    final Handler mMainThreadHandler = new MainThreadHandler(this);
     private long mWatchdogGeneration, mPresentedGeneration;
 
     private final String mShellPath;
@@ -754,6 +754,7 @@ public final class TerminalSession extends TerminalOutput {
         }
 
         // Stop the reader and writer threads, and close the I/O streams.
+        mMainThreadHandler.removeCallbacksAndMessages(null);
         mTerminalToProcessIOQueue.close();
         mProcessToTerminalIOQueue.close();
         if (pty != null) {
@@ -838,38 +839,41 @@ public final class TerminalSession extends TerminalOutput {
             mNewInputMessagePending.set(false);
     }
 
-    @SuppressLint("HandlerLeak")
-    class MainThreadHandler extends Handler {
+    private static final class MainThreadHandler extends Handler {
 
-        final byte[] mReceiveBuffer = new byte[64 * 1024];
+        private final WeakReference<TerminalSession> mSessionRef;
+        private final byte[] mReceiveBuffer = new byte[64 * 1024];
 
-        MainThreadHandler() {
+        MainThreadHandler(TerminalSession session) {
             super(Looper.getMainLooper());
+            mSessionRef = new WeakReference<>(session);
         }
 
         @Override
         public void handleMessage(Message msg) {
-            if (mShellState == ShellState.FAILED || mShellState == ShellState.CANCELLED) return;
+            TerminalSession session = mSessionRef.get();
+            if (session == null) return;
+            if (session.mShellState == ShellState.FAILED || session.mShellState == ShellState.CANCELLED) return;
             if (msg.what == MSG_SYNCHRONIZED_OUTPUT_TIMEOUT) {
-                handleSynchronizedOutputTimeout();
+                session.handleSynchronizedOutputTimeout();
                 return;
             }
 
             // Clear this before reading so input written concurrently after the queue is drained
             // can schedule the next wakeup. Only one MSG_NEW_INPUT remains queued at a time without
             // scanning the main thread's MessageQueue. The receive buffer matches the queue capacity.
-            if (msg.what == MSG_NEW_INPUT) mNewInputMessagePending.set(false);
+            if (msg.what == MSG_NEW_INPUT) session.mNewInputMessagePending.set(false);
 
-            int bytesRead = mProcessToTerminalIOQueue.read(mReceiveBuffer, false);
+            int bytesRead = session.mProcessToTerminalIOQueue.read(mReceiveBuffer, false);
             if (bytesRead > 0) {
-                mEmulator.append(mReceiveBuffer, bytesRead);
-                notifyScreenUpdate();
+                session.mEmulator.append(mReceiveBuffer, bytesRead);
+                session.notifyScreenUpdate();
             }
 
             if (msg.what == MSG_PROCESS_EXITED) {
                 int exitCode = (Integer) msg.obj;
-                finishSynchronizedOutput();
-                cleanupResources(exitCode);
+                session.finishSynchronizedOutput();
+                session.cleanupResources(exitCode);
 
                 String exitDescription = "\r\n[Process completed";
                 if (exitCode > 0) {
@@ -882,10 +886,10 @@ public final class TerminalSession extends TerminalOutput {
                 exitDescription += " - press Enter]";
 
                 byte[] bytesToWrite = exitDescription.getBytes(StandardCharsets.UTF_8);
-                mEmulator.append(bytesToWrite, bytesToWrite.length);
-                notifyScreenUpdate();
+                session.mEmulator.append(bytesToWrite, bytesToWrite.length);
+                session.notifyScreenUpdate();
 
-                mClient.onSessionFinished(TerminalSession.this);
+                session.mClient.onSessionFinished(session);
             }
         }
 

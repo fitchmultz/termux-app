@@ -80,8 +80,11 @@ android {
     }
 
     lint {
-        // Personal Fold 8 runs Android 17 (API 37); targetSdk 28 keeps prefix execve() working.
-        disable 'ProtectedPermissions', 'NewApi'
+        abortOnError = true
+        warningsAsErrors = true
+        // Standing waiver android-target-sdk-28-fold8 (.fitchhub/standards-record.json):
+        // Fold 8 runs Android 17 (API 37); minSdk/targetSdk 28 keeps prefix execve() working.
+        disable 'NewApi', 'InlinedApi'
     }
 
     testOptions {
@@ -161,5 +164,22 @@ def generateBootstrap = tasks.register("generateBootstrap", GenerateBootstrapTas
 if (embedBootstrap) {
     androidComponents.onVariants(androidComponents.selector().all()) { variant ->
         variant.sources.assets.addGeneratedSourceDirectory(generateBootstrap) { it.outputDirectory }
+    }
+}
+
+// AGP generates a detached leading /** doc comment in BuildConfig.java that trips JDK 25's
+// -Xlint:dangling-doc-comments under -Werror; normalize only that generated header so the
+// warning remains fatal for all authored Java sources.
+tasks.withType(com.android.build.gradle.tasks.GenerateBuildConfig).configureEach { task ->
+    def outputDir = task.sourceOutputDir
+    task.doLast {
+        def buildConfigFile = outputDir.file("com/termux/BuildConfig.java").get().asFile
+        if (buildConfigFile.isFile()) {
+            def original = buildConfigFile.getText("UTF-8")
+            def normalized = original.replaceFirst(/\A\/\*\*(\r?\n)/, '/*$1')
+            if (normalized != original) {
+                buildConfigFile.setText(normalized, "UTF-8")
+            }
+        }
     }
 }

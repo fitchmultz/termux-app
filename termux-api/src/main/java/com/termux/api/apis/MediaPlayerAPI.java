@@ -12,6 +12,7 @@ import com.termux.shared.logger.Logger;
 
 import java.io.File;
 import java.io.IOException;
+import java.util.Locale;
 
 /**
  * API that enables playback of standard audio formats such as:
@@ -51,9 +52,9 @@ public class MediaPlayerAPI {
 
         // only show hours if we have them
         if (hours > 0) {
-            result += String.format("%02d:", hours);
+            result += String.format(Locale.US, "%02d:", hours);
         }
-        result += String.format("%02d:%02d", mins, secs);
+        result += String.format(Locale.US, "%02d:%02d", mins, secs);
         return result;
     }
 

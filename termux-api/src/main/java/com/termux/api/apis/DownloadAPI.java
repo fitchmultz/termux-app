@@ -19,7 +19,7 @@ public class DownloadAPI {
     public static void onReceive(TermuxApiReceiver apiReceiver, final Context context, final Intent intent) {
         Logger.logDebug(LOG_TAG, "onReceive");
 
-        ResultReturner.returnData(apiReceiver, intent, out -> {
+        ResultReturner.returnData(apiReceiver, context, intent, out -> {
             Uri downloadUri = intent.getData();
             if (downloadUri == null) {
                 out.println("No download URI specified");
@@ -49,7 +49,6 @@ public class DownloadAPI {
             try {
                 Request req = new Request(downloadUri);
                 req.setNotificationVisibility(Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
-                req.setVisibleInDownloadsUi(true);
 
                 if (title != null)
                     req.setTitle(title);

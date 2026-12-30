@@ -1,6 +1,7 @@
 package com.termux.api.apis;
 
 import android.app.Application;
+import android.content.BroadcastReceiver;
 import android.content.ContentProvider;
 import android.content.ContentValues;
 import android.content.Context;
@@ -69,8 +70,8 @@ public class SmsAndCommsApiHardeningTest {
         static String stdout;
 
         @Implementation
-        protected static void returnData(Object context, Intent intent,
-                ResultReturner.ResultWriter writer) throws Exception {
+        protected static void returnData(BroadcastReceiver receiver, Context context, Intent intent,
+                ResultReturner.ResultWriter writer, Runnable onFinished) throws Exception {
             if (writer instanceof ResultReturner.WithInput input) {
                 input.setInput(new ByteArrayInputStream(stdin.getBytes(StandardCharsets.UTF_8)));
             }
@@ -79,6 +80,7 @@ public class SmsAndCommsApiHardeningTest {
                 writer.writeResult(new PrintWriter(output));
             }
             stdout = output.toString();
+            if (onFinished != null) onFinished.run();
         }
     }
 

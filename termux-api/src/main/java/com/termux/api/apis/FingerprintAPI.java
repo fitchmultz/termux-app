@@ -76,6 +76,9 @@ public class FingerprintAPI {
         };
     }
 
+    // Matches androidx.biometric.BiometricConstants.ERROR_SENSOR_PRIVACY_ENABLED (library-restricted).
+    private static final int BIOMETRIC_ERROR_SENSOR_PRIVACY_ENABLED = 18;
+
     private static String authenticationError(int code) {
         return switch (code) {
             case BiometricPrompt.ERROR_HW_UNAVAILABLE -> "ERROR_HW_UNAVAILABLE";
@@ -92,9 +95,9 @@ public class FingerprintAPI {
             case BiometricPrompt.ERROR_NEGATIVE_BUTTON -> "ERROR_NEGATIVE_BUTTON";
             case BiometricPrompt.ERROR_NO_DEVICE_CREDENTIAL -> "ERROR_NO_DEVICE_CREDENTIAL";
             case BiometricPrompt.ERROR_SECURITY_UPDATE_REQUIRED -> "ERROR_SECURITY_UPDATE_REQUIRED";
-            case BiometricPrompt.ERROR_SENSOR_PRIVACY_ENABLED -> "ERROR_SENSOR_PRIVACY_ENABLED";
+            case BIOMETRIC_ERROR_SENSOR_PRIVACY_ENABLED -> "ERROR_SENSOR_PRIVACY_ENABLED";
             case BiometricPrompt.ERROR_IDENTITY_CHECK_NOT_ACTIVE -> "ERROR_IDENTITY_CHECK_NOT_ACTIVE";
-            case BiometricPrompt.ERROR_NOT_ENABLED_FOR_APPS -> "ERROR_NOT_ENABLED_FOR_APPS";
+            case android.hardware.biometrics.BiometricPrompt.BIOMETRIC_ERROR_NOT_ENABLED_FOR_APPS -> "ERROR_NOT_ENABLED_FOR_APPS";
             case BiometricPrompt.ERROR_CONTENT_VIEW_MORE_OPTIONS_BUTTON -> "ERROR_CONTENT_VIEW_MORE_OPTIONS_BUTTON";
             default -> "ERROR_UNKNOWN";
         };

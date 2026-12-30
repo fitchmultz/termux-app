@@ -11,7 +11,6 @@ import struct
 import subprocess
 import sys
 import unittest
-import warnings
 import zipfile
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -36,6 +35,7 @@ native-code: 'arm64-v8a'
 ELF_HEADER = struct.Struct("<16sHHIQQQIHHHHHH")
 PROGRAM_HEADER = struct.Struct("<IIQQQQQQ")
 LIB_DIR = "lib/arm64-v8a/"
+CLANG_CANDIDATES = ("clang-23", "clang-22", "clang-21", "clang-20", "clang")
 
 
 def elf(
@@ -86,7 +86,7 @@ class HostTest(unittest.TestCase):
         return target
 
     def command(self, *args: str | Path) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(
+        return subprocess.run(  # noqa: S603 -- local fixture tool and argument list
             args,
             cwd=self.work,
             env=self.env,
@@ -103,6 +103,111 @@ class HostTest(unittest.TestCase):
 
     def succeeds(self, result: subprocess.CompletedProcess[str]) -> None:
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+
+
+class GitTest(HostTest):
+    def setUp(self) -> None:
+        super().setUp()
+        self.succeeds(self.command("git", "init", "--quiet"))
+
+
+class ActionPinTest(GitTest):
+    def check(
+        self, action: str, container: str, lines: int
+    ) -> subprocess.CompletedProcess[str]:
+        checker = self.write(
+            "tools/ci/check_action_pins.py",
+            (CI / "check_action_pins.py").read_text(encoding="utf-8"),
+        )
+        self.write(
+            ".github/workflows/checks.yml",
+            "on: push\njobs:\n  check:\n    runs-on: ubuntu-26.04\n"
+            f"    container: {container}\n    steps:\n      - uses: {action}\n"
+            "      - run: |\n          cat <<'EOF'\n"
+            + "          message\n" * lines
+            + "          EOF\n",
+        )
+        return self.command(sys.executable, "-I", "-B", checker)
+
+    def test_rejects_unpinned_steps_images_and_long_heredocs(self) -> None:
+        action = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
+        image = "ubuntu:26.04@sha256:" + "a" * 64
+        for step, container, lines, diagnostic in (
+            ("actions/checkout@v7", image, 15, "full 40-hex commit SHA"),
+            (action, "ubuntu:26.04", 15, "@sha256:<64-hex> digest"),
+            (action, image, 16, "max 15"),
+        ):
+            with self.subTest(diagnostic=diagnostic):
+                self.reject(self.check(step, container, lines), diagnostic)
+        self.succeeds(self.check(action, image, 15))
+
+
+class JavaSizeTest(GitTest):
+    def check(self, *options: str) -> subprocess.CompletedProcess[str]:
+        return self.command("sh", CI / "check-java-size.sh", "--root", ".", *options)
+
+    def test_production_and_test_byte_ceilings(self) -> None:
+        self.write("src/main/Production.java", "x" * 49152)
+        for name in (
+            "test/Fixture.java",
+            "src/androidTest/java/Fixture.java",
+            "src/main/ExampleTest.java",
+            "src/main/ExampleTests.java",
+        ):
+            self.write(name, "x" * 81920)
+        self.succeeds(self.check())
+        # UTF-8 characters occupy two bytes, even when the character count fits.
+        self.write("src/main/Production.java", "é" * 24577)
+        self.write("src/main/ExampleTests.java", "x" * 81921)
+        result = self.check()
+        self.reject(result, '"src/main/Production.java": 49154 bytes (limit 49152)')
+        self.assertIn(
+            '"src/main/ExampleTests.java": 81921 bytes (limit 81920)', result.stderr
+        )
+
+    def test_override_is_finite_and_only_applies_to_the_exact_path(self) -> None:
+        name = "subdir/White space\nLarge.java"
+        self.write(name, "x" * 50000)
+        self.write("Large.java", "x" * 50000)
+        self.write(
+            "custom.json",
+            json.dumps(
+                {
+                    "sizeOverrides": [
+                        {"path": name, "maxBytes": 50000},
+                        {"path": "Large.java", "maxBytes": 2**53},
+                    ]
+                }
+            ),
+        )
+        result = self.check("--record", "custom.json")
+        self.reject(result, '"Large.java": 50000 bytes (limit 49152)')
+        self.assertNotIn(json.dumps(name), result.stderr)
+        self.write("Large.java", "")
+        self.succeeds(self.check("--record", "custom.json"))
+        self.write(name, "x" * 50001)
+        self.reject(self.check("--record", "custom.json"), "50001 bytes (limit 50000)")
+
+    def test_attributes_and_symlinked_files_or_parents_are_excluded(self) -> None:
+        self.write(
+            ".gitattributes",
+            "Generated.java linguist-generated=true\n"
+            "Vendor.java linguist-vendored\nExempt.java size-exempt\n"
+            "NotExempt.java size-exempt=false\n",
+        )
+        for name in ("Generated", "Vendor", "Exempt", "NotExempt"):
+            self.write(f"{name}.java", "x" * 50000)
+        target = self.write("outside/Leaf.java", "x" * 50000)
+        self.write(".gitignore", "/outside/\n")
+        (self.work / "Link.java").symlink_to(target)
+        indexed = self.write("indexed/Leaf.java", "")
+        self.succeeds(self.command("git", "add", "--", indexed))
+        indexed.unlink()
+        indexed.parent.rmdir()
+        indexed.parent.symlink_to(target.parent, target_is_directory=True)
+        self.reject(self.check(), '"NotExempt.java": 50000 bytes (limit 49152)')
+        self.write("NotExempt.java", "")
+        self.succeeds(self.check())
 
 
 class NativeGateTest(HostTest):
@@ -127,9 +232,9 @@ class NativeGateTest(HostTest):
             self.assertNotIn(name, tsan)
 
     def test_clang_detection_uses_predefined_macro_not_banner(self) -> None:
-        compiler = shutil.which("clang")
+        compiler = find_executable(None, CLANG_CANDIDATES)
         if compiler is None:
-            self.skipTest("requires host Clang")
+            self.fail("host Clang is required")
         self.assertTrue(is_clang(compiler))
         imposter = self.write(
             "bin/clang-imposter",
@@ -150,9 +255,9 @@ class NativeGateTest(HostTest):
     def test_runtime_probe_rejects_a_real_compiler_without_instrumentation(
         self,
     ) -> None:
-        compiler = shutil.which("cc")
+        compiler = find_executable(None, ("cc", *CLANG_CANDIDATES))
         if compiler is None:
-            self.skipTest("requires a host C compiler")
+            self.fail("a host C compiler is required")
         with self.assertRaisesRegex(SystemExit, "expected fatal uaf"):
             check_sanitizer_runtime(
                 [compiler, "-O1"], self.work, language="c", env=sanitizer_env()
@@ -165,32 +270,43 @@ class NativeGateTest(HostTest):
         os.environ.get("FOLD_CI_HOST_ONLY") == "1",
         "native sanitizer gate test skipped in --host-only mode",
     )
-    def test_socket_build_keeps_library_and_optimized_assertions_enabled(self) -> None:
+    def test_socket_build_keeps_library_and_optimized_checks_enabled(self) -> None:
         compiler = find_executable(
-            None, ("clang++-22", "clang++-21", "clang++-20", "clang++")
+            None, ("clang++-23", "clang++-22", "clang++-21", "clang++-20", "clang++")
         )
         if compiler is None:
-            self.skipTest("requires Clang++")
+            self.fail("host Clang++ is required")
         # Use the gate's real build and execution path. This fixture fails to
         # compile if the ASan pass loses library checks, and aborts only in the
-        # unsanitized optimized pass with assertions enabled.
+        # unsanitized optimized pass under NDEBUG.
         self.write(
             "termux-shared/src/test/cpp/local-socket-test.cpp",
             """\
-#include <cassert>
+#include <cstdio>
+#include <cstdlib>
 
 #if __has_feature(address_sanitizer) && !defined(_GLIBCXX_ASSERTIONS)
 #error ASan build disabled libstdc++ assertions
 #endif
 
+#define CHECK(condition) do { \\
+    if (!(condition)) { \\
+        std::fputs("optimized socket checks remain active\\n", stderr); \\
+        std::abort(); \\
+    } \\
+} while (false)
+
 int main() {
-#if defined(__OPTIMIZE__) && !__has_feature(address_sanitizer) && !__has_feature(thread_sanitizer)
-    assert(false && "optimized socket assertions remain active");
+#if defined(NDEBUG) && defined(__OPTIMIZE__) && !__has_feature(address_sanitizer) && !__has_feature(thread_sanitizer)
+    CHECK(false);
 #endif
 }
 """,
         )
         source = self.write("local-socket.cpp", "")
+        self.write("termux-shared/src/main/cpp/local-socket-core.cpp", "")
+        self.write("termux-shared/src/main/cpp/local-socket-core.h", "")
+        self.write("termux-shared/src/test/cpp/android/log.h", "")
         self.env["JAVA_HOME"] = str(self.work / "jdk")
         self.write("jdk/include/jni.h", "")
         self.write("jdk/include/linux/jni_md.h", "")
@@ -209,7 +325,7 @@ int main() {
             source,
         )
         self.assertNotEqual(0, result.returncode, result.stdout)
-        self.assertIn("optimized socket assertions remain active", result.stderr)
+        self.assertIn("optimized socket checks remain active", result.stderr)
 
 
 class ReleaseApkTest(HostTest):
@@ -236,10 +352,7 @@ class ReleaseApkTest(HostTest):
         ]
 
     def create_apk(self, *extra: tuple[str, bytes, int], omit: str = "") -> None:
-        with warnings.catch_warnings(), zipfile.ZipFile(self.apk, "w") as archive:
-            warnings.filterwarnings(
-                "ignore", message="Duplicate name:", category=UserWarning
-            )
+        with zipfile.ZipFile(self.apk, "w") as archive:
             for name, contents, compression in (*self.libraries, *extra):
                 if name != omit:
                     archive.writestr(name, contents, compress_type=compression)
@@ -273,7 +386,8 @@ class ReleaseApkTest(HostTest):
             with self.subTest(diagnostic=diagnostic, blob=blob[:20]):
                 self.create_apk((third, blob, method))
                 self.reject(self.verify(), diagnostic)
-        self.create_apk(self.libraries[0])
+        with self.assertWarnsRegex(UserWarning, "Duplicate name:"):
+            self.create_apk(self.libraries[0])
         self.reject(
             self.verify(), "Expected one uncompressed lib/arm64-v8a/libtermux.so"
         )
@@ -319,9 +433,11 @@ class ReleaseApkTest(HostTest):
         lock_text = json.dumps({"archive_sha256": digest})
         explicit = self.write("explicit.json", lock_text)
         self.succeeds(self.verify("--bootstrap-lock", explicit, "--embedded-bootstrap"))
-        helper = self.work / "copy/ci-helper/verify-release-apk.sh"
-        helper.parent.mkdir(parents=True)
-        shutil.copyfile(CI / helper.name, helper)
+        helper_dir = self.work / "copy/ci-helper"
+        helper_dir.mkdir(parents=True)
+        for name in ("verify-release-apk.sh", "verify_release_apk.py"):
+            shutil.copyfile(CI / name, helper_dir / name)
+        helper = helper_dir / "verify-release-apk.sh"
         self.write("tools/bootstrap/bootstrap.lock.json", lock_text)
         self.succeeds(self.verify("--embedded-bootstrap", script=helper))
         self.write("copy/bootstrap/bootstrap.lock.json", lock_text)
@@ -411,7 +527,7 @@ class StaticProfileTest(HostTest):
                 self.reject(self.command(script, "--skip-bootstrap-tests"), diagnostic)
 
 
-class LocalVerifyTest(HostTest):
+class LocalVerifyTest(GitTest):
     def setUp(self) -> None:
         super().setUp()
         self.script = self.work / "tools/ci/local-verify.sh"
@@ -436,7 +552,19 @@ class LocalVerifyTest(HostTest):
             ),
         )
         self.write("tools/ci/package-lock.json", "{}")
-        (self.work / "tools/ci/node_modules").mkdir()
+        self.write(
+            "tools/ci/node_modules/.ci-lock.sha256",
+            hashlib.sha256(b"{}").hexdigest() + "\n",
+        )
+        for name in ("oxlint", "oxfmt", "tsc", "tsrs", "tsrs-lint"):
+            self.write(f"tools/ci/node_modules/.bin/{name}", "", executable=True)
+        self.write(
+            "tools/check-size.sh",
+            'printf "%s\\n" "$0 $*" >> "$TEST_WORK/standards-args"\n',
+        )
+        shutil.copyfile(
+            CI / "check-java-size.sh", self.work / "tools/ci/check-java-size.sh"
+        )
         self.write(
             "tools/ci/check-static-profile.sh",
             'printf "versionName=0.1.0-fold.1\\nversionCode=42\\n"\n',
@@ -447,24 +575,58 @@ class LocalVerifyTest(HostTest):
         )
         self.write(
             "gradlew",
-            "#!/bin/bash\nmkdir -p app/build/outputs/apk/release\n"
+            '#!/bin/bash\nprintf "%s\\n" "$@" > "$TEST_WORK/gradle-args"\n'
+            "mkdir -p app/build/outputs/apk/release\n"
             "touch app/build/outputs/apk/release/candidate.apk\n",
             executable=True,
         )
+        extra_script = self.write("scripts/extra check.sh", "#!/bin/sh\n")
+        self.write("scripts/untracked.sh", "#!/bin/sh\n")
+        self.succeeds(self.command("git", "add", "--", "gradlew", extra_script))
         for name, version in (
             ("ruff", "ruff 0.17.8"),
             ("ty", "ty 1.5.0"),
             ("actionlint", "1.7.12"),
-            ("shellcheck", "version: 0.12.0"),
-            ("node", "v26.0.0"),
         ):
             self.write(
                 f"bin/{name}",
                 f"#!/bin/bash\nprintf '%s\\n' '{version}'\n",
                 executable=True,
             )
-        for name in ("npm", "python3", "clang-format-23"):
-            self.write(f"bin/{name}", "#!/bin/bash\nexit 0\n", executable=True)
+        self.write(
+            "bin/shellcheck",
+            '#!/bin/bash\nif [[ $1 == --version ]]; then echo "version: 0.12.0"; '
+            'else printf "%s\\n" "$@" > "$TEST_WORK/shellcheck-args"; fi\n',
+            executable=True,
+        )
+        node = find_executable(None, ("node",))
+        if node is None:
+            self.fail("Node.js is required")
+        self.env["TEST_NODE"] = node
+        self.write(
+            "bin/node",
+            '#!/bin/bash\ncase "$1" in\n'
+            "  --version) echo v26.0.0 ;;\n"
+            '  -e) exec "$TEST_NODE" "$@" ;;\n'
+            '  *) printf "%s\\n" "$*" >> "$TEST_WORK/standards-args" ;;\n'
+            "esac\n",
+            executable=True,
+        )
+        self.write(
+            "bin/python3",
+            '#!/bin/bash\nprintf "%s\\n" "$*" >> "$TEST_WORK/standards-args"\n',
+            executable=True,
+        )
+        self.write(
+            "bin/npm",
+            '#!/bin/bash\nprintf "%s\\n" "$*" >> "$TEST_WORK/npm-args"\n',
+            executable=True,
+        )
+        self.write(
+            "bin/clang-format-23",
+            '#!/bin/bash\ntouch "$TEST_WORK/clang-format-23-used"\n',
+            executable=True,
+        )
         self.write(
             "bin/clang-format-22",
             '#!/bin/bash\ntouch "$TEST_WORK/clang-format-22-used"\n',
@@ -527,7 +689,46 @@ class LocalVerifyTest(HostTest):
             "https://services.gradle.org/distributions/gradle-9.9-wrapper.jar.sha256",
             args,
         )
-        self.assertTrue((self.work / "clang-format-22-used").is_file())
+        self.assertTrue((self.work / "clang-format-23-used").is_file())
+        self.assertFalse((self.work / "clang-format-22-used").exists())
+
+    def test_quality_gates_cover_tracked_scripts_and_include_android_lint(self) -> None:
+        self.succeeds(self.local())
+        self.assertEqual(
+            ["--", "gradlew", "scripts/extra check.sh"],
+            (self.work / "shellcheck-args").read_text().splitlines(),
+        )
+        self.assertEqual(
+            [
+                "tools/check-size.sh --root .",
+                "tools/ci/check-waivers.mjs --root . --probe",
+                "-I -B tools/ci/check_action_pins.py",
+                "-B -W error -m unittest discover -s tools/ci -p test_*.py",
+            ],
+            (self.work / "standards-args").read_text().splitlines(),
+        )
+        self.assertIn("lintDebug", (self.work / "gradle-args").read_text().splitlines())
+        self.assertEqual("run check\n", (self.work / "npm-args").read_text())
+
+        self.write("Oversize.java", "x" * 49153)
+        (self.work / "gradle-args").unlink()
+        self.reject(self.local(), '"Oversize.java": 49153 bytes (limit 49152)')
+        self.assertFalse((self.work / "gradle-args").exists())
+
+    def test_missing_native_typescript_tools_trigger_dependency_reconciliation(
+        self,
+    ) -> None:
+        for name in ("tsrs", "tsrs-lint"):
+            with self.subTest(name=name):
+                binary = self.work / "tools/ci/node_modules/.bin" / name
+                binary.unlink()
+                self.succeeds(self.local())
+                self.assertEqual(
+                    "ci --ignore-scripts\nrun check\n",
+                    (self.work / "npm-args").read_text(),
+                )
+                (self.work / "npm-args").unlink()
+                binary.touch(mode=0o755)
 
     def test_malformed_download_is_not_moved_into_cache(self) -> None:
         self.env["TEST_CHECKSUM"] = "a" * 32 + " " + "a" * 32
@@ -626,9 +827,9 @@ class RobolectricSeedTest(HostTest):
 
 class FixturePublicationTest(HostTest):
     def publish(self, output: Path, proof: Path) -> subprocess.CompletedProcess[str]:
-        node = shutil.which("node")
+        node = find_executable(None, ("node",))
         if node is None:
-            self.skipTest("requires Node.js")
+            self.fail("Node.js is required")
         # The emitter itself needs an external pinned Pi checkout. Exercise the
         # actual publisher with a filesystem error, independently of that input.
         generator = (CI / "generate-pi-kitty-fixture.mjs").read_text(encoding="utf-8")

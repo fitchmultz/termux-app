@@ -1,4 +1,5 @@
 #!/bin/bash
+set -euo pipefail
 
 parse_deb822_sources() {
 	awk '

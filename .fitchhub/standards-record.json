@@ -1,0 +1,38 @@
+{
+  "$schema": "https://fitchhub.com/standards/waivers.schema.json",
+  "standards": [
+    {
+      "slug": "agent-baseline",
+      "version": "v1.8",
+      "url": "https://fitchhub.com/standards/agent-baseline/v1.8.md"
+    },
+    {
+      "slug": "python",
+      "version": "v1.6",
+      "url": "https://fitchhub.com/standards/python/v1.6.md"
+    },
+    {
+      "slug": "oxlint-oxfmt",
+      "version": "v6.4",
+      "url": "https://fitchhub.com/standards/oxlint-oxfmt/v6.4.md"
+    },
+    {
+      "slug": "c23",
+      "version": "v1.4",
+      "url": "https://fitchhub.com/standards/c23/v1.4.md"
+    }
+  ],
+  "waivers": [
+    {
+      "id": "android-target-sdk-28-fold8",
+      "rule": "agent-baseline/v1.8#unbound-stack-android-lint-newapi",
+      "scope": "gradle.properties",
+      "approvedBy": "standards-audit-primitives-update",
+      "approvedAt": "2026-12-30",
+      "expiresOn": "2027-06-30",
+      "reason": "Fold 8 runs Android 17 (API 37) exclusively, but com.termux and com.termux.api must retain targetSdkVersion=28 (and minSdkVersion=28 <= targetSdkVersion) plus sharedUserId=\"com.termux\" so direct execve() from /data/data/com.termux/files/usr remains permitted by Android SELinux (docs/TARGET_SDK.md). Disabling NewApi and InlinedApi in the four API 29-34 modules avoids dead pre-API-37 version branches while compileSdk 37.2 checks all API signatures.",
+      "compensatingCheck": "Gradle compiles against compileSdk 37.2 with javac -Xlint:all -Werror, runs full lintDebug (abortOnError=true, warningsAsErrors=true) across all five modules, verifies APK metadata with verify-release-apk.sh and verify-termux-api-apk.sh, and validates live behavior on Fold 8 Android 17."
+    }
+  ],
+  "sizeOverrides": []
+}

@@ -6,6 +6,8 @@ set -euo pipefail
 # Usage:
 #   tools/ci/verify-release-apk.sh [--embedded-bootstrap] [--bootstrap-lock <path>] <apk> <version_name> <version_code>
 
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+
 EMBEDDED=0
 BOOTSTRAP_LOCK=""
 while [ "$#" -gt 0 ]; do
@@ -113,84 +115,13 @@ if [ "$packaged_abis" != 'arm64-v8a' ]; then
 fi
 
 if [ "$EMBEDDED" -eq 1 ] && [ -z "$BOOTSTRAP_LOCK" ]; then
-  BOOTSTRAP_LOCK="$(dirname "$0")/../bootstrap/bootstrap.lock.json"
+  BOOTSTRAP_LOCK="$SCRIPT_DIR/../bootstrap/bootstrap.lock.json"
   if [ ! -f "$BOOTSTRAP_LOCK" ]; then
     BOOTSTRAP_LOCK="$PWD/tools/bootstrap/bootstrap.lock.json"
   fi
 fi
 
-python3 -I - "$APK" "$EMBEDDED" "$BOOTSTRAP_LOCK" <<'PY'
-import hashlib
-import json
-import re
-import struct
-import sys
-import zipfile
-
-ELF_HEADER = struct.Struct("<16sHHIQQQIHHHHHH")
-PROGRAM_HEADER = struct.Struct("<IIQQQQQQ")
-PAGE = 0x4000
-REQUIRED = {"lib/arm64-v8a/libtermux.so", "lib/arm64-v8a/liblocal-socket.so"}
-
-
-def verify_libraries(apk):
-    found = set()
-    for entry in apk.infolist():
-        name = entry.filename
-        if not re.fullmatch(r"lib/arm64-v8a/[^/]+\.so", name):
-            continue
-        if name in found or entry.compress_type != zipfile.ZIP_STORED:
-            raise ValueError(f"Expected one uncompressed {name}")
-        found.add(name)
-        with apk.open(entry) as library:
-            header = library.read(ELF_HEADER.size)
-            if len(header) != ELF_HEADER.size:
-                raise ValueError(f"{name} has a truncated ELF header")
-            ident, _, machine, _, _, phoff, _, _, _, phsize, phnum, *_ = ELF_HEADER.unpack(header)
-            if not ident.startswith(b"\x7fELF\x02\x01") or machine != 183:
-                raise ValueError(f"{name} is not ELF64 little-endian AArch64")
-            if phsize != PROGRAM_HEADER.size or phoff + phnum * phsize > entry.file_size:
-                raise ValueError(f"{name} has an invalid ELF program header table")
-            library.seek(phoff)
-            load_segments = 0
-            for _ in range(phnum):
-                kind, _, offset, vaddr, _, _, _, align = PROGRAM_HEADER.unpack(library.read(phsize))
-                if kind != 1:  # PT_LOAD
-                    continue
-                load_segments += 1
-                if align < PAGE or offset % PAGE != vaddr % PAGE:
-                    raise ValueError(f"{name} has a PT_LOAD segment that is not 16 KiB aligned")
-            if not load_segments:
-                raise ValueError(f"{name} has no ELF PT_LOAD segments")
-    if missing := REQUIRED - found:
-        raise ValueError(f"APK is missing required native libraries: {', '.join(sorted(missing))}")
-
-
-def verify_bootstrap(apk, lock_path):
-    try:
-        with open(lock_path, encoding="utf-8") as lock_file:
-            lock = json.load(lock_file)
-    except (OSError, ValueError) as error:
-        raise ValueError(f"Cannot read bootstrap lock {lock_path}: {error}") from error
-    expected = lock.get("archive_sha256") if isinstance(lock, dict) else None
-    if not isinstance(expected, str) or not re.fullmatch(r"[0-9a-fA-F]{64}", expected):
-        raise ValueError(f"Invalid archive_sha256 in {lock_path}: expected 64 hexadecimal digits")
-    name = "assets/bootstrap-aarch64.zip"
-    if apk.namelist().count(name) != 1 or apk.getinfo(name).compress_type != zipfile.ZIP_STORED:
-        raise ValueError(f"Expected one uncompressed {name}")
-    with apk.open(name) as archive:
-        if hashlib.file_digest(archive, "sha256").hexdigest() != expected.lower():
-            raise ValueError(f"{name} differs from the locked recovery archive")
-
-
-try:
-    with zipfile.ZipFile(sys.argv[1]) as apk:
-        verify_libraries(apk)
-        if sys.argv[2] == "1":
-            verify_bootstrap(apk, sys.argv[3])
-except (OSError, ValueError, struct.error, zipfile.BadZipFile) as error:
-    sys.exit(f"verify-release-apk: {error}")
-PY
+python3 -I -B "$SCRIPT_DIR/verify_release_apk.py" "$APK" "$EMBEDDED" "$BOOTSTRAP_LOCK"
 
 if [ "$EMBEDDED" -eq 0 ]; then
   if grep -Fxq 'assets/bootstrap-aarch64.zip' <<<"$apk_entries"; then

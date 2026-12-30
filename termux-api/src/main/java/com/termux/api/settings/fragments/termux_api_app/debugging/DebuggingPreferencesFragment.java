@@ -5,10 +5,8 @@ import android.os.Bundle;
 
 import androidx.annotation.Keep;
 import androidx.annotation.NonNull;
-import androidx.annotation.Nullable;
 import androidx.preference.ListPreference;
 import androidx.preference.PreferenceCategory;
-import androidx.preference.PreferenceDataStore;
 import androidx.preference.PreferenceFragmentCompat;
 import androidx.preference.PreferenceManager;
 
@@ -61,75 +59,4 @@ public class DebuggingPreferencesFragment extends PreferenceFragmentCompat {
 
         return logLevelListPreference;
     }
-}
-
-class DebuggingPreferencesDataStore extends PreferenceDataStore {
-
-    private static final String LOG_TAG = "DebuggingPreferencesDataStore";
-
-    private final Context mContext;
-    private final TermuxAPIAppSharedPreferences mPreferences;
-
-    private static DebuggingPreferencesDataStore mInstance;
-
-    private DebuggingPreferencesDataStore(Context context) {
-        Context appContext = context.getApplicationContext();
-        mContext = appContext != null ? appContext : context;
-        mPreferences = TermuxAPIAppSharedPreferences.build(mContext, true);
-    }
-
-    public static synchronized DebuggingPreferencesDataStore getInstance(Context context) {
-        if (mInstance == null) {
-            mInstance = new DebuggingPreferencesDataStore(context);
-        }
-        return mInstance;
-    }
-
-    static synchronized void resetInstanceForTesting() {
-        mInstance = null;
-    }
-
-    Context getStoredContextForTesting() {
-        return mContext;
-    }
-
-    @Override
-    @Nullable
-    public String getString(String key, @Nullable String defValue) {
-        if (mPreferences == null) return null;
-        if (key == null) return null;
-
-        switch (key) {
-            case "log_level":
-                return String.valueOf(mPreferences.getLogLevel(true));
-            default:
-                return null;
-        }
-    }
-
-    @Override
-    public void putString(String key, @Nullable String value) {
-        if (mPreferences == null) return;
-        if (key == null) return;
-
-        switch (key) {
-            case "log_level":
-                if (value != null) {
-                    try {
-                        int logLevel = Integer.parseInt(value);
-                        if (Logger.isLogLevelValid(logLevel)) {
-                            mPreferences.setLogLevel(mContext, logLevel, true);
-                        } else {
-                            Logger.logError(LOG_TAG, "Ignoring out-of-range log_level value: " + value);
-                        }
-                    } catch (NumberFormatException e) {
-                        Logger.logError(LOG_TAG, "Ignoring malformed log_level value: " + value);
-                    }
-                }
-                break;
-            default:
-                break;
-        }
-    }
-
 }

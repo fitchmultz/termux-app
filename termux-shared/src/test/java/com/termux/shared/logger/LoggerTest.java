@@ -18,7 +18,7 @@ import java.util.List;
 import static org.junit.Assert.*;
 
 @RunWith(RobolectricTestRunner.class)
-@Config(sdk = 37, manifest = Config.NONE)
+@Config(sdk = 37)
 public class LoggerTest {
     @After public void restoreLevel() {
         Logger.setLogLevel(null, Logger.DEFAULT_LOG_LEVEL);

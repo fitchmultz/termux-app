@@ -35,9 +35,8 @@ import static org.junit.Assert.*;
 import static org.robolectric.Shadows.shadowOf;
 
 @RunWith(RobolectricTestRunner.class)
-@Config(sdk = 37, manifest = Config.NONE)
+@Config(sdk = 37)
 public class PackagePermissionUtilsTest {
-    @SuppressWarnings("deprecation")
     @Test public void sixArgumentComponentSetterAlwaysShowsRequestedToastButRespectsErrorFlag() {
         Context context = RuntimeEnvironment.getApplication();
         ComponentName component = addComponent(context);
@@ -48,6 +47,8 @@ public class PackagePermissionUtilsTest {
         int toasts = ShadowToast.shownToastCount();
 
         Resources base = context.getResources();
+        // A Resources subclass supplies the failure string without loading app resources.
+        @SuppressWarnings("deprecation")
         Resources strings = new Resources(base.getAssets(), base.getDisplayMetrics(), base.getConfiguration()) {
             @Override public String getString(int id, Object... args) { return "Component state change failed"; }
         };

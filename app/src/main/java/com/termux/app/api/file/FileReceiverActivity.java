@@ -390,8 +390,9 @@ public class FileReceiverActivity extends AppCompatActivity {
             }
 
             // Do this for the user if necessary:
-            //noinspection ResultOfMethodCallIgnored
-            program.setExecutable(true);
+            if (!program.setExecutable(true) && !program.canExecute()) {
+                throw new IOException("Failed to mark $HOME/bin/" + program.getName() + " executable.");
+            }
             postService(request, new Intent(TERMUX_SERVICE.ACTION_SERVICE_EXECUTE, UriUtils.getFileUri(programPath))
                 .putExtra(TERMUX_SERVICE.EXTRA_ARGUMENTS, new String[]{argument}));
         } catch (IOException | RuntimeException e) {

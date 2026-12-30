@@ -42,6 +42,7 @@ fi
 TMP_FILES=()
 CHILD_PID=""
 cleanup() {
+  trap - EXIT HUP INT TERM
   if [ -n "$CHILD_PID" ]; then
     kill "$CHILD_PID" 2>/dev/null || true
     wait "$CHILD_PID" 2>/dev/null || true
@@ -53,9 +54,9 @@ cleanup() {
   done
 }
 trap cleanup EXIT
-trap 'cleanup; trap - EXIT; exit 129' HUP
-trap 'cleanup; trap - EXIT; exit 130' INT
-trap 'cleanup; trap - EXIT; exit 143' TERM
+trap 'cleanup; exit 129' HUP
+trap 'cleanup; exit 130' INT
+trap 'cleanup; exit 143' TERM
 
 run_tracked() {
   local rc=0
@@ -147,7 +148,10 @@ verify_gradle_wrapper
 echo "==> Python, JavaScript, Shell, Workflow, and C/C++ formatting checks"
 require_cmd ruff
 require_cmd ty
-require_cmd shellcheck
+if ! command -v shellcheck >/dev/null; then
+  echo "Required tool not found on PATH: shellcheck" >&2
+  exit 1
+fi
 require_cmd actionlint
 require_cmd node
 require_cmd npm
@@ -183,34 +187,32 @@ check_tool_version shellcheck 0.12.0
 check_tool_version node 26.0.0
 
 CLANG_FORMAT_BIN=""
-for candidate in clang-format-22 clang-format-23 clang-format-21 clang-format-20 clang-format; do
+for candidate in clang-format-23 clang-format-22 clang-format-21 clang-format-20 clang-format; do
   if command -v "$candidate" >/dev/null 2>&1; then
     CLANG_FORMAT_BIN="$candidate"
     break
   fi
 done
 if [ -z "$CLANG_FORMAT_BIN" ]; then
-  echo "Required tool not found on PATH: clang-format-22/23/21/20 or clang-format" >&2
+  echo "Required tool not found on PATH: clang-format-23/22/21/20 or clang-format" >&2
   exit 1
 fi
 
 ruff check .
 ruff format --check .
 ty check --error-on-warning --output-format concise
-shellcheck \
-  .github/actions/prepare-fold-container/prepare.sh \
-  tools/ci/check-static-profile.sh \
-  tools/ci/local-verify.sh \
-  tools/ci/restore-robolectric-seed.sh \
-  tools/ci/verify-release-apk.sh \
-  tools/bootstrap/lsof/build.sh \
-  gradlew \
-  termux-shared/src/main/res/raw/apt_info_script.sh
+git ls-files --deduplicate -z -- '*.sh' gradlew | xargs -0 shellcheck --
 actionlint -config-file .github/actionlint.yaml -shellcheck "$(command -v shellcheck)" .github/workflows/*.yml
 "$CLANG_FORMAT_BIN" --dry-run --Werror \
-  tools/ci/jni_cleanup_harness.c \
+  terminal-emulator/src/main/jni/termux.c \
+  terminal-emulator/src/main/jni/termux_jni.h \
+  terminal-emulator/src/main/jni/compat_c23.h \
+  termux-shared/src/main/cpp/local-socket.cpp \
+  termux-shared/src/main/cpp/local-socket-core.cpp \
+  termux-shared/src/main/cpp/local-socket-core.h \
   termux-shared/src/test/cpp/local-socket-test.cpp \
-  termux-shared/src/test/cpp/android/log.h
+  termux-shared/src/test/cpp/android/log.h \
+  tools/ci/jni_cleanup_harness_test.c
 
 if command -v sha256sum >/dev/null 2>&1; then
   CI_LOCK_SHA="$(sha256sum "$ROOT/tools/ci/package-lock.json" | cut -d' ' -f1)"
@@ -220,6 +222,8 @@ fi
 CI_LOCK_STAMP="$ROOT/tools/ci/node_modules/.ci-lock.sha256"
 if [ ! -x "$ROOT/tools/ci/node_modules/.bin/oxlint" ] \
   || [ ! -x "$ROOT/tools/ci/node_modules/.bin/oxfmt" ] \
+  || [ ! -x "$ROOT/tools/ci/node_modules/.bin/tsrs" ] \
+  || [ ! -x "$ROOT/tools/ci/node_modules/.bin/tsrs-lint" ] \
   || [ ! -x "$ROOT/tools/ci/node_modules/.bin/tsc" ] \
   || [ ! -f "$CI_LOCK_STAMP" ] \
   || [ "$(cat "$CI_LOCK_STAMP")" != "$CI_LOCK_SHA" ]; then
@@ -228,10 +232,14 @@ if [ ! -x "$ROOT/tools/ci/node_modules/.bin/oxlint" ] \
   printf '%s\n' "$CI_LOCK_SHA" > "$CI_LOCK_STAMP"
 fi
 (cd "$ROOT/tools/ci" && npm run check)
+sh tools/check-size.sh --root .
+sh tools/ci/check-java-size.sh --root .
+node tools/ci/check-waivers.mjs --root . --probe
+python3 -I -B tools/ci/check_action_pins.py
 
 echo "==> Static profile and bootstrap runner checks"
 PROFILE_ENV="$(bash tools/ci/check-static-profile.sh --print-env)"
-FOLD_CI_HOST_ONLY="$HOST_ONLY" python3 -B -m unittest discover -s tools/ci -p 'test_*.py'
+FOLD_CI_HOST_ONLY="$HOST_ONLY" python3 -B -W error -m unittest discover -s tools/ci -p 'test_*.py'
 profile_val() {
   awk -F= -v key="$1" '$1 == key {print substr($0, index($0, "=") + 1); exit}' <<<"$PROFILE_ENV"
 }
@@ -256,7 +264,7 @@ if [ "$REBUILD_BOOTSTRAP" -eq 1 ]; then
   rm -f "$BOOTSTRAP_ZIP"
 fi
 
-TASKS=(testDebugUnitTest)
+TASKS=(testDebugUnitTest lintDebug)
 if [ "$REBUILD_BOOTSTRAP" -eq 1 ]; then
   TASKS+=(:app:generateBootstrap)
 fi

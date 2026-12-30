@@ -1,9 +1,12 @@
 package com.termux.api.apis;
 
 import android.app.Application;
+import android.content.BroadcastReceiver;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.pm.ActivityInfo;
 import android.content.pm.ServiceInfo;
 import android.os.Bundle;
 import android.os.Looper;
@@ -219,11 +222,12 @@ public class SpeechAndTtsApiHardeningTest {
             pm.addIntentFilterForService(new android.content.ComponentName(recognition.packageName, recognition.name),
                 serviceFilter);
             // The baseline checks for an activity rather than a RecognitionService.
-            var activity = new android.content.pm.ResolveInfo();
-            activity.activityInfo = new android.content.pm.ActivityInfo();
-            activity.activityInfo.packageName = recognition.packageName;
-            activity.activityInfo.name = "TestRecognitionActivity";
-            pm.addResolveInfoForIntent(new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH), activity);
+            var activity = new ActivityInfo();
+            activity.packageName = recognition.packageName;
+            activity.name = "TestRecognitionActivity";
+            pm.addOrUpdateActivity(activity);
+            pm.addIntentFilterForActivity(new ComponentName(activity.packageName, activity.name),
+                new IntentFilter(RecognizerIntent.ACTION_RECOGNIZE_SPEECH));
         }
         return Robolectric.buildService(SpeechToTextAPI.SpeechToTextService.class).create();
     }
@@ -262,8 +266,8 @@ public class SpeechAndTtsApiHardeningTest {
         static String stdout;
         static boolean writerCheckError;
 
-        @Implementation protected static void returnData(Object context, Intent intent,
-                ResultReturner.ResultWriter writer) throws Exception {
+        @Implementation protected static void returnData(BroadcastReceiver receiver, Context context, Intent intent,
+                ResultReturner.ResultWriter writer, Runnable onFinished) throws Exception {
             if (writer instanceof ResultReturner.WithInput input) {
                 String text = intent.getStringExtra("text");
                 input.setInput(new ByteArrayInputStream((text == null ? "" : text).getBytes(StandardCharsets.UTF_8)));
@@ -274,6 +278,7 @@ public class SpeechAndTtsApiHardeningTest {
             pw.flush();
             writerCheckError = pw.checkError();
             stdout = output.toString();
+            if (onFinished != null) onFinished.run();
         }
     }
 

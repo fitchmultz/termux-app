@@ -156,7 +156,9 @@ public class IntentUtils {
                 state.remainingEntries--;
                 result.append("\n").append(key).append(": `");
                 try {
-                    result.append(switch (bundle.get(key)) {
+                    // Diagnostic extras can contain any type; Bundle has no untyped replacement.
+                    @SuppressWarnings("deprecation") Object value = bundle.get(key);
+                    result.append(switch (value) {
                         case null -> "null";
                         case int[] values -> Arrays.toString(values);
                         case byte[] values -> Arrays.toString(values);
@@ -169,7 +171,7 @@ public class IntentUtils {
                         case CharSequence[] values -> Arrays.toString(values);
                         case Parcelable[] values -> Arrays.toString(values);
                         case Bundle nested -> getBundleString(nested, state);
-                        case Object value -> value.toString();
+                        case Object other -> other.toString();
                     });
                 } catch (RuntimeException | StackOverflowError | AssertionError ignored) {
                     result.append(UNAVAILABLE);

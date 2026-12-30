@@ -251,6 +251,8 @@ public class TermuxFileAndUtilsHardeningTest {
         ShadowAppShell.fakeStdout = "apt-ok";
 
         String rawScript = "# UTF-8 café 日本語\necho @TERMUX_PREFIX@/etc/apt\n";
+        // A Resources subclass supplies the script without loading app resources.
+        @SuppressWarnings("deprecation")
         Resources customResources = new Resources(
             app.getAssets(), app.getResources().getDisplayMetrics(), app.getResources().getConfiguration()) {
             @NonNull

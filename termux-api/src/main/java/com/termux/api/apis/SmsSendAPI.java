@@ -25,7 +25,7 @@ public class SmsSendAPI {
     public static void onReceive(TermuxApiReceiver apiReceiver, Context context, final Intent intent) {
         Logger.logDebug(LOG_TAG, "onReceive");
 
-        ResultReturner.returnData(apiReceiver, intent, new ResultReturner.WithStringInput() {
+        ResultReturner.returnData(apiReceiver, context, intent, new ResultReturner.WithStringInput() {
             @RequiresPermission(allOf = { Manifest.permission.READ_PHONE_STATE, Manifest.permission.SEND_SMS })
             @Override
             public void writeResult(PrintWriter out) {

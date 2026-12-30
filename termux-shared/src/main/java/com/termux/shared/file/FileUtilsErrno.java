@@ -2,11 +2,10 @@ package com.termux.shared.file;
 
 import com.termux.shared.errors.Errno;
 
-import java.util.HashMap;
 import java.util.Map;
 
 /** The {@link Class} that defines FileUtils error messages and codes. */
-public class FileUtilsErrno extends Errno {
+public class FileUtilsErrno {
 
     public static final String TYPE = "FileUtils Error";
 
@@ -88,23 +87,15 @@ public class FileUtilsErrno extends Errno {
     public static final Errno ERRNO_FILE_NOT_EXECUTABLE_SHORT = new Errno(TYPE, 406, "The %1$s at path is not executable. Permission Denied.");
 
 
-    FileUtilsErrno(final String type, final int code, final String message) {
-        super(type, code, message);
-    }
-
-
-
     /** Defines the {@link Errno} mapping to get a shorter version of {@link FileUtilsErrno}. */
-    public static final Map<Errno, Errno> ERRNO_SHORT_MAPPING = new HashMap<Errno, Errno>() {{
-        put(ERRNO_FILE_NOT_FOUND_AT_PATH, ERRNO_FILE_NOT_FOUND_AT_PATH_SHORT);
-
-        put(ERRNO_NON_REGULAR_FILE_FOUND, ERRNO_NON_REGULAR_FILE_FOUND_SHORT);
-        put(ERRNO_NON_DIRECTORY_FILE_FOUND, ERRNO_NON_DIRECTORY_FILE_FOUND_SHORT);
-        put(ERRNO_NON_SYMLINK_FILE_FOUND, ERRNO_NON_SYMLINK_FILE_FOUND_SHORT);
-
-        put(ERRNO_FILE_NOT_READABLE, ERRNO_FILE_NOT_READABLE_SHORT);
-        put(ERRNO_FILE_NOT_WRITABLE, ERRNO_FILE_NOT_WRITABLE_SHORT);
-        put(ERRNO_FILE_NOT_EXECUTABLE, ERRNO_FILE_NOT_EXECUTABLE_SHORT);
-    }};
+    public static final Map<Errno, Errno> ERRNO_SHORT_MAPPING = Map.of(
+        ERRNO_FILE_NOT_FOUND_AT_PATH, ERRNO_FILE_NOT_FOUND_AT_PATH_SHORT,
+        ERRNO_NON_REGULAR_FILE_FOUND, ERRNO_NON_REGULAR_FILE_FOUND_SHORT,
+        ERRNO_NON_DIRECTORY_FILE_FOUND, ERRNO_NON_DIRECTORY_FILE_FOUND_SHORT,
+        ERRNO_NON_SYMLINK_FILE_FOUND, ERRNO_NON_SYMLINK_FILE_FOUND_SHORT,
+        ERRNO_FILE_NOT_READABLE, ERRNO_FILE_NOT_READABLE_SHORT,
+        ERRNO_FILE_NOT_WRITABLE, ERRNO_FILE_NOT_WRITABLE_SHORT,
+        ERRNO_FILE_NOT_EXECUTABLE, ERRNO_FILE_NOT_EXECUTABLE_SHORT
+    );
 
 }

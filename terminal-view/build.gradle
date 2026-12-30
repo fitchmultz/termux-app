@@ -10,8 +10,10 @@ java {
 
 android {
     lint {
-        // Personal Fold 8 runs Android 17 (API 37); targetSdk 28 keeps prefix execve() working.
-        disable 'NewApi'
+        abortOnError = true
+        warningsAsErrors = true
+        // Standing waiver android-target-sdk-28-fold8 (.fitchhub/standards-record.json).
+        disable 'NewApi', 'InlinedApi'
     }
 
     namespace = "com.termux.view"

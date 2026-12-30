@@ -17,7 +17,6 @@ import android.util.Log;
 
 import com.termux.api.apis.LocationServiceTransportTest.BlockingLocalSocketShadow;
 import com.termux.api.apis.SensorAPI.SensorReaderService;
-import com.termux.api.util.ResultReturner;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -34,7 +33,7 @@ import org.robolectric.annotation.Implements;
 import org.robolectric.shadow.api.Shadow;
 import org.robolectric.shadows.ShadowLocationManager;
 import org.robolectric.shadows.ShadowLog;
-import org.robolectric.shadows.ShadowSensor;
+import org.robolectric.shadows.SensorBuilder;
 import org.robolectric.shadows.ShadowSensorManager;
 import org.robolectric.util.ReflectionHelpers;
 
@@ -56,7 +55,6 @@ public class LocationAndSensorApiHardeningTest {
     private final Application app = RuntimeEnvironment.getApplication();
 
     @Before public void setUp() {
-        ResultReturner.setContext(app);
         shadowOf(app).grantPermissions(Manifest.permission.ACCESS_BACKGROUND_LOCATION,
             Manifest.permission.ACCESS_FINE_LOCATION);
     }
@@ -257,9 +255,7 @@ public class LocationAndSensorApiHardeningTest {
     }
 
     private static Sensor sensor(String name, int type) {
-        Sensor sensor = ShadowSensor.newInstance(type);
-        ReflectionHelpers.setField(sensor, "mName", name);
-        return sensor;
+        return SensorBuilder.newBuilder().setType(type).setName(name).build();
     }
 
     private static SensorEvent event(int size) {

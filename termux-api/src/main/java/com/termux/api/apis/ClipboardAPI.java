@@ -26,7 +26,7 @@ public class ClipboardAPI {
         if (version2) {
             boolean set = intent.getBooleanExtra("set", false);
             if (set) {
-                ResultReturner.returnData(apiReceiver, intent, new ResultReturner.WithStringInput() {
+                ResultReturner.returnData(apiReceiver, context, intent, new ResultReturner.WithStringInput() {
                     @Override
                     protected boolean trimInput() {
                         return false;
@@ -39,17 +39,17 @@ public class ClipboardAPI {
                 });
             } else {
                 final ClipData clipData = clipboard.getPrimaryClip();
-                ResultReturner.returnData(apiReceiver, intent, out -> writeClipData(context, clipData, out));
+                ResultReturner.returnData(apiReceiver, context, intent, out -> writeClipData(context, clipData, out));
             }
         } else {
             final String newClipText = intent.getStringExtra("text");
             if (newClipText != null) {
                 // Set clip.
                 clipboard.setPrimaryClip(ClipData.newPlainText("", newClipText));
-                ResultReturner.returnData(apiReceiver, intent, out -> {});
+                ResultReturner.returnData(apiReceiver, context, intent, out -> {});
             } else {
                 final ClipData clipData = clipboard.getPrimaryClip();
-                ResultReturner.returnData(apiReceiver, intent, out -> writeClipData(context, clipData, out));
+                ResultReturner.returnData(apiReceiver, context, intent, out -> writeClipData(context, clipData, out));
             }
         }
     }

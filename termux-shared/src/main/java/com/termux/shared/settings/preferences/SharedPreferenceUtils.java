@@ -36,6 +36,8 @@ public class SharedPreferenceUtils {
      * @return The single {@link SharedPreferences} instance that can be used to retrieve and
      * modify the preference values, or {@code null} if {@code context} is null.
      */
+    // These shared-UID preferences still use disk reloads across app processes.
+    @SuppressWarnings("deprecation")
     public static SharedPreferences getPrivateAndMultiProcessSharedPreferences(Context context, String name) {
         return context == null ? null : context.getSharedPreferences(name, Context.MODE_PRIVATE | Context.MODE_MULTI_PROCESS);
     }
@@ -213,7 +215,7 @@ public class SharedPreferenceUtils {
         persist(sharedPreferences.edit().putString(key, value), key, commitToFile);
     }
 
-    @SuppressLint("ApplySharedPref")
+    @SuppressLint("ApplySharedPref") // Cross-process readers need the write to finish before reloading from disk.
     private static void persist(SharedPreferences.Editor editor, String key, boolean commitToFile) {
         if (commitToFile) {
             if (!editor.commit())

@@ -233,6 +233,7 @@ public class FileReceiverHardeningTest {
             assertEquals(0, new ProcessBuilder("mkfifo", fifo.toString()).start().waitFor());
             // Keep a writer present so a regression reports an unexpected prompt rather than hanging.
             try (var open = FileChannel.open(fifo, java.nio.file.StandardOpenOption.READ, java.nio.file.StandardOpenOption.WRITE)) {
+                assertTrue(open.isOpen());
                 activity.setIntent(new Intent(Intent.ACTION_VIEW, Uri.fromFile(alias.toFile())));
                 controller.start().resume();
                 activity.runNextWorkerTask();
@@ -275,6 +276,7 @@ public class FileReceiverHardeningTest {
 
             assertEquals(0, new ProcessBuilder("mkfifo", fifo.toString()).start().waitFor());
             try (var open = FileChannel.open(fifo, java.nio.file.StandardOpenOption.READ, java.nio.file.StandardOpenOption.WRITE)) {
+                assertTrue(open.isOpen());
                 Intent clip = new Intent(Intent.ACTION_SEND).setType("application/octet-stream");
                 clip.setClipData(ClipData.newRawUri("pipe", Uri.fromFile(fifo.toFile())));
                 controller.pause().newIntent(clip).resume();

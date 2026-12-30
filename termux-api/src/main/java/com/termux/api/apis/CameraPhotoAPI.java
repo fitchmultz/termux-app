@@ -1,7 +1,9 @@
 package com.termux.api.apis;
 
+import android.Manifest;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.graphics.ImageFormat;
 import android.graphics.SurfaceTexture;
 import android.hardware.camera2.CameraAccessException;
@@ -12,14 +14,19 @@ import android.hardware.camera2.CameraManager;
 import android.hardware.camera2.CameraMetadata;
 import android.hardware.camera2.CaptureFailure;
 import android.hardware.camera2.CaptureRequest;
+import android.hardware.camera2.params.OutputConfiguration;
+import android.hardware.camera2.params.SessionConfiguration;
 import android.hardware.camera2.params.StreamConfigurationMap;
+import android.hardware.display.DisplayManager;
 import android.media.Image;
 import android.media.ImageReader;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Size;
+import android.view.Display;
 import android.view.Surface;
-import android.view.WindowManager;
+
+import androidx.core.content.ContextCompat;
 
 import com.termux.api.TermuxApiReceiver;
 import com.termux.api.util.ResultReturner;
@@ -36,6 +43,7 @@ import java.nio.ByteBuffer;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -50,7 +58,7 @@ public class CameraPhotoAPI {
         final String filePath = intent.getStringExtra("file");
         final String cameraId = Objects.toString(intent.getStringExtra("camera"), "0");
 
-        ResultReturner.returnData(apiReceiver, intent, stdout -> {
+        ResultReturner.returnData(apiReceiver, context, intent, stdout -> {
             if (filePath == null || filePath.isEmpty()) {
                 stdout.println("ERROR: " + "File path not passed");
                 return;
@@ -84,7 +92,9 @@ public class CameraPhotoAPI {
         PhotoCapture capture = new PhotoCapture(context, outputFile, stdout);
         try {
             capture.open(cameraId);
-            Looper.loop();
+            if (!capture.isClosed()) {
+                Looper.loop();
+            }
         } catch (CameraAccessException | RuntimeException e) {
             capture.fail("Could not open camera", e);
         } finally {
@@ -122,11 +132,15 @@ public class CameraPhotoAPI {
         }
 
         void open(String cameraId) throws CameraAccessException {
+            if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA)
+                    != PackageManager.PERMISSION_GRANTED) {
+                fail("Camera permission not granted");
+                return;
+            }
             manager = context.getSystemService(CameraManager.class);
             handler.postDelayed(timeout, CAPTURE_TIMEOUT_MS);
             // Use a live daemon executor so a late onOpened/onDisconnected/onError callback arriving
             // after watchdog timeout still runs and closes the camera device after this looper quits.
-            //noinspection MissingPermission
             manager.openCamera(cameraId, OPEN_CALLBACK_EXECUTOR, this);
         }
 
@@ -212,27 +226,33 @@ public class CameraPhotoAPI {
             previewTexture = new SurfaceTexture(1);
             previewSurface = new Surface(previewTexture);
 
-            device.createCaptureSession(List.of(imageSurface, previewSurface), new CameraCaptureSession.StateCallback() {
-                @Override public void onConfigured(CameraCaptureSession configuredSession) {
-                    session = configuredSession;
-                    if (isClosed()) return;
-                    try {
-                        CaptureRequest.Builder preview = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
-                        preview.addTarget(previewSurface);
-                        preview.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
-                        preview.set(CaptureRequest.CONTROL_AE_MODE, exposureMode);
-                        session.setRepeatingRequest(preview.build(), null, handler);
-                        handler.postDelayed(() -> captureImage(device, imageSurface, exposureMode, characteristics), PREVIEW_WARMUP_MS);
-                    } catch (CameraAccessException | RuntimeException e) {
-                        fail("Could not start camera preview", e);
+            SessionConfiguration sessionConfig = new SessionConfiguration(
+                SessionConfiguration.SESSION_REGULAR,
+                List.of(new OutputConfiguration(imageSurface), new OutputConfiguration(previewSurface)),
+                handler::post,
+                new CameraCaptureSession.StateCallback() {
+                    @Override public void onConfigured(CameraCaptureSession configuredSession) {
+                        session = configuredSession;
+                        if (isClosed()) return;
+                        try {
+                            CaptureRequest.Builder preview = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
+                            preview.addTarget(previewSurface);
+                            preview.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
+                            preview.set(CaptureRequest.CONTROL_AE_MODE, exposureMode);
+                            session.setRepeatingRequest(preview.build(), null, handler);
+                            handler.postDelayed(() -> captureImage(device, imageSurface, exposureMode, characteristics), PREVIEW_WARMUP_MS);
+                        } catch (CameraAccessException | RuntimeException e) {
+                            fail("Could not start camera preview", e);
+                        }
+                    }
+
+                    @Override public void onConfigureFailed(CameraCaptureSession failedSession) {
+                        session = failedSession;
+                        fail("Could not configure camera capture session");
                     }
                 }
-
-                @Override public void onConfigureFailed(CameraCaptureSession failedSession) {
-                    session = failedSession;
-                    fail("Could not configure camera capture session");
-                }
-            }, handler);
+            );
+            device.createCaptureSession(sessionConfig);
         }
 
         private void captureImage(CameraDevice device, Surface imageSurface, int exposureMode,
@@ -345,8 +365,9 @@ public class CameraPhotoAPI {
         }
 
         int deviceOrientation;
-        final int deviceRotation =
-                ((WindowManager) context.getSystemService(Context.WINDOW_SERVICE)).getDefaultDisplay().getRotation();
+        DisplayManager displayManager = context.getSystemService(DisplayManager.class);
+        Display display = displayManager != null ? displayManager.getDisplay(Display.DEFAULT_DISPLAY) : null;
+        final int deviceRotation = display != null ? display.getRotation() : Surface.ROTATION_0;
         switch (deviceRotation) {
             case Surface.ROTATION_0:
                 deviceOrientation = 0;
@@ -362,10 +383,10 @@ public class CameraPhotoAPI {
                 break;
             default:
                 Logger.logInfo(LOG_TAG,
-                        String.format("Default display has unknown rotation %d. Assuming 0 degrees.", deviceRotation));
+                        String.format(Locale.US, "Default display has unknown rotation %d. Assuming 0 degrees.", deviceRotation));
                 deviceOrientation = 0;
         }
-        Logger.logInfo(LOG_TAG, String.format("Device orientation: %d degrees", deviceOrientation));
+        Logger.logInfo(LOG_TAG, String.format(Locale.US, "Device orientation: %d degrees", deviceOrientation));
 
         int jpegOrientation;
         if (isFrontFacing) {
@@ -375,7 +396,7 @@ public class CameraPhotoAPI {
         }
         // Add an extra 360 because (-90 % 360) == -90 and Android won't accept a negative rotation.
         jpegOrientation = (jpegOrientation + 360) % 360;
-        Logger.logInfo(LOG_TAG, String.format("Returning JPEG orientation of %d degrees", jpegOrientation));
+        Logger.logInfo(LOG_TAG, String.format(Locale.US, "Returning JPEG orientation of %d degrees", jpegOrientation));
         return jpegOrientation;
     }
 }

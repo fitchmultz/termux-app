@@ -114,7 +114,7 @@ public final class HelpActivity extends AppCompatActivity {
 
         TextView message = new TextView(this);
         message.setGravity(Gravity.CENTER);
-        message.setText("The help page renderer stopped. Tap Retry to reload.");
+        message.setText(R.string.help_renderer_stopped);
         layout.addView(message);
 
         mReloadButton = new Button(this);
@@ -172,13 +172,6 @@ public final class HelpActivity extends AppCompatActivity {
                 return handleMainFrameNavigation(request.getUrl());
             }
 
-            @SuppressWarnings("deprecation")
-            @Override
-            public boolean shouldOverrideUrlLoading(WebView view, String url) {
-                if (view == null || view != mWebView) return true;
-                return handleMainFrameNavigation(url == null ? null : Uri.parse(url));
-            }
-
             @Override
             public void doUpdateVisitedHistory(WebView view, String url, boolean isReload) {
                 if (view == mWebView) mHistoryCallback.setEnabled(view.canGoBack());
@@ -200,13 +193,6 @@ public final class HelpActivity extends AppCompatActivity {
                 if (request == null || request.isForMainFrame()) {
                     mProgressBar.setVisibility(View.GONE);
                 }
-            }
-
-            @SuppressWarnings("deprecation")
-            @Override
-            public void onReceivedError(WebView view, int errorCode, String description, String failingUrl) {
-                if (view != mWebView) return;
-                mProgressBar.setVisibility(View.GONE);
             }
 
             @Override
