@@ -28,10 +28,19 @@ public class ShellUtils {
     /** Setup shell command arguments for the execute. */
     @NonNull
     public static String[] setupShellCommandArguments(@NonNull String executable, @Nullable String[] arguments) {
+        validateShellCommandArguments(arguments);
         List<String> result = new ArrayList<>();
         result.add(executable);
         if (arguments != null) Collections.addAll(result, arguments);
         return result.toArray(new String[0]);
+    }
+
+    public static void validateShellCommandArguments(@Nullable String[] arguments) {
+        if (arguments == null) return;
+        for (int i = 0; i < arguments.length; i++) {
+            if (arguments[i] == null)
+                throw new IllegalArgumentException("Shell argument " + (i + 1) + " is null");
+        }
     }
 
     /** Get basename for executable. */

@@ -3,6 +3,8 @@ package com.termux.shared.shell.am;
 import android.Manifest;
 import android.app.Application;
 import android.content.Context;
+import android.system.ErrnoException;
+import android.system.OsConstants;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -12,6 +14,7 @@ import com.termux.shared.R;
 import com.termux.shared.android.PackageUtils;
 import com.termux.shared.android.PermissionUtils;
 import com.termux.shared.errors.Error;
+import com.termux.shared.errors.FunctionErrno;
 import com.termux.shared.logger.Logger;
 import com.termux.shared.net.socket.local.ILocalSocketManager;
 import com.termux.shared.net.socket.local.LocalClientSocket;
@@ -28,6 +31,8 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Locale;
+import java.util.Objects;
 
 /**
  * A AF_UNIX/SOCK_STREAM local server managed with {@link LocalSocketManager} whose
@@ -60,6 +65,7 @@ import java.util.List;
 public class AmSocketServer {
 
     public static final String LOG_TAG = "AmSocketServer";
+    private static final int MAX_OUTPUT_BYTES = 1024 * 1024;
 
     /**
      * Create the {@link AmSocketServer} {@link LocalServerSocket} and start listening for new {@link LocalClientSocket}.
@@ -81,13 +87,12 @@ public class AmSocketServer {
 
     public static void processAmClient(@NonNull LocalSocketManager localSocketManager,
                                        @NonNull LocalClientSocket clientSocket) {
-        Error error;
-
         // Read amCommandString client sent and close input stream
         StringBuilder data = new StringBuilder();
-        error = clientSocket.readDataOnInputStream(data, true);
+        Error error = clientSocket.readDataOnInputStream(data, true);
         if (error != null) {
-            sendResultToClient(localSocketManager, clientSocket, 1, null, error.toString());
+            if (!logPeerDisconnect(error))
+                sendResultToClient(localSocketManager, clientSocket, 1, null, error.toString());
             return;
         }
 
@@ -111,7 +116,12 @@ public class AmSocketServer {
             Logger.logDebug(LOG_TAG, "am command received from peer " + clientSocket.getPeerCred().getMinimalString() +
                 "\n" + ExecutionCommand.getArgumentsLogString("am command", amCommandArray));
 
-        AmSocketServerRunConfig amSocketServerRunConfig = (AmSocketServerRunConfig) localSocketManager.getLocalSocketRunConfig();
+        if (!(localSocketManager.getLocalSocketRunConfig() instanceof AmSocketServerRunConfig amSocketServerRunConfig)) {
+            error = FunctionErrno.ERRNO_PARAMETER_NOT_INSTANCE_OF.getError(
+                "localSocketRunConfig", "processAmClient", AmSocketServerRunConfig.class.getSimpleName());
+            sendResultToClient(localSocketManager, clientSocket, 1, null, error.toString());
+            return;
+        }
 
         // Run am command and send its result to the client
         StringBuilder stdout = new StringBuilder();
@@ -150,9 +160,36 @@ public class AmSocketServer {
 
         // Send result to client and close output stream
         Error error = clientSocket.sendDataToOutputStream(result.toString(), true);
-        if (error != null) {
+        if (error != null && !logPeerDisconnect(error)) {
             localSocketManager.onError(clientSocket, error);
         }
+    }
+
+    private static boolean logPeerDisconnect(Error error) {
+        boolean disconnected = isPeerDisconnectMessage(error.getMessage());
+        List<Throwable> causes = error.getThrowablesList();
+        if (!disconnected && causes != null) {
+            for (Throwable throwable : causes) {
+                for (Throwable cause = throwable; cause != null; cause = cause.getCause()) {
+                    if ((cause instanceof ErrnoException errno &&
+                        (errno.errno == OsConstants.EPIPE || errno.errno == OsConstants.ECONNRESET)) ||
+                        isPeerDisconnectMessage(cause.getMessage())) {
+                        disconnected = true;
+                        break;
+                    }
+                }
+                if (disconnected) break;
+            }
+        }
+        if (disconnected) Logger.logDebug(LOG_TAG, error.getMessage());
+        return disconnected;
+    }
+
+    private static boolean isPeerDisconnectMessage(String message) {
+        if (message == null) return false;
+        String lower = message.toLowerCase(Locale.ROOT);
+        return lower.contains("epipe") || lower.contains("broken pipe") ||
+            lower.contains("econnreset") || lower.contains("connection reset by peer");
     }
 
     /**
@@ -224,11 +261,17 @@ public class AmSocketServer {
                                      @NonNull StringBuilder stdout, @NonNull StringBuilder stderr,
                                      boolean checkDisplayOverAppsPermission,
                                      @Nullable int[] exitCodeOut) {
-        try (ByteArrayOutputStream stdoutByteStream = new ByteArrayOutputStream();
+        try (CappedOutputStream stdoutByteStream = new CappedOutputStream();
              PrintStream stdoutPrintStream = new PrintStream(stdoutByteStream, false, StandardCharsets.UTF_8);
-             ByteArrayOutputStream stderrByteStream = new ByteArrayOutputStream();
+             CappedOutputStream stderrByteStream = new CappedOutputStream();
              PrintStream stderrPrintStream = new PrintStream(stderrByteStream, false, StandardCharsets.UTF_8)) {
             try {
+                if (!(context.getApplicationContext() instanceof Application application)) {
+                    if (exitCodeOut != null && exitCodeOut.length > 0) exitCodeOut[0] = 1;
+                    return FunctionErrno.ERRNO_PARAMETER_NOT_INSTANCE_OF.getError(
+                        "applicationContext", "runAmCommand", Application.class.getSimpleName());
+                }
+
                 if (checkDisplayOverAppsPermission && amCommandArray != null && amCommandArray.length >= 1 &&
                     (amCommandArray[0].equals("start") || amCommandArray[0].equals("startservice")) &&
                     !PermissionUtils.validateDisplayOverOtherAppsPermissionForPostAndroid10(context, true)) {
@@ -236,18 +279,18 @@ public class AmSocketServer {
                         PackageUtils.getAppNameForPackage(context)));
                 }
 
-                int exitCode = new Am(stdoutPrintStream, stderrPrintStream, (Application) context.getApplicationContext()).run(amCommandArray);
+                int exitCode = new Am(stdoutPrintStream, stderrPrintStream, application).run(amCommandArray);
                 if (exitCodeOut != null && exitCodeOut.length > 0) {
                     exitCodeOut[0] = exitCode;
                 }
             } finally {
                 // Set stdout to value set by am command in stdoutPrintStream
                 stdoutPrintStream.flush();
-                stdout.append(stdoutByteStream.toString(StandardCharsets.UTF_8));
+                stdoutByteStream.appendTo(stdout);
 
                 // Set stderr to value set by am command in stderrPrintStream
                 stderrPrintStream.flush();
-                stderr.append(stderrByteStream.toString(StandardCharsets.UTF_8));
+                stderrByteStream.appendTo(stderr);
             }
         } catch (Exception e) {
             if (exitCodeOut != null && exitCodeOut.length > 0) {
@@ -259,9 +302,28 @@ public class AmSocketServer {
         return null;
     }
 
+    private static final class CappedOutputStream extends ByteArrayOutputStream {
+        private boolean truncated;
 
+        @Override
+        public synchronized void write(int value) {
+            if (count < MAX_OUTPUT_BYTES) super.write(value);
+            else truncated = true;
+        }
 
+        @Override
+        public synchronized void write(byte[] buffer, int offset, int length) {
+            Objects.checkFromIndexSize(offset, length, buffer.length);
+            int retained = Math.min(length, MAX_OUTPUT_BYTES - count);
+            if (retained < length) truncated = true;
+            super.write(buffer, offset, retained);
+        }
 
+        synchronized void appendTo(StringBuilder output) {
+            output.append(toString(StandardCharsets.UTF_8));
+            if (truncated) output.append("\n[am output truncated]\n");
+        }
+    }
 
     /** Implementation for {@link ILocalSocketManager} for {@link AmSocketServer}. */
     public abstract static class AmSocketServerClient extends LocalSocketManagerClientBase {

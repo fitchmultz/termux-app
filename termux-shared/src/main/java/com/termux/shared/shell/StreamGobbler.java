@@ -93,6 +93,8 @@ public class StreamGobbler extends Thread {
     private final int maxRetainedChars;
     @Nullable
     private final LongConsumer totalCharsConsumer;
+    /** Total characters read into the string capture, guarded with stringWriter by this monitor. */
+    private long totalChars;
     /** Whether the gobbler is consuming its stream or parked for another reader. */
     private enum Gobbling { RUNNING, SUSPENDED }
     private Gobbling gobbling = Gobbling.RUNNING;
@@ -234,7 +236,6 @@ public class StreamGobbler extends Thread {
         if (loggingEnabled)
             Logger.logVerbose(LOG_TAG, "Using custom log level: " + mLogLevel + ", current log level: " + Logger.getLogLevel());
 
-        long totalChars = 0;
         try {
             if (!loggingEnabled && stringWriter == null && listWriter == null && lineListener == null) {
                 // readLine() would still accumulate an entire unterminated line.
@@ -246,8 +247,8 @@ public class StreamGobbler extends Thread {
                 return;
             }
 
-            if (stringWriter != null && listWriter == null && lineListener == null) {
-                totalChars = runChunkedStringWriter(defaultLogTag, loggingEnabled);
+            if (listWriter == null && lineListener == null) {
+                runChunkedReader(defaultLogTag, loggingEnabled);
                 return;
             }
 
@@ -267,30 +268,37 @@ public class StreamGobbler extends Thread {
                 // reader probably closed, expected exit condition
             }
         } finally {
-            if (stringWriter != null && maxRetainedChars > 0) {
-                trimCappedStringWriter();
+            try {
+                synchronized (this) {
+                    if (stringWriter != null && maxRetainedChars > 0)
+                        trimCappedStringWriter();
+                }
+                if (totalCharsConsumer != null) {
+                    totalCharsConsumer.accept(totalChars);
+                }
+            } finally {
+                synchronized (this) {
+                    finished = true;
+                    notifyAll();
+                }
+                notifyStreamClosed();
             }
-            if (totalCharsConsumer != null) {
-                totalCharsConsumer.accept(totalChars);
-            }
-            synchronized (this) {
-                finished = true;
-                this.notifyAll();
-            }
-            notifyStreamClosed();
         }
     }
 
-    private long runChunkedStringWriter(String defaultLogTag, boolean loggingEnabled) {
-        long totalChars = 0;
+    private void runChunkedReader(String defaultLogTag, boolean loggingEnabled) {
         char[] buffer = new char[READ_BUFFER_CHARS];
         StringBuilder logLine = loggingEnabled ? new StringBuilder() : null;
         boolean pendingCr = false;
         try (InputStreamReader reader = new InputStreamReader(inputStream, StandardCharsets.UTF_8)) {
             int read;
             while ((read = reader.read(buffer)) != -1) {
-                totalChars += read;
-                appendToStringWriter(buffer, read);
+                if (stringWriter != null) {
+                    synchronized (this) {
+                        totalChars += read;
+                        appendToStringWriter(buffer, read);
+                    }
+                }
                 if (loggingEnabled) {
                     pendingCr = emitLogLines(defaultLogTag, logLine, buffer, read, pendingCr);
                 }
@@ -304,6 +312,13 @@ public class StreamGobbler extends Thread {
         } catch (IOException ignored) {
             // reader probably closed, expected exit condition
         }
+    }
+
+    /** Append a stable snapshot, returning the original length even when capture was capped. */
+    public synchronized long copyCapturedOutputTo(@NonNull StringBuilder output) {
+        if (stringWriter == null) return 0;
+        if (maxRetainedChars > 0) trimCappedStringWriter();
+        output.append(stringWriter);
         return totalChars;
     }
 

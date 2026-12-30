@@ -4,6 +4,7 @@ import android.app.PendingIntent;
 
 import androidx.annotation.NonNull;
 
+import com.termux.shared.data.DataUtils;
 import com.termux.shared.logger.Logger;
 import com.termux.shared.markdown.MarkdownUtils;
 
@@ -56,7 +57,11 @@ public class ResultConfig {
 
 
     public boolean isCommandWithPendingResult() {
-        return resultPendingIntent != null || resultDirectoryPath != null;
+        return hasPendingIntentResult() || !DataUtils.isNullOrEmpty(resultDirectoryPath);
+    }
+
+    public boolean hasPendingIntentResult() {
+        return resultPendingIntent != null && !DataUtils.isNullOrEmpty(resultBundleKey);
     }
 
 
@@ -82,11 +87,11 @@ public class ResultConfig {
 
         if (resultConfig.resultPendingIntent != null) {
             logString.append(resultConfig.getResultPendingIntentVariablesLogString(ignoreNull));
-            if (resultConfig.resultDirectoryPath != null)
+            if (!DataUtils.isNullOrEmpty(resultConfig.resultDirectoryPath))
                 logString.append("\n");
         }
 
-        if (resultConfig.resultDirectoryPath != null && !resultConfig.resultDirectoryPath.isEmpty())
+        if (!DataUtils.isNullOrEmpty(resultConfig.resultDirectoryPath))
             logString.append(resultConfig.getResultDirectoryVariablesLogString(ignoreNull));
 
         return logString.toString();
@@ -99,7 +104,7 @@ public class ResultConfig {
 
         resultPendingIntentVariablesString.append("Result PendingIntent Creator: `").append(resultPendingIntent.getCreatorPackage()).append("`");
 
-        if (!ignoreNull || resultBundleKey != null)
+        if (!ignoreNull || !DataUtils.isNullOrEmpty(resultBundleKey))
             resultPendingIntentVariablesString.append("\n").append(Logger.getSingleLineLogStringEntry("Result Bundle Key", resultBundleKey, "-"));
         if (!ignoreNull || resultStdoutKey != null)
             resultPendingIntentVariablesString.append("\n").append(Logger.getSingleLineLogStringEntry("Result Stdout Key", resultStdoutKey, "-"));
@@ -120,7 +125,7 @@ public class ResultConfig {
     }
 
     public String getResultDirectoryVariablesLogString(boolean ignoreNull) {
-        if (resultDirectoryPath == null) return "Result Directory Path: -";
+        if (DataUtils.isNullOrEmpty(resultDirectoryPath)) return "Result Directory Path: -";
 
         StringBuilder resultDirectoryVariablesString = new StringBuilder();
 
@@ -155,7 +160,7 @@ public class ResultConfig {
         else
             markdownString.append("**Result PendingIntent Creator:** -  ");
 
-        if (resultConfig.resultDirectoryPath != null) {
+        if (!DataUtils.isNullOrEmpty(resultConfig.resultDirectoryPath)) {
             markdownString.append("\n").append(MarkdownUtils.getSingleLineMarkdownStringEntry("Result Directory Path", resultConfig.resultDirectoryPath, "-"));
             markdownString.append("\n").append(MarkdownUtils.getSingleLineMarkdownStringEntry("Result Single File", resultConfig.resultSingleFile, "-"));
             markdownString.append("\n").append(MarkdownUtils.getSingleLineMarkdownStringEntry("Result File Basename", resultConfig.resultFileBasename, "-"));

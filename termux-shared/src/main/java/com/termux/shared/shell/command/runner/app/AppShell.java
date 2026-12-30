@@ -1,6 +1,8 @@
 package com.termux.shared.shell.command.runner.app;
 
 import android.content.Context;
+import android.system.ErrnoException;
+import android.system.OsConstants;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -25,6 +27,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -105,7 +108,13 @@ public final class AppShell {
             executionCommand.commandLabel = executableBasename;
 
         // Setup command args
-        final String[] commandArray = shellEnvironmentClient.setupShellCommandArguments(executionCommand.executable, executionCommand.arguments);
+        final String[] commandArray;
+        try {
+            ShellUtils.validateShellCommandArguments(executionCommand.arguments);
+            commandArray = shellEnvironmentClient.setupShellCommandArguments(executionCommand.executable, executionCommand.arguments);
+        } catch (SecurityException | IllegalArgumentException | NullPointerException e) {
+            return failToStart(currentPackageContext, executionCommand, e);
+        }
 
         // Setup command environment
         HashMap<String, String> environment = shellEnvironmentClient.setupShellCommandEnvironment(currentPackageContext,
@@ -134,10 +143,8 @@ public final class AppShell {
         final Process process;
         try {
             process = Runtime.getRuntime().exec(commandArray, environmentArray, new File(executionCommand.workingDirectory));
-        } catch (IOException e) {
-            executionCommand.setStateFailed(Errno.ERRNO_FAILED.getCode(), currentPackageContext.getString(R.string.error_failed_to_execute_app_shell_command, executionCommand.getCommandIdAndLabelLogString()), e);
-            AppShell.processAppShellResult(null, executionCommand);
-            return null;
+        } catch (IOException | SecurityException | IllegalArgumentException | NullPointerException e) {
+            return failToStart(currentPackageContext, executionCommand, e);
         }
 
         final AppShell appShell = new AppShell(process, executionCommand, appShellClient);
@@ -148,11 +155,9 @@ public final class AppShell {
                 @Override
                 public void run() {
                     boolean needsOutput = appShellClient != null && appShellClient.needsOutput();
-                    boolean capture = executionCommand.resultConfig.isCommandWithPendingResult() ||
-                        needsOutput ||
-                        Logger.shouldEnableLoggingForCustomLogLevel(executionCommand.backgroundCustomLogLevel);
-                    int maxRetainedChars = (executionCommand.resultConfig.resultPendingIntent != null &&
-                        executionCommand.resultConfig.resultDirectoryPath == null &&
+                    boolean capture = executionCommand.resultConfig.isCommandWithPendingResult() || needsOutput;
+                    int maxRetainedChars = (executionCommand.resultConfig.hasPendingIntentResult() &&
+                        DataUtils.isNullOrEmpty(executionCommand.resultConfig.resultDirectoryPath) &&
                         !needsOutput)
                         ? DataUtils.TRANSACTION_SIZE_LIMIT_IN_BYTES / 2
                         : 0;
@@ -162,6 +167,13 @@ public final class AppShell {
         }
 
         return appShell;
+    }
+
+    private static AppShell failToStart(Context context, ExecutionCommand command, Exception exception) {
+        command.setStateFailed(Errno.ERRNO_FAILED.getCode(), context.getString(
+            R.string.error_failed_to_execute_app_shell_command, command.getCommandIdAndLabelLogString()), exception);
+        AppShell.processAppShellResult(null, command);
+        return null;
     }
 
     /**
@@ -181,13 +193,9 @@ public final class AppShell {
         // setup stdin, and stdout and stderr gobblers
         DataOutputStream STDIN = new DataOutputStream(mProcess.getOutputStream());
         StreamGobbler STDOUT = new StreamGobbler(mExecutionCommand.mPid + "-stdout", mProcess.getInputStream(),
-            capture ? mExecutionCommand.resultData.stdout : null, mExecutionCommand.backgroundCustomLogLevel,
-            capture ? maxRetainedChars : 0,
-            (capture && maxRetainedChars > 0) ? total -> mExecutionCommand.resultData.stdoutOriginalLength = total : null);
+            capture ? new StringBuilder() : null, mExecutionCommand.backgroundCustomLogLevel, maxRetainedChars, null);
         StreamGobbler STDERR = new StreamGobbler(mExecutionCommand.mPid + "-stderr", mProcess.getErrorStream(),
-            capture ? mExecutionCommand.resultData.stderr : null, mExecutionCommand.backgroundCustomLogLevel,
-            capture ? maxRetainedChars : 0,
-            (capture && maxRetainedChars > 0) ? total -> mExecutionCommand.resultData.stderrOriginalLength = total : null);
+            capture ? new StringBuilder() : null, mExecutionCommand.backgroundCustomLogLevel, maxRetainedChars, null);
 
         boolean interrupted = false;
         boolean deliverResult = false;
@@ -203,12 +211,8 @@ public final class AppShell {
                 }
                 STDIN.close();
             } catch (IOException e) {
-                if (e.getMessage() != null && (e.getMessage().contains("EPIPE") || e.getMessage().contains("Stream closed"))) {
-                    // Method most horrid to catch broken pipe, in which case we
-                    // do nothing. The command is not a shell, the shell closed
-                    // STDIN, the script already contained the exit command, etc.
-                    // these cases we want the output instead of returning null.
-                } else {
+                // A child may legitimately exit or close its stdin before consuming all input.
+                if (!isStdinClosed(e)) {
                     synchronized (this) {
                         if (!mExecutionCommand.isStateFailed()) {
                             mExecutionCommand.setStateFailed(Errno.ERRNO_FAILED.getCode(), context.getString(R.string.error_exception_received_while_executing_app_shell_command, mExecutionCommand.getCommandIdAndLabelLogString(), e.getMessage()), e);
@@ -292,6 +296,16 @@ public final class AppShell {
                 // might be closed already
             }
             try {
+                if (capture) {
+                    // An abnormal exit can time out joining a reader. Only copy its current output.
+                    ResultData result = mExecutionCommand.resultData;
+                    long stdoutLength = STDOUT.copyCapturedOutputTo(result.stdout);
+                    long stderrLength = STDERR.copyCapturedOutputTo(result.stderr);
+                    if (maxRetainedChars > 0) {
+                        result.stdoutOriginalLength = stdoutLength;
+                        result.stderrOriginalLength = stderrLength;
+                    }
+                }
                 if (deliverResult) {
                     AppShell.processAppShellResult(this, null);
                 }
@@ -301,6 +315,20 @@ public final class AppShell {
                 }
             }
         }
+    }
+
+    private static boolean isStdinClosed(IOException exception) {
+        for (Throwable cause = exception; cause != null; cause = cause.getCause()) {
+            if (cause instanceof ErrnoException && ((ErrnoException) cause).errno == OsConstants.EPIPE)
+                return true;
+            String message = cause.getMessage();
+            if (message != null) {
+                message = message.toLowerCase(Locale.ROOT);
+                if (message.contains("epipe") || message.contains("broken pipe") || message.contains("stream closed"))
+                    return true;
+            }
+        }
+        return false;
     }
 
     private boolean cleanupAfterAbnormalExit(@NonNull DataOutputStream stdin,
@@ -364,25 +392,20 @@ public final class AppShell {
      */
     public synchronized void killIfExecuting(@NonNull final Context context, boolean processResult) {
         // If execution command has already finished executing, then no need to process results or send SIGKILL
-        if (mExecutionCommand.hasExecuted()) {
+        if (mProcessReaped || mExecutionCommand.hasCompletedExecution()) {
             Logger.logDebug(LOG_TAG, "Ignoring sending SIGKILL to \"" + mExecutionCommand.getCommandIdAndLabelLogString() + "\" AppShell since it has already finished executing");
             return;
         }
 
-        // The worker releases output only after reaping the child and joining both readers.
-        final boolean ownsRunningProcess = mExecutionCommand.canBeKilled();
-
         Logger.logDebug(LOG_TAG, "Send SIGKILL to \"" + mExecutionCommand.getCommandIdAndLabelLogString() + "\" AppShell");
 
-        if (mExecutionCommand.setStateFailed(Errno.ERRNO_FAILED.getCode(), context.getString(R.string.error_sending_sigkill_to_process))) {
+        if (!mExecutionCommand.isStateFailed() &&
+            mExecutionCommand.setStateFailed(Errno.ERRNO_FAILED.getCode(), context.getString(R.string.error_sending_sigkill_to_process))) {
             mExecutionCommand.resultData.exitCode = 137; // SIGKILL
             mProcessResultOnExit = processResult;
         }
 
-        if (ownsRunningProcess) {
-            kill();
-        }
-        // Cancellation can also arrive after waitFor(), while the worker is joining readers.
+        kill();
         closeProcessOutputStreams();
     }
 

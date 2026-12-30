@@ -7,7 +7,9 @@ import android.content.ContextWrapper;
 import android.content.Intent;
 import android.content.res.Resources;
 import android.os.Bundle;
+import android.system.ErrnoException;
 import android.system.Os;
+import android.system.OsConstants;
 
 import androidx.annotation.NonNull;
 
@@ -31,6 +33,7 @@ import org.robolectric.annotation.Config;
 import org.robolectric.annotation.Implementation;
 import org.robolectric.annotation.Implements;
 import org.robolectric.shadows.ShadowLooper;
+import org.robolectric.shadows.ShadowLog;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -41,6 +44,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -53,6 +57,8 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 @RunWith(RobolectricTestRunner.class)
@@ -75,6 +81,186 @@ public class AppShellAndGobblerHardeningTest {
         Logger.setLogLevel(null, savedLogLevel);
         RecordingSignals.reset();
         Thread.interrupted(); // clear any residual interrupt flag on test thread
+    }
+
+    @Test
+    public void alreadyFailedCommandStillKillsAndClosesItsLiveProcess() throws Exception {
+        AtomicInteger closes = new AtomicInteger();
+        InputStream pipe = new ByteArrayInputStream(new byte[0]) {
+            @Override public void close() { closes.incrementAndGet(); }
+        };
+        StubProcess process = new StubProcess(false, 4242) {
+            @Override public InputStream getInputStream() { return pipe; }
+            @Override public InputStream getErrorStream() { return pipe; }
+        };
+        ExecutionCommand command = shellCommand("true");
+        command.setState(ExecutionCommand.ExecutionState.EXECUTING);
+        command.setStateFailed(Errno.ERRNO_CANCELLED.getCode(), "earlier failure");
+
+        createAppShell(process, command, null).killIfExecuting(contextWithStrings(), true);
+
+        assertTrue(process.destroyedForcibly.get());
+        assertEquals(2, closes.get());
+        assertEquals(Errno.ERRNO_CANCELLED.getCode(), command.resultData.getErrCode());
+    }
+
+    @Test
+    public void abnormalExitPublishesSnapshotEvenIfReaderOutlivesJoinTimeout() throws Exception {
+        var readerBlocked = new CountDownLatch(1);
+        var releaseReader = new CompletableFuture<Void>();
+        var consumedLateOutput = new CountDownLatch(1);
+        InputStream slowPipe = new InputStream() {
+            private int reads;
+
+            @Override public int read() { throw new AssertionError("Expected bulk pipe reads"); }
+            @Override public int read(byte[] bytes, int offset, int length) {
+                String output;
+                switch (reads++) {
+                    case 0 -> output = "first\n";
+                    case 1 -> {
+                        readerBlocked.countDown();
+                        releaseReader.join();
+                        output = "late\n";
+                    }
+                    default -> {
+                        consumedLateOutput.countDown();
+                        return -1;
+                    }
+                }
+                byte[] utf8 = output.getBytes(StandardCharsets.UTF_8);
+                System.arraycopy(utf8, 0, bytes, offset, utf8.length);
+                return utf8.length;
+            }
+        };
+        StubProcess process = new StubProcess(false, 4242) {
+            @Override public InputStream getInputStream() { return slowPipe; }
+            @Override public int waitFor() throws InterruptedException {
+                assertTrue(readerBlocked.await(5, TimeUnit.SECONDS));
+                throw new InterruptedException("worker cancelled");
+            }
+        };
+        ExecutionCommand command = shellCommand("true");
+        command.setState(ExecutionCommand.ExecutionState.EXECUTING);
+        command.backgroundCustomLogLevel = 0;
+        AtomicReference<String> delivered = new AtomicReference<>();
+        AppShell shell = createAppShell(process, command,
+            completed -> delivered.set(completed.getExecutionCommand().resultData.stdout.toString()));
+
+        try {
+            executeInner(shell, true);
+            assertTrue(Thread.interrupted());
+            assertEquals("first\n", delivered.get());
+            assertEquals(1, consumedLateOutput.getCount());
+        } finally {
+            releaseReader.complete(null);
+        }
+
+        assertTrue(consumedLateOutput.await(5, TimeUnit.SECONDS));
+        assertEquals("first\n", command.resultData.stdout.toString());
+        assertEquals(Errno.ERRNO_CANCELLED.getCode(), command.resultData.getErrCode());
+    }
+
+    @Test
+    public void rejectsNullArgumentBeforeExecutionAndHandlesExecArgumentException() {
+        Context context = contextWithStrings();
+        String[] bad = {"good", null};
+        assertThrows(IllegalArgumentException.class, () -> ShellUtils.setupShellCommandArguments("/bin/sh", bad));
+        ExecutionCommand invalidInput = shellCommand("true");
+        invalidInput.arguments = bad;
+        assertNull(AppShell.execute(context, invalidInput, null, HOST_ENVIRONMENT, null, true));
+        assertTrue(invalidInput.isStateFailed());
+        assertTrue(invalidInput.toString().contains("good"));
+        assertFalse(invalidInput.claimResultDelivery());
+
+        // A shell environment can also build an invalid argv even when the caller's input is valid.
+        ExecutionCommand invalidArgv = shellCommand("true");
+        assertNull(AppShell.execute(context, invalidArgv, null, new HostEnvironment() {
+            @Override public String[] setupShellCommandArguments(String executable, String[] arguments) {
+                return new String[]{executable, null};
+            }
+        }, null, true));
+        assertTrue(invalidArgv.isStateFailed());
+        assertFalse(invalidArgv.claimResultDelivery());
+    }
+
+    @Test
+    public void childClosingStdinEarlyKeepsSuccessfulOutputAndExitCode() {
+        ExecutionCommand command = shellCommand("exec head -n 1");
+        command.stdin = "first line\n" + "discarded".repeat(250_000);
+
+        assertNotNull(AppShell.execute(contextWithStrings(), command, null, HOST_ENVIRONMENT, null, true));
+
+        assertTrue(command.isSuccessful());
+        assertEquals(Integer.valueOf(0), command.resultData.exitCode);
+        assertEquals("first line\n", command.resultData.stdout.toString());
+    }
+
+    @Test
+    public void recognisesEarlyStdinClosureFromMessagesAndErrnoCause() throws Exception {
+        for (IOException closed : List.of(
+            new IOException("ePiPe"), new IOException("bRoKeN pIpE"), new IOException("STREAM CLOSED"),
+            new IOException("write failed", new ErrnoException("write", OsConstants.EPIPE)))) {
+            StubProcess process = new StubProcess(false, 4242) {
+                @Override public OutputStream getOutputStream() {
+                    return new OutputStream() {
+                        @Override public void write(int value) throws IOException { throw closed; }
+                    };
+                }
+            };
+            ExecutionCommand command = shellCommand("true");
+            command.stdin = "input";
+            command.setState(ExecutionCommand.ExecutionState.EXECUTING);
+
+            executeInner(createAppShell(process, command, null), true);
+
+            assertTrue(closed.toString(), command.isSuccessful());
+            assertEquals(Integer.valueOf(0), command.resultData.exitCode);
+        }
+    }
+
+    @Test
+    public void verboseLifecycleOnlyCommandLogsBoundedLineWithoutCapturingOutput() throws Exception {
+        Logger.setLogLevel(null, Logger.LOG_LEVEL_VERBOSE);
+        ExecutionCommand command = shellCommand("head -c 65536 /dev/zero | tr '\\0' 'Z'");
+        command.resultConfig.resultDirectoryPath = "";
+        var exited = new CountDownLatch(1);
+        AppShell shell = AppShell.execute(contextWithStrings(), command, new AppShell.AppShellClient() {
+            @Override public boolean needsOutput() { return false; }
+            @Override public void onAppShellExited(AppShell completed) { exited.countDown(); }
+        }, HOST_ENVIRONMENT, null, false);
+        assertNotNull(shell);
+
+        assertTrue(exited.await(5, TimeUnit.SECONDS));
+        assertEquals(0, command.resultData.stdout.length());
+        assertEquals(0, command.resultData.stderr.length());
+        assertEquals(Integer.valueOf(0), command.resultData.exitCode);
+        var messages = ShadowLog.getLogsForTag(Logger.getDefaultLogTag() + "Command").stream()
+            .map(item -> item.msg)
+            .filter(message -> message.startsWith("[" + command.mPid + "-stdout] "))
+            .toList();
+        assertEquals(List.of("[" + command.mPid + "-stdout] " + "Z".repeat(4096)), messages);
+    }
+
+    @Test
+    public void waitForSuspendReturnsWhenCaptureCompletionCallbackThrows() throws Exception {
+        var failure = new IllegalStateException("capture consumer failed");
+        var uncaught = new AtomicReference<Throwable>();
+        StreamGobbler gobbler = new StreamGobbler("test", new ByteArrayInputStream(new byte[]{'x'}),
+            new StringBuilder(), 0, 42, count -> { throw failure; });
+        gobbler.setUncaughtExceptionHandler((thread, throwable) -> uncaught.set(throwable));
+        var waiter = new Thread(gobbler::waitForSuspend);
+        waiter.setDaemon(true);
+        waiter.start();
+        try {
+            gobbler.start();
+            gobbler.join(5000);
+            waiter.join(1000);
+            assertSame(failure, uncaught.get());
+            assertFalse("A failed callback must still mark the reader finished", waiter.isAlive());
+        } finally {
+            gobbler.suspendGobbling();
+            waiter.join(1000);
+        }
     }
 
     // --- S16-1: ShellUtils.getPid uses Process.pid() without reflection; AppShell.kill guards pid <= 0 ---
@@ -214,6 +400,7 @@ public class AppShellAndGobblerHardeningTest {
             null, "/", ExecutionCommand.Runner.APP_SHELL.getName(), false);
         command.backgroundCustomLogLevel = 0;
         ResultConfig cfg = command.resultConfig;
+        cfg.resultDirectoryPath = "";
         cfg.resultPendingIntent = pi;
         cfg.resultBundleKey = "result";
         cfg.resultStdoutKey = "stdout";
@@ -500,7 +687,27 @@ public class AppShellAndGobblerHardeningTest {
         };
     }
 
-    private static final IShellEnvironment HOST_ENVIRONMENT = new IShellEnvironment() {
+    private static ExecutionCommand shellCommand(String script) {
+        return new ExecutionCommand(42, "/bin/sh", new String[]{"-c", script}, null, "/",
+            ExecutionCommand.Runner.APP_SHELL.getName(), false);
+    }
+
+    private static AppShell createAppShell(Process process, ExecutionCommand command,
+                                           AppShell.AppShellClient client) throws Exception {
+        var constructor = AppShell.class.getDeclaredConstructor(Process.class, ExecutionCommand.class, AppShell.AppShellClient.class);
+        constructor.setAccessible(true);
+        return constructor.newInstance(process, command, client);
+    }
+
+    private static void executeInner(AppShell shell, boolean capture) throws Exception {
+        var method = AppShell.class.getDeclaredMethod("executeInner", Context.class, boolean.class, int.class);
+        method.setAccessible(true);
+        method.invoke(shell, contextWithStrings(), capture, 0);
+    }
+
+    private static final IShellEnvironment HOST_ENVIRONMENT = new HostEnvironment();
+
+    private static class HostEnvironment implements IShellEnvironment {
         @Override public String getDefaultWorkingDirectoryPath() { return "/"; }
         @Override public String getDefaultBinPath() { return "/bin"; }
         @Override public String[] setupShellCommandArguments(String executable, String[] arguments) {
@@ -510,9 +717,9 @@ public class AppShellAndGobblerHardeningTest {
             Context context, ExecutionCommand command) {
             return new HashMap<>();
         }
-    };
+    }
 
-    private static final class StubProcess extends Process {
+    private static class StubProcess extends Process {
         private final boolean throwOnPid;
         private final long pidValue;
         final AtomicBoolean destroyedForcibly = new AtomicBoolean(false);
@@ -531,7 +738,7 @@ public class AppShellAndGobblerHardeningTest {
         @Override public OutputStream getOutputStream() { return OutputStream.nullOutputStream(); }
         @Override public InputStream getInputStream() { return InputStream.nullInputStream(); }
         @Override public InputStream getErrorStream() { return InputStream.nullInputStream(); }
-        @Override public int waitFor() { return 0; }
+        @Override public int waitFor() throws InterruptedException { return 0; }
         @Override public int exitValue() { return 0; }
         @Override public void destroy() { destroyedForcibly.set(true); }
     }

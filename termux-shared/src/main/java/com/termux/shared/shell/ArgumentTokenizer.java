@@ -191,10 +191,7 @@ public abstract class ArgumentTokenizer {
         return argList;
     }
 
-    /** Inserts backslashes before any occurrences of a backslash or
-     * quote in the given string.  Also converts any special characters
-     * appropriately.
-     */
+    /** Escape the only characters with special meaning inside double quotes. */
     protected static String _escapeQuotesAndBackslashes(String s) {
         final StringBuilder buf = new StringBuilder(s);
 
@@ -206,27 +203,6 @@ public abstract class ArgumentTokenizer {
             char c = s.charAt(i);
             if ((c == '\\') || (c == '"')) {
                 buf.insert(i, '\\');
-            }
-            // Replace any special characters with escaped versions
-            else if (c == '\n') {
-                buf.deleteCharAt(i);
-                buf.insert(i, "\\n");
-            }
-            else if (c == '\t') {
-                buf.deleteCharAt(i);
-                buf.insert(i, "\\t");
-            }
-            else if (c == '\r') {
-                buf.deleteCharAt(i);
-                buf.insert(i, "\\r");
-            }
-            else if (c == '\b') {
-                buf.deleteCharAt(i);
-                buf.insert(i, "\\b");
-            }
-            else if (c == '\f') {
-                buf.deleteCharAt(i);
-                buf.insert(i, "\\f");
             }
         }
         return buf.toString();

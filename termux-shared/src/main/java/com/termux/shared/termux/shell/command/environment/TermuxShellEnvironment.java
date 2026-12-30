@@ -15,9 +15,8 @@ import com.termux.shared.termux.shell.TermuxShellUtils;
 
 import java.nio.charset.Charset;
 import java.util.HashMap;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 
 /**
  * Environment for Termux.
@@ -37,13 +36,15 @@ public class TermuxShellEnvironment extends AndroidShellEnvironment {
 
     private static volatile CompletableFuture<Void> startup = CompletableFuture.completedFuture(null);
 
-    public static void prepareAsync(@NonNull Context context, boolean writeFile) {
-        ExecutorService worker = Executors.newSingleThreadExecutor();
-        startup = CompletableFuture.runAsync(() -> {
-            TermuxAppShellEnvironment.setTermuxAppEnvironment(context);
-            if (writeFile) writeEnvironment(context);
-        }, worker);
-        worker.shutdown();
+    public static synchronized void prepareAsync(@NonNull Context context, boolean writeFile) {
+        startup = startup.thenRunAsync(() -> {
+            try {
+                TermuxAppShellEnvironment.setTermuxAppEnvironment(context);
+                if (writeFile) writeEnvironment(context);
+            } catch (RuntimeException e) {
+                Logger.logStackTraceWithMessage(LOG_TAG, "Failed to prepare the Termux shell environment", e);
+            }
+        });
     }
 
     // Both AppShell and TermuxSession build their launch environment through this method.
@@ -87,7 +88,7 @@ public class TermuxShellEnvironment extends AndroidShellEnvironment {
         // Termux environment builds upon the Android environment
         HashMap<String, String> environment = super.getEnvironment(currentPackageContext, isFailSafe);
 
-        HashMap<String, String> termuxAppEnvironment = TermuxAppShellEnvironment.getEnvironment(currentPackageContext);
+        Map<String, String> termuxAppEnvironment = TermuxAppShellEnvironment.getEnvironment(currentPackageContext);
         if (termuxAppEnvironment != null)
             environment.putAll(termuxAppEnvironment);
 
