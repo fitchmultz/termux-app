@@ -10,6 +10,7 @@ set -euo pipefail
 
 PRINT_ENV=0
 SKIP_BOOTSTRAP_TESTS=0
+REPO_SET=0
 REPO_ROOT=""
 
 while [ "$#" -gt 0 ]; do
@@ -18,7 +19,8 @@ while [ "$#" -gt 0 ]; do
     --skip-bootstrap-tests) SKIP_BOOTSTRAP_TESTS=1 ;;
     --repo)
       shift
-      [ "$#" -gt 0 ] || { echo "--repo requires a directory path" >&2; exit 2; }
+      [ -n "${1:-}" ] || { echo "--repo requires a directory path" >&2; exit 2; }
+      REPO_SET=1
       REPO_ROOT="$1"
       ;;
     -h|--help)
@@ -33,7 +35,7 @@ while [ "$#" -gt 0 ]; do
   shift
 done
 
-if [ -z "$REPO_ROOT" ]; then
+if [ "$REPO_SET" -eq 0 ]; then
   if [ -f "$PWD/gradle.properties" ]; then
     REPO_ROOT="$PWD"
   else
@@ -74,8 +76,10 @@ for raw_line in props_path.read_text(encoding="utf-8").splitlines():
     if not line or line.startswith("#") or line.startswith("!"):
         continue
     require("=" in line, f"Malformed gradle.properties line: {raw_line!r}")
-    key, value = line.split("=", 1)
-    props[key.strip()] = value.strip()
+    key, value = (part.strip() for part in line.split("=", 1))
+    require(bool(key), f"Empty gradle.properties key: {raw_line!r}")
+    require(key not in props, f"Duplicate gradle.properties key: {key}")
+    props[key] = value
 
 
 def get_prop(name):
@@ -95,7 +99,8 @@ require(
     f"Invalid foldVersionName: {version_name!r}",
 )
 require(
-    re.fullmatch(r"[1-9][0-9]*", version_code) is not None,
+    re.fullmatch(r"[1-9][0-9]{0,9}", version_code) is not None
+    and 1 <= int(version_code) <= 2_147_483_647,
     f"Invalid foldVersionCode: {version_code!r}",
 )
 require(
@@ -112,8 +117,53 @@ require(
 )
 
 require(get_prop("foldEmbedBootstrap") == "false", "Default APK must be thin")
-lock = json.loads((repo / "tools/bootstrap/bootstrap.lock.json").read_text())
-require(re.fullmatch(r"[0-9a-f]{64}", lock.get("archive_sha256", "")), "Invalid bootstrap archive_sha256")
+
+for key in ("minSdkVersion", "targetSdkVersion"):
+    require(get_prop(key) == "28", f"Unexpected {key}: expected '28'")
+for key, minimum in (("compileSdkVersion", 1), ("compileSdkMinorVersion", 0)):
+    actual = get_prop(key)
+    require(
+        re.fullmatch(r"0|[1-9][0-9]{0,9}", actual) is not None
+        and minimum <= int(actual) <= 2_147_483_647,
+        f"Invalid {key}: {actual!r}",
+    )
+for key in ("buildToolsVersion", "ndkVersion"):
+    actual = get_prop(key)
+    require(
+        re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", actual) is not None,
+        f"Invalid {key}: {actual!r}",
+    )
+
+
+def is_sha256(value):
+    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
+
+
+lock_path = repo / "tools/bootstrap/bootstrap.lock.json"
+try:
+    lock = json.loads(lock_path.read_text(encoding="utf-8"))
+except (OSError, ValueError) as error:
+    raise SystemExit(f"check-static-profile: Cannot read {lock_path}: {error}") from None
+require(isinstance(lock, dict), "Bootstrap lock must be a JSON object")
+require(type(lock.get("schema")) is int and lock["schema"] == 1, "Invalid bootstrap lock schema")
+for field in ("profile_sha256", "archive_sha256"):
+    require(is_sha256(lock.get(field)), f"Invalid bootstrap {field}")
+provenance = lock.get("provenance")
+require(isinstance(provenance, dict), "Bootstrap lock provenance must be an object")
+for field in ("repository", "date", "signer"):
+    value = provenance.get(field)
+    require(isinstance(value, str) and value.strip(), f"Invalid bootstrap provenance {field}")
+for field in ("inrelease_sha256", "index_sha256"):
+    require(is_sha256(provenance.get(field)), f"Invalid bootstrap provenance {field}")
+packages = lock.get("packages")
+require(isinstance(packages, list) and packages, "Bootstrap lock packages must be a nonempty list")
+for index, package in enumerate(packages):
+    label = f"bootstrap packages[{index}]"
+    require(isinstance(package, dict), f"Invalid {label}: expected an object")
+    for field in ("Package", "Version", "Architecture", "Filename", "Size"):
+        value = package.get(field)
+        require(isinstance(value, str) and value.strip(), f"Invalid {label}.{field}")
+    require(is_sha256(package.get("SHA256")), f"Invalid {label}.SHA256")
 
 print(f"versionName={version_name}")
 print(f"versionCode={version_code}")

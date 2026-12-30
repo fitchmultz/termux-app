@@ -15,7 +15,12 @@ import sys
 import tempfile
 from pathlib import Path
 
-from native_gate_common import find_executable, run
+from native_gate_common import (
+    check_sanitizer_runtime,
+    find_executable,
+    run,
+    sanitizer_env,
+)
 
 CLANGXX_CANDIDATES = ("clang++-22", "clang++-21", "clang++-20", "clang++")
 CXX_CANDIDATES = (*CLANGXX_CANDIDATES, "g++-15", "g++-14", "g++")
@@ -87,15 +92,18 @@ def main() -> int:
     ]
     case_args = [args.case] if args.case else []
 
-    asan_env = dict(
-        os.environ,
-        ASAN_OPTIONS="detect_leaks=1:halt_on_error=1",
-        UBSAN_OPTIONS="halt_on_error=1:print_stacktrace=1",
-    )
-    tsan_env = dict(
-        os.environ,
-        TSAN_OPTIONS="halt_on_error=1",
-    )
+    base = [compiler, *CXX23_FLAGS, "-pthread"]
+    sanitized = [
+        *base,
+        "-g",
+        "-O1",
+        "-fno-sanitize-recover=all",
+        "-fno-omit-frame-pointer",
+    ]
+    asan_build = [*sanitized, "-D_GLIBCXX_ASSERTIONS", "-fsanitize=address,undefined"]
+    asan_env = sanitizer_env()
+    tsan_build = [*sanitized, "-fsanitize=thread"]
+    tsan_env = sanitizer_env(thread=True)
 
     with tempfile.TemporaryDirectory(prefix="termux-local-sockets-") as temporary:
         work = Path(temporary)
@@ -118,18 +126,17 @@ def main() -> int:
             env=asan_env,
         )
 
-        # 2. Fatal ASan + UBSan build and run.
+        # Prove each sanitizer fails on its own fault before testing socket code.
+        check_sanitizer_runtime(asan_build, work, language="c++", env=asan_env)
+        check_sanitizer_runtime(
+            tsan_build, work, language="c++", env=tsan_env, thread=True
+        )
+
+        # 2. Fatal ASan + LSan + UBSan build and run.
         asan_binary = str(work / "local-socket-test-asan")
         run(
             [
-                compiler,
-                *CXX23_FLAGS,
-                "-pthread",
-                "-g",
-                "-O1",
-                "-fsanitize=address,undefined",
-                "-fno-sanitize-recover=all",
-                "-fno-omit-frame-pointer",
+                *asan_build,
                 *common_cppflags,
                 str(harness_source),
                 "-o",
@@ -143,14 +150,7 @@ def main() -> int:
         tsan_binary = str(work / "local-socket-test-tsan")
         run(
             [
-                compiler,
-                *CXX23_FLAGS,
-                "-pthread",
-                "-g",
-                "-O1",
-                "-fsanitize=thread",
-                "-fno-sanitize-recover=all",
-                "-fno-omit-frame-pointer",
+                *tsan_build,
                 *common_cppflags,
                 str(harness_source),
                 "-o",
@@ -159,6 +159,14 @@ def main() -> int:
             env=tsan_env,
         )
         run([tsan_binary, *case_args], env=tsan_env, timeout=20)
+
+        # 4. Keep the test's assertions active in the optimized pass.
+        opt_binary = str(work / "local-socket-test-o2")
+        run(
+            [*base, "-O2", *common_cppflags, str(harness_source), "-o", opt_binary],
+            env=asan_env,
+        )
+        run([opt_binary, *case_args], env=asan_env, timeout=20)
     return 0
 
 

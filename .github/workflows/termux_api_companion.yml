@@ -12,6 +12,7 @@ on:
       - 'gradle/**'
       - 'build.gradle'
       - 'settings.gradle'
+      - 'tools/bootstrap/bootstrap.lock.json'
       - 'tools/ci/check-static-profile.sh'
       - 'tools/ci/restore-robolectric-seed.sh'
       - 'tools/ci/robolectric-seed.init.gradle'
@@ -35,21 +36,22 @@ defaults:
 
 concurrency:
   group: termux-api-companion-${{ github.repository }}-${{ github.event_name == 'workflow_dispatch' && 'dispatch' || github.ref }}
-  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' && github.ref != 'refs/heads/main' }}
 
 env:
   SHELL: /bin/bash
   LANG: C.UTF-8
   LC_ALL: C.UTF-8
   JDK_VERSION: '25'
-  SIGNED_APK: Termux-API-0.54.1-fold.4.apk
   FOLD_CERT: 221f36cca6e32ee1666bb210046654b26900cd9ea98c2155d0cbe66102060437
   VERIFY_APK: |
     set -euo pipefail
     tools="$ANDROID_HOME/build-tools/37.0.0"
     "$tools/zipalign" -c -P 16 4 "$1"
     badging="$("$tools/aapt" dump badging "$1")"
-    grep -F "package: name='com.termux.api' versionCode='1008' versionName='0.54.1-fold.4'" <<<"$badging"
+    package_header="$(grep '^package: ' <<<"$badging")"
+    expected_package="package: name='com.termux.api' versionCode='$VERSION_CODE' versionName='$VERSION_NAME'"
+    [[ "$package_header" == "$expected_package" || "$package_header" == "$expected_package "* ]]
     grep -Fx "targetSdkVersion:'28'" <<<"$badging"
     manifest="$("$tools/aapt" dump xmltree "$1" AndroidManifest.xml)"
     grep -E 'android:sharedUserId\([^)]+\)="com\.termux"' <<<"$manifest"
@@ -70,6 +72,9 @@ jobs:
       contents: read
     outputs:
       sha256: ${{ steps.verify.outputs.sha256 }}
+      version_code: ${{ steps.version.outputs.version_code }}
+      version_name: ${{ steps.version.outputs.version_name }}
+      signed_apk: ${{ steps.version.outputs.signed_apk }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -83,6 +88,32 @@ jobs:
       - run: |
           set -euo pipefail
           ./tools/ci/check-static-profile.sh --skip-bootstrap-tests
+      - name: Read companion version from Gradle
+        id: version
+        run: |
+          set -euo pipefail
+          python3 -I - >> "$GITHUB_OUTPUT" <<'PY'
+          import pathlib
+          import re
+
+          source = pathlib.Path("termux-api/build.gradle").read_text(encoding="utf-8")
+
+          def value(key):
+              matches = re.findall(rf"^[ \t]*{key}[ \t]*=[ \t]*(.*)$", source, re.MULTILINE)
+              if len(matches) != 1:
+                  raise SystemExit(f"Expected one {key} assignment in termux-api/build.gradle")
+              return matches[0].strip()
+
+          code = value("versionCode")
+          if not re.fullmatch(r"[1-9][0-9]{0,9}", code) or int(code) > 2_147_483_647:
+              raise SystemExit(f"Invalid companion versionCode: {code!r}")
+          name = re.fullmatch(r"""(['"])([0-9]+\.[0-9]+\.[0-9]+-fold\.[1-9][0-9]*)\1""", value("versionName"))
+          if not name:
+              raise SystemExit("Invalid companion versionName")
+          print(f"version_code={code}")
+          print(f"version_name={name[2]}")
+          print(f"signed_apk=Termux-API-{name[2]}.apk")
+          PY
       - uses: gradle/actions/wrapper-validation@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
       - &java
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
@@ -104,12 +135,29 @@ jobs:
             :termux-api:testDebugUnitTest :termux-api:assembleRelease
       - name: Verify unsigned companion and notification icons
         id: verify
+        env:
+          VERSION_CODE: ${{ steps.version.outputs.version_code }}
+          VERSION_NAME: ${{ steps.version.outputs.version_name }}
         run: |
           set -euo pipefail
           apk=termux-api/build/outputs/apk/release/termux-api-release-unsigned.apk
           bash -c "$VERIFY_APK" -- "$apk"
           tools="$ANDROID_HOME/build-tools/37.0.0"
-          if "$tools/apksigner" verify "$apk" 2>/dev/null; then exit 1; fi
+          entries="$(unzip -Z1 "$apk")"
+          if grep -Eiq '^META-INF/([^/]+\.(RSA|DSA|EC|SF)|MANIFEST\.MF|SIG-[^/]+)$' <<<"$entries"; then
+            echo "Companion APK unexpectedly contains JAR signature entries under META-INF/" >&2
+            exit 1
+          fi
+          "$tools/apksigner" --version >/dev/null
+          if verify_err="$("$tools/apksigner" verify "$apk" 2>&1 >/dev/null)"; then
+            echo "Companion APK unexpectedly contains a signing certificate" >&2
+            exit 1
+          fi
+          if ! grep -Fq 'DOES NOT VERIFY' <<<"$verify_err" ||
+             ! grep -Eiq 'Missing META-INF/MANIFEST\.MF|No JAR signatures' <<<"$verify_err"; then
+            printf 'apksigner verify failed unexpectedly (expected unsigned APK):\n%s\n' "$verify_err" >&2
+            exit 1
+          fi
           "$tools/aapt2" dump resources "$apk" | awk '$1 == "resource" {print $3}' | sort > "$RUNNER_TEMP/packed"
           (cd termux-api/src/main/res && printf '%s\n' drawable/ic_*_black_24dp.xml) |
             sed 's/\.xml$//' | sort > "$RUNNER_TEMP/icons"
@@ -129,6 +177,10 @@ jobs:
     container: *ubuntu
     timeout-minutes: 15
     environment: termux-fold-signing
+    env:
+      VERSION_CODE: ${{ needs.build.outputs.version_code }}
+      VERSION_NAME: ${{ needs.build.outputs.version_name }}
+      SIGNED_APK: ${{ needs.build.outputs.signed_apk }}
     steps:
       - run: |
           set -euo pipefail
