@@ -161,6 +161,10 @@ public class LocationAndSensorApiHardeningTest {
                 NoSensorService service = controller.get();
                 String result = HardwareApiResult.run(new Intent(command), intent -> service.onStartCommand(intent, 0, 1));
                 assertTrue(result.contains("Sensor service unavailable"));
+                long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
+                while (!shadowOf(service).isStoppedBySelf() && System.nanoTime() < deadline) {
+                    Thread.sleep(5);
+                }
                 assertTrue(shadowOf(service).isStoppedBySelf());
                 assertNull(SensorReaderService.outputWriter);
             } finally {
