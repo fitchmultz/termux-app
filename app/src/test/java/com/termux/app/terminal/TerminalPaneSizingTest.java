@@ -2,8 +2,10 @@ package com.termux.app.terminal;
 
 import android.app.Activity;
 import android.os.Bundle;
+import android.util.TypedValue;
 import android.view.View;
 import android.widget.LinearLayout;
+import android.widget.TextView;
 
 import com.termux.terminal.TerminalSession;
 import com.termux.view.TerminalView;
@@ -16,6 +18,49 @@ import org.robolectric.util.ReflectionHelpers;
 import static org.junit.Assert.*;
 
 public class TerminalPaneSizingTest extends TerminalPaneLayoutFixture {
+    @Test
+    public void onlyExplicitCompactSplitsSurviveCoverWidthAndTheOverrideClearsOnWideMeasure() {
+        TerminalPaneLayout panes = unmeasuredLayout(activities.build(Activity.class).setup().get());
+        TerminalSession a = session("Agent"), b = session("Tests");
+        panes.showSession(a);
+        panes.openBeside(b);
+        assertFalse(panes.saveState().getBoolean("allowCompact"));
+        TestActivities.size(panes, 599, 1000);
+        assertFalse(panes.isShowingBoth());
+        assertEquals(0, panes.preferredSplitHeight(599));
+        panes.toggleMaximize();
+        assertTrue(panes.isShowingBoth());
+        assertTrue(panes.saveState().getBoolean("allowCompact"));
+        assertTrue(panes.preferredSplitHeight(599) > 0);
+        Bundle compact = panes.saveState();
+
+        TerminalPaneLayout restored = unmeasuredLayout(activities.build(Activity.class).setup().get());
+        restored.restoreState(compact, handle -> a.mHandle.equals(handle) ? a : b);
+        assertTrue(restored.saveState().getBoolean("allowCompact"));
+        TestActivities.size(restored, 600, 1000);
+        assertTrue(restored.isShowingBoth());
+        assertFalse(restored.saveState().getBoolean("allowCompact"));
+        restored.restoreState(compact, handle -> a.mHandle.equals(handle) ? a : b);
+        assertEquals(0, restored.preferredSplitHeight(599));
+        TestActivities.size(restored, 599, 1000);
+        assertFalse(restored.isShowingBoth());
+        assertFalse(restored.saveState().getBoolean("allowCompact"));
+    }
+
+    @Test
+    public void wideMaximizeRestoreDoesNotPersistACompactOverride() {
+        TerminalPaneLayout panes = layout(activities.build(Activity.class).setup().get());
+        panes.showSession(session("Agent"));
+        panes.openBeside(session("Tests"));
+        panes.toggleMaximize();
+        assertFalse(panes.isShowingBoth());
+        panes.toggleMaximize();
+        assertTrue(panes.isShowingBoth());
+        assertFalse(panes.saveState().getBoolean("allowCompact"));
+        TestActivities.size(panes, 599, 1000);
+        assertFalse(panes.isShowingBoth());
+    }
+
     @Test public void terminalMinimumIncludesBordersAndDividerAndDoesNotRewriteTheRatio() {
         TerminalPaneLayout panes = layout(activities.build(Activity.class).setup().get());
         panes.showSession(session("Agent"));
@@ -54,17 +99,23 @@ public class TerminalPaneSizingTest extends TerminalPaneLayoutFixture {
             panes.showSession(session("Agent"));
             panes.openBeside(session("Tests"));
 
+            LinearLayout firstHeader = (LinearLayout) ((LinearLayout) panes.getTerminals()[0].getParent()).getChildAt(0);
+            var headerParams = firstHeader.getLayoutParams();
+            var buttonParams = firstHeader.getChildAt(1).getLayoutParams();
             for (float density : new float[]{2.25f, 3.375f, 2.25f}) {
                 metrics.density = density; // 360 -> 540 -> 360 dpi on the same views
+                metrics.scaledDensity = density * 1.2f;
                 panes.refreshForConfiguration();
                 TestActivities.size(panes, 2400, 1800);
                 assertTrue(panes.isShowingBoth());
+                assertSame(headerParams, firstHeader.getLayoutParams());
+                assertSame(buttonParams, firstHeader.getChildAt(1).getLayoutParams());
                 int targetPx = density == 2.25f ? 108 : 162;
                 int titlePaddingPx = density == 2.25f ? 23 : 34;
                 for (TerminalView terminal : panes.getTerminals()) {
                     LinearLayout pane = (LinearLayout) terminal.getParent();
                     LinearLayout header = (LinearLayout) pane.getChildAt(0);
-                    View title = header.getChildAt(0);
+                    TextView title = (TextView) header.getChildAt(0);
                     View maximize = header.getChildAt(1);
                     assertEquals("Maximize button width", targetPx, maximize.getWidth());
                     assertEquals("Maximize button height", targetPx, maximize.getHeight());
@@ -72,6 +123,8 @@ public class TerminalPaneSizingTest extends TerminalPaneLayoutFixture {
                     assertEquals("Title height", targetPx, title.getHeight());
                     assertEquals("Title left padding", titlePaddingPx, title.getPaddingLeft());
                     assertEquals("Title right padding", titlePaddingPx, title.getPaddingRight());
+                    assertEquals("Title follows logical SP at the current DPI",
+                        TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 13f, metrics), title.getTextSize(), 0f);
                 }
             }
         }

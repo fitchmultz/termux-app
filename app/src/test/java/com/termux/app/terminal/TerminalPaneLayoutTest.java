@@ -5,7 +5,11 @@ import android.os.Bundle;
 import android.os.Looper;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputConnection;
 import android.widget.LinearLayout;
+import android.widget.PopupMenu;
+import android.widget.SeekBar;
 
 import com.termux.shared.termux.terminal.io.TerminalExtraKeys;
 import com.termux.terminal.TerminalSession;
@@ -13,8 +17,14 @@ import com.termux.view.TerminalView;
 
 import org.junit.Test;
 import org.robolectric.Shadows;
+import org.robolectric.shadows.ShadowAlertDialog;
+import org.robolectric.shadows.ShadowPopupMenu;
+import org.robolectric.util.ReflectionHelpers;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.List;
+import java.util.function.Consumer;
 
 import static org.junit.Assert.*;
 
@@ -58,6 +68,106 @@ public class TerminalPaneLayoutTest extends TerminalPaneLayoutFixture {
         MotionEvent event = MotionEvent.obtain(0, 0, action, location[0] + panes.getWidth() * fraction, 0, 0);
         panes.getChildAt(1).dispatchTouchEvent(event);
         event.recycle();
+    }
+
+    @Test
+    public void swapKeepsSelectionCursorBlinkerAndTheFocusedKeyboardConnection() {
+        TerminalPaneLayout panes = layout(activities.build(Activity.class).setup().visible().get());
+        panes.showSession(session("Agent"));
+        TerminalSession second = session("Tests");
+        panes.openBeside(second);
+        TestActivities.size(panes, 900, 1000);
+        TerminalView terminal = panes.getActiveTerminal();
+        assertTrue(terminal.requestFocus());
+        InputConnection keyboard = terminal.onCreateInputConnection(new EditorInfo());
+        assertNotNull(keyboard);
+        terminal.setTerminalCursorBlinkerRate(500);
+        terminal.setTerminalCursorBlinkerState(true, true);
+        MotionEvent press = MotionEvent.obtain(0, 0, MotionEvent.ACTION_DOWN,
+            terminal.mRenderer.getFontWidth(), terminal.getPointY(2) - 1, 0);
+        terminal.startTextSelectionMode(press);
+        press.recycle();
+        assertTrue(terminal.isSelectingText());
+        assertTrue(terminal.isTerminalCursorBlinkerRunning());
+        String selection = terminal.getSelectedText();
+
+        panes.swap();
+        TestActivities.size(panes, 900, 1000);
+
+        assertSame(terminal.getParent(), panes.getChildAt(0));
+        assertSame(terminal, panes.findFocus());
+        assertTrue(terminal.isSelectingText());
+        assertEquals(selection, terminal.getSelectedText());
+        assertTrue(terminal.isTerminalCursorBlinkerRunning());
+        terminal.stopTextSelectionMode();
+        assertTrue(keyboard.commitText("x", 1));
+        assertEquals("x", input(second));
+    }
+
+    @Test
+    public void layoutChangesCancelAnOlderDividerFrame() {
+        List<Consumer<TerminalPaneLayout>> changes = List.of(
+            panes -> panes.setFraction(0.5f),
+            TerminalPaneLayout::singlePane,
+            panes -> panes.removeSession(panes.getTerminals()[0].getCurrentSession()),
+            TerminalPaneLayout::toggleMaximize,
+            panes -> panes.setSplitOrientation(LinearLayout.VERTICAL),
+            TerminalPaneLayout::swap,
+            panes -> {
+                Bundle state = panes.saveState();
+                panes.restoreState(state, handle -> {
+                    for (TerminalView terminal : panes.getTerminals()) {
+                        TerminalSession session = terminal.getCurrentSession();
+                        if (session.mHandle.equals(handle)) return session;
+                    }
+                    return null;
+                });
+            },
+            panes -> TestActivities.size(panes, 400, 1000),
+            panes -> ((Activity) panes.getContext()).setContentView(new View(panes.getContext())));
+        for (int i = 0; i < changes.size(); i++) {
+            TerminalPaneLayout panes = layout(activities.build(Activity.class).setup().visible().get());
+            panes.showSession(session("Agent"));
+            panes.openBeside(session("Tests"));
+            TestActivities.size(panes, 900, 1000);
+            drag(panes, MotionEvent.ACTION_MOVE, 0.3f);
+            changes.get(i).accept(panes);
+            Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(32));
+            assertEquals("Change " + i + " must discard the previous drag", 0.5f, panes.getFraction(), 0);
+        }
+    }
+
+    @Test
+    public void splitOptionsReplacePopupsAndDialogsAndIgnoreResizeWhileCollapsed() {
+        Activity activity = activities.build(Activity.class).setup().visible().get();
+        TerminalPaneLayout panes = layout(activity);
+        panes.showSession(session("Agent"));
+        panes.openBeside(session("Tests"));
+        TestActivities.size(panes, 900, 1000);
+        panes.showOptions(panes, () -> {});
+        PopupMenu firstMenu = ShadowPopupMenu.getLatestPopupMenu();
+        panes.showOptions(panes, () -> {});
+        assertFalse(Shadows.shadowOf(firstMenu).isShowing());
+        PopupMenu menu = ShadowPopupMenu.getLatestPopupMenu();
+        assertTrue(Shadows.shadowOf(menu).getOnMenuItemClickListener().onMenuItemClick(menu.getMenu().findItem(6)));
+        var resize = ShadowAlertDialog.getLatestAlertDialog();
+        SeekBar slider = (SeekBar) Shadows.shadowOf(resize).getView();
+        var drag = Shadows.shadowOf(slider).getOnSeekBarChangeListener();
+        drag.onProgressChanged(slider, 35, true);
+        assertEquals(0.6f, panes.getFraction(), 0);
+        panes.toggleMaximize();
+        drag.onProgressChanged(slider, 10, true);
+        assertEquals(0.6f, panes.getFraction(), 0);
+        panes.showOptions(panes, () -> {});
+        assertFalse(resize.isShowing());
+        PopupMenu detachedMenu = ShadowPopupMenu.getLatestPopupMenu();
+        Shadows.shadowOf(detachedMenu).getOnMenuItemClickListener().onMenuItemClick(detachedMenu.getMenu().findItem(6));
+        var detachedResize = ShadowAlertDialog.getLatestAlertDialog();
+        activity.setContentView(new View(activity));
+        assertFalse(Shadows.shadowOf(detachedMenu).isShowing());
+        assertFalse(detachedResize.isShowing());
+        assertNull(ReflectionHelpers.getField(panes, "resizeDialog"));
+        assertNull(ReflectionHelpers.getField(panes, "optionsMenu"));
     }
 
     @Test
@@ -195,6 +305,56 @@ public class TerminalPaneLayoutTest extends TerminalPaneLayoutFixture {
         restored.removeSession(a);
         assertSame(b, restored.getActiveTerminal().getCurrentSession());
         replacement.finish();
+    }
+
+    @Test
+    public void restoreDropsStaleAndDuplicateSlotsBeforePublishingFinalGeometry() {
+        TerminalPaneLayout panes = layout(activities.build(Activity.class).setup().get());
+        TerminalSession a = session("Agent"), b = session("Tests");
+        panes.showSession(a);
+        panes.openBeside(b);
+        Bundle state = panes.saveState();
+        state.putBoolean("reversed", true);
+        state.putBoolean("maximized", true);
+        state.putBoolean("autoVertical", true);
+        state.putInt("orientation", LinearLayout.VERTICAL);
+        state.putFloat("fraction", 0.7f);
+        int[] callbacks = {0};
+        panes.setOnActiveChanged(terminal -> {
+            callbacks[0]++;
+            assertSame(a, terminal.getCurrentSession());
+            assertNull(panes.getTerminals()[1].getCurrentSession());
+            assertSame(panes.getTerminals()[1].getParent(), panes.getChildAt(0));
+            assertEquals(LinearLayout.VERTICAL, panes.getOrientation());
+            assertEquals(0.7f, panes.getFraction(), 0);
+        });
+        panes.restoreState(state, handle -> a); // Two persisted handles now resolve to one live session.
+        assertEquals(1, callbacks[0]);
+        assertFalse(panes.isPaired());
+        assertFalse(panes.saveState().getBoolean("maximized"));
+        assertFalse(panes.saveState().getBoolean("autoVertical"));
+
+        panes.setOnActiveChanged(null);
+        panes.openBeside(b);
+        panes.restoreState(state, handle -> a.mHandle.equals(handle) ? a : null);
+        assertNull(panes.getTerminals()[1].getCurrentSession());
+        assertSame(a, panes.getActiveTerminal().getCurrentSession());
+    }
+
+    @Test
+    public void removingASplitSessionClearsMaximizeAndAutomaticStacking() {
+        TerminalPaneLayout panes = layout(activities.build(Activity.class).setup().get());
+        TestActivities.size(panes, 400, 1000);
+        TerminalSession a = session("Agent");
+        panes.showSession(a);
+        panes.openBeside(session("Tests"));
+        panes.toggleMaximize();
+        assertTrue(panes.saveState().getBoolean("maximized"));
+        assertTrue(panes.saveState().getBoolean("autoVertical"));
+        panes.removeSession(a);
+        assertFalse(panes.isPaired());
+        assertFalse(panes.saveState().getBoolean("maximized"));
+        assertFalse(panes.saveState().getBoolean("autoVertical"));
     }
 
     @Test

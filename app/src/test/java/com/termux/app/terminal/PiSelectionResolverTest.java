@@ -20,16 +20,21 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.annotation.Config;
+import org.robolectric.util.ReflectionHelpers;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
@@ -271,6 +276,38 @@ public class PiSelectionResolverTest {
         assertNull(reply(valid.replace("first", longText)));
     }
 
+    @Test
+    public void replyPayloadLimitDoesNotCountTheTerminatingLf() throws Exception {
+        String start = "{\"status\":\"selected\",\"text\":\"";
+        String end = "\"}";
+        String text = "x".repeat(2 * 1024 * 1024 - start.length() - end.length());
+        assertEquals(text, reply(start + text + end + "\n"));
+        assertNull(reply(start + text + "x" + end + "\n"));
+        assertNull(reply(start + text + end + "\nx"));
+    }
+
+    @Test
+    public void tmuxIgnoresStderrAndKillsAnOversizedUnterminatedListing() throws Exception {
+        createResolver((lookup, path, request) -> null);
+        var lookup = resolver.new Lookup(TerminalSelectionSnapshot.Action.COPY, completed::add, "");
+        assertEquals("client\n", PiSelectionResolver.runTmux(lookup, new ProcessBuilder("/bin/sh", "-c",
+            "printf 'client\\n'; printf 'tmux warning\\n' >&2")));
+
+        Path pidFile = Files.createTempFile("tmux-listing", ".pid");
+        try {
+            assertNull(PiSelectionResolver.runTmux(lookup, new ProcessBuilder("/bin/sh", "-c",
+                "printf '%s' \"$$\" > \"$1\"; head -c 262145 /dev/zero; exec sleep 4",
+                "tmux-fixture", pidFile.toString())));
+            String pid = Long.toString(Long.parseLong(Files.readString(pidFile)));
+            Process check = new ProcessBuilder("/bin/sh", "-c",
+                "for i in 1 2 3 4 5 6 7 8 9 10; do kill -0 \"$1\" 2>/dev/null || exit 0; sleep 0.05; done; exit 1",
+                "tmux-fixture", pid).start();
+            assertEquals("The oversized tmux process must be reaped", 0, check.waitFor());
+        } finally {
+            Files.delete(pidFile);
+        }
+    }
+
     private void createResolver(PiSelectionResolver.SocketClient socket) {
         resolver = new PiSelectionResolver(pid -> pid == 1234 ? TTY : null, (lookup, args) -> {
             if (args.length == 3 && args[0].equals("list-clients")) return CLIENT;
@@ -325,6 +362,22 @@ public class PiSelectionResolverTest {
         }
         assertEquals(List.of("source", "raw", "raw", "raw"), completed);
         assertTrue(posted.isEmpty());
+    }
+
+    @Test
+    public void completedLookupReleasesItsWatchdogTaskAndBothWorkersCanRetire() throws Exception {
+        put(0, 0, "raw");
+        createResolver((lookup, path, request) -> "source");
+        ScheduledThreadPoolExecutor watchdog = ReflectionHelpers.getField(resolver, "watchdog");
+        ThreadPoolExecutor worker = ReflectionHelpers.getField(resolver, "worker");
+        assertTrue(watchdog.allowsCoreThreadTimeOut());
+        assertTrue(worker.allowsCoreThreadTimeOut());
+        assertEquals(5L, watchdog.getKeepAliveTime(TimeUnit.SECONDS));
+        assertEquals(5L, worker.getKeepAliveTime(TimeUnit.SECONDS));
+        assertTrue(resolver.resolveAsync(select(0, 0, 2, 0), completed::add));
+        nextPost().run();
+        assertEquals(List.of("source"), completed);
+        assertTrue("Completion must unlink the cancelled deadline immediately", watchdog.getQueue().isEmpty());
     }
 
     @Test
