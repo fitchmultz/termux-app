@@ -137,6 +137,8 @@ public final class TerminalView extends View {
     }
 
     private MouseScrollAnchor mMouseScrollAnchor;
+    private float mVerticalWheelRemainder, mHorizontalWheelRemainder;
+    private boolean mMousePrimaryPressed;
 
     final Scroller mScroller;
     private final Runnable mFlingFrame = this::advanceFling;
@@ -148,7 +150,7 @@ public final class TerminalView extends View {
     private static final int NO_COMBINING_ACCENT = 0;
     /**
      * The dead-key accent waiting for its letter, or {@link #NO_COMBINING_ACCENT}. It is cleared by
-     * the letter that combines with it, by the next dead key that replaces it, and by reattachment.
+     * the next letter, a Ctrl/left-Alt shortcut, or reattachment.
      */
     int mCombiningAccent = NO_COMBINING_ACCENT;
 
@@ -473,6 +475,7 @@ public final class TerminalView extends View {
         private int type = AUTOFILL_TYPE_NONE;
         private int importance = IMPORTANT_FOR_AUTOFILL_NO;
         private String[] hints = new String[0];
+        private TerminalSession session;
     }
 
     private final AutoFillRequest mAutoFill = new AutoFillRequest();
@@ -569,33 +572,32 @@ public final class TerminalView extends View {
 
             @Override
             public boolean onScroll(MotionEvent e, float distanceX, float distanceY) {
-                if (mEmulator == null) return true;
+                if (mEmulator == null || mGestureRecognizer.isInProgress()) return true;
                 if (mEmulator.isMouseTrackingActive() && e.isFromSource(InputDevice.SOURCE_MOUSE)) {
-                    // If moving with mouse pointer while pressing button, report that instead of scroll.
-                    // This means that we never report moving with button press-events for touch input,
-                    // since we cannot just start sending these events without a starting press event,
-                    // which we do not do for touch input, only mouse in onTouchEvent().
-                    sendMouseEventCode(e, TerminalEmulator.MOUSE_LEFT_BUTTON_MOVED, true);
+                    // onTouchEvent already reports raw moves for a tracked primary press,
+                    // including moves below the gesture detector's scroll threshold.
+                    if (!mMousePrimaryPressed)
+                        sendMouseEventCode(e, TerminalEmulator.MOUSE_LEFT_BUTTON_MOVED, true);
+                    return true;
+                }
+                if (!scrolledWithFinger) {
+                    // Lock the axis at the first scroll, after GestureDetector's touch slop.
+                    scrolledHorizontally = mEmulator.isMouseTrackingActive() && !isSelectingText()
+                        && Math.abs(distanceX) > Math.abs(distanceY);
+                }
+                scrolledWithFinger = true;
+                if (scrolledHorizontally && !mEmulator.isMouseTrackingActive()) {
+                    scrolledHorizontally = false;
+                    mScrollRemainder = 0.0f;
+                }
+                float cellSize = scrolledHorizontally ? mRenderer.mFontWidth : mRenderer.mFontLineSpacing;
+                float distance = (scrolledHorizontally ? distanceX : distanceY) + mScrollRemainder;
+                int delta = (int) (distance / cellSize);
+                mScrollRemainder = distance - delta * cellSize;
+                if (scrolledHorizontally) {
+                    doMouseScroll(e, delta, TerminalEmulator.MOUSE_WHEELLEFT_BUTTON, TerminalEmulator.MOUSE_WHEELRIGHT_BUTTON);
                 } else {
-                    if (!scrolledWithFinger) {
-                        // Lock the axis at the first scroll, after GestureDetector's touch slop.
-                        scrolledHorizontally = mEmulator.isMouseTrackingActive() && !isSelectingText()
-                            && Math.abs(distanceX) > Math.abs(distanceY);
-                    }
-                    scrolledWithFinger = true;
-                    if (scrolledHorizontally && !mEmulator.isMouseTrackingActive()) {
-                        scrolledHorizontally = false;
-                        mScrollRemainder = 0.0f;
-                    }
-                    float cellSize = scrolledHorizontally ? mRenderer.mFontWidth : mRenderer.mFontLineSpacing;
-                    float distance = (scrolledHorizontally ? distanceX : distanceY) + mScrollRemainder;
-                    int delta = (int) (distance / cellSize);
-                    mScrollRemainder = distance - delta * cellSize;
-                    if (scrolledHorizontally) {
-                        doMouseScroll(e, delta, TerminalEmulator.MOUSE_WHEELLEFT_BUTTON, TerminalEmulator.MOUSE_WHEELRIGHT_BUTTON);
-                    } else {
-                        doScroll(e, delta);
-                    }
+                    doScroll(e, delta);
                 }
                 return true;
             }
@@ -612,7 +614,7 @@ public final class TerminalView extends View {
             public boolean onFling(final MotionEvent e2, float velocityX, float velocityY) {
                 // Tracked applications already received every gesture row; do not invent wheel
                 // reports after release. Preserve kinetic scrolling when tracking is off.
-                if (mEmulator == null || scrolledHorizontally || mEmulator.isMouseTrackingActive()) return true;
+                if (scrolledHorizontally || !canFlingTranscript()) return true;
                 // Do not start scrolling until last fling has been taken care of:
                 if (!mScroller.isFinished()) return true;
 
@@ -691,6 +693,7 @@ public final class TerminalView extends View {
     public boolean attachSession(TerminalSession session) {
         if (session == mTermSession) return false;
         TerminalSession previousSession = mTermSession;
+        cancelRequestAutoFill();
         clearKittyKeyPresses();
         mIme.missedRebind = false;
         boolean adoptedInitialSession = previousSession == null && session != null &&
@@ -698,6 +701,7 @@ public final class TerminalView extends View {
         if (!adoptedInitialSession) invalidateInputConnection();
         stopTextSelectionMode();
         cancelPendingInputGesture();
+        resetMouseInput();
         setTerminalCursorBlinkerState(false, true);
         mTermSession = session;
         if (session != null) mIme.hadBoundSession = true;
@@ -738,12 +742,17 @@ public final class TerminalView extends View {
         setFrameContentVelocity(0);
     }
 
+    private boolean canFlingTranscript() {
+        return isAttachedToWindow() && mEmulator != null && !mEmulator.isMouseTrackingActive() &&
+            !mEmulator.isAlternateBufferActive() && !isSelectingText();
+    }
+
     private void advanceFling() {
         if (mScroller.isFinished()) {
             setFrameContentVelocity(0f);
             return;
         }
-        if (mEmulator == null || mEmulator.isMouseTrackingActive()) {
+        if (!canFlingTranscript()) {
             stopFling();
             return;
         }
@@ -1047,16 +1056,19 @@ public final class TerminalView extends View {
                 if (TERMINAL_VIEW_KEY_LOGGING_ENABLED) {
                     mClient.logInfo(LOG_TAG, "IME: commitText(\"" + text + "\", " + newCursorPosition + ")");
                 }
-                if (!canWriteOrRecover(text != null && text.length() > 0)) return false;
-                super.commitText(text, newCursorPosition);
-                if (composing) setComposingTextPreview(null, -1);
+                if (text == null || !canWriteOrRecover(text.length() > 0)) return false;
 
+                Editable content = getEditable();
                 if (mEmulator == null) {
+                    removeComposingSpans(content);
+                    content.clear();
+                    synchronizeComposingEditor();
                     synchronizeHoneyboardVirtualEditor();
                     return true;
                 }
 
-                Editable content = getEditable();
+                super.commitText(text, newCursorPosition);
+                if (composing) setComposingTextPreview(null, -1);
                 // IMEs can commit a multiline paste at once; a lone newline is still Enter.
                 if (mEmulator.isBracketedPasteModeEnabled() && text.length() > 1 &&
                     (TextUtils.indexOf(text, '\n') >= 0 || TextUtils.indexOf(text, '\r') >= 0)) {
@@ -1103,25 +1115,18 @@ public final class TerminalView extends View {
             }
 
             void sendTextToTerminal(CharSequence text) {
+                if (mEmulator == null) return;
                 stopTextSelectionMode();
                 final int textLengthInChars = text.length();
                 for (int i = 0; i < textLengthInChars; i++) {
-                    char firstChar = text.charAt(i);
-                    int codePoint;
-                    if (Character.isHighSurrogate(firstChar)) {
-                        if (++i < textLengthInChars) {
-                            codePoint = Character.toCodePoint(firstChar, text.charAt(i));
-                        } else {
-                            // At end of string, with no low surrogate following the high:
-                            codePoint = TerminalEmulator.UNICODE_REPLACEMENT_CHAR;
-                        }
-                    } else {
-                        codePoint = firstChar;
-                    }
+                    int codePoint = Character.codePointAt(text, i);
+                    if (Character.isSupplementaryCodePoint(codePoint)) i++;
+                    else if (Character.isSurrogate((char) codePoint))
+                        codePoint = TerminalEmulator.UNICODE_REPLACEMENT_CHAR;
 
                     // Check onKeyDown() for details.
-                    if (mClient.readShiftKey())
-                        codePoint = Character.toUpperCase(codePoint);
+                    boolean shiftDown = mClient.readShiftKey();
+                    if (shiftDown) codePoint = Character.toUpperCase(codePoint);
 
                     boolean ctrlHeld = false;
                     if (codePoint <= 31 && codePoint != 27) {
@@ -1156,8 +1161,8 @@ public final class TerminalView extends View {
 
                     // ctrlHeld above reverses a literal C0 byte through the legacy Ctrl mapping;
                     // it is not evidence that the IME supplied a physical Ctrl+letter identity.
-                    inputCodePoint(KEY_EVENT_SOURCE_SOFT_KEYBOARD, codePoint, ctrlHeld, false,
-                        null, 0, null, ctrlHeld);
+                    inputCodePoint(KEY_EVENT_SOURCE_SOFT_KEYBOARD, codePoint, ctrlHeld || mClient.readControlKey(),
+                        mClient.readAltKey(), null, shiftDown ? KeyHandler.KEYMOD_SHIFT : 0, null, ctrlHeld);
                 }
             }
 
@@ -1199,20 +1204,25 @@ public final class TerminalView extends View {
         int rowsInHistory = mEmulator.getScreen().getActiveTranscriptRows();
         if (mTopRow < -rowsInHistory) setTopRow(-rowsInHistory);
 
-        if (isSelectingText() || mEmulator.isAutoScrollDisabled()) {
+        boolean selecting = isSelectingText();
+        boolean scrollLocked = mEmulator.isAutoScrollDisabled();
+        if (selecting || scrollLocked) {
 
             // Do not scroll when selecting text.
             int rowShift = mEmulator.getScrollCounter();
-            if (-mTopRow + rowShift > rowsInHistory) {
+            // A wheel scroll can leave the selection above the viewport.
+            if (selecting) mTextSelectionCursorController.getSelectors(mDefaultSelectors);
+            boolean selectionEvicted = selecting && mDefaultSelectors[0] - rowShift < -rowsInHistory;
+            if (-mTopRow + rowShift > rowsInHistory || selectionEvicted) {
                 // .. unless we're hitting the end of history transcript, in which
                 // case we abort text selection and scroll to end.
-                if (isSelectingText()) {
+                if (selecting) {
                     stopTextSelectionMode();
                     skipScrolling = false;
                 }
 
-                if (mEmulator.isAutoScrollDisabled()) {
-                    setTopRow(-rowsInHistory);
+                if (scrollLocked) {
+                    setTopRow(Math.max(-rowsInHistory, mTopRow - rowShift));
                     skipScrolling = true;
                 }
             } else {
@@ -1300,7 +1310,8 @@ public final class TerminalView extends View {
         int[] columnAndRow = getColumnAndRow(e, false);
         int x = columnAndRow[0] + 1;
         int y = columnAndRow[1] + 1;
-        if (pressed && button >= TerminalEmulator.MOUSE_WHEELUP_BUTTON && button <= TerminalEmulator.MOUSE_WHEELRIGHT_BUTTON) {
+        if (pressed && button >= TerminalEmulator.MOUSE_WHEELUP_BUTTON && button <= TerminalEmulator.MOUSE_WHEELRIGHT_BUTTON &&
+            !e.isFromSource(InputDevice.SOURCE_MOUSE) && e.getDownTime() != 0) {
             if (mMouseScrollAnchor != null && mMouseScrollAnchor.downTime == e.getDownTime()) {
                 x = mMouseScrollAnchor.x;
                 y = mMouseScrollAnchor.y;
@@ -1342,26 +1353,47 @@ public final class TerminalView extends View {
     @Override
     public boolean onGenericMotionEvent(MotionEvent event) {
         if (mEmulator != null && event.isFromSource(InputDevice.SOURCE_MOUSE) && event.getAction() == MotionEvent.ACTION_SCROLL) {
-            // Handle mouse wheel scrolling.
-            boolean up = event.getAxisValue(MotionEvent.AXIS_VSCROLL) > 0.0f;
-            doScroll(event, up ? -3 : 3);
+            mVerticalWheelRemainder += event.getAxisValue(MotionEvent.AXIS_VSCROLL);
+            int vertical = (int) mVerticalWheelRemainder;
+            mVerticalWheelRemainder -= vertical;
+            doScroll(event, -3 * vertical);
+
+            if (mEmulator.isMouseTrackingActive()) {
+                mHorizontalWheelRemainder += event.getAxisValue(MotionEvent.AXIS_HSCROLL);
+                int horizontal = (int) mHorizontalWheelRemainder;
+                mHorizontalWheelRemainder -= horizontal;
+                doMouseScroll(event, horizontal, TerminalEmulator.MOUSE_WHEELLEFT_BUTTON, TerminalEmulator.MOUSE_WHEELRIGHT_BUTTON);
+            } else {
+                mHorizontalWheelRemainder = 0;
+            }
             return true;
         }
         return false;
+    }
+
+    private void resetMouseInput() {
+        mMouseScrollAnchor = null;
+        mVerticalWheelRemainder = mHorizontalWheelRemainder = 0;
+        mMousePrimaryPressed = false;
     }
 
     @SuppressLint("ClickableViewAccessibility")
     @Override
     public boolean onTouchEvent(MotionEvent event) {
         if (mEmulator == null) return true;
-        final int action = event.getAction();
+        final int action = event.getActionMasked();
         if (action == MotionEvent.ACTION_DOWN) stopFling();
 
+        boolean mouse = event.isFromSource(InputDevice.SOURCE_MOUSE);
+        if (mMousePrimaryPressed && (action == MotionEvent.ACTION_CANCEL || (mouse && action == MotionEvent.ACTION_UP))) {
+            mMousePrimaryPressed = false;
+            if (mEmulator.isMouseTrackingActive()) sendMouseEventCode(event, TerminalEmulator.MOUSE_LEFT_BUTTON, false);
+        }
         if (isSelectingText()) {
             updateFloatingToolbarVisibility(event);
             mGestureRecognizer.onTouchEvent(event);
             return true;
-        } else if (event.isFromSource(InputDevice.SOURCE_MOUSE)) {
+        } else if (mouse) {
             if (event.isButtonPressed(MotionEvent.BUTTON_SECONDARY)) {
                 if (action == MotionEvent.ACTION_DOWN) showContextMenu();
                 return true;
@@ -1369,14 +1401,11 @@ public final class TerminalView extends View {
                 if (action == MotionEvent.ACTION_DOWN) mTermSession.onPasteTextFromClipboard();
                 return true;
             } else if (mEmulator.isMouseTrackingActive()) { // BUTTON_PRIMARY.
-                switch (event.getAction()) {
-                    case MotionEvent.ACTION_DOWN:
-                    case MotionEvent.ACTION_UP:
-                        sendMouseEventCode(event, TerminalEmulator.MOUSE_LEFT_BUTTON, event.getAction() == MotionEvent.ACTION_DOWN);
-                        break;
-                    case MotionEvent.ACTION_MOVE:
-                        sendMouseEventCode(event, TerminalEmulator.MOUSE_LEFT_BUTTON_MOVED, true);
-                        break;
+                if (action == MotionEvent.ACTION_DOWN) {
+                    mMousePrimaryPressed = true;
+                    sendMouseEventCode(event, TerminalEmulator.MOUSE_LEFT_BUTTON, true);
+                } else if (action == MotionEvent.ACTION_MOVE && mMousePrimaryPressed) {
+                    sendMouseEventCode(event, TerminalEmulator.MOUSE_LEFT_BUTTON_MOVED, true);
                 }
             }
         }
@@ -1521,6 +1550,10 @@ public final class TerminalView extends View {
         pruneKittyKeyPresses();
         if (event.getRepeatCount() == 0) cancelKittyKey(event);
         if (mClient.onKeyDown(keyCode, event, mTermSession)) {
+            if (!KeyEvent.isModifierKey(keyCode) &&
+                (event.isCtrlPressed() || (event.getMetaState() & KeyEvent.META_ALT_LEFT_ON) != 0)) {
+                mCombiningAccent = NO_COMBINING_ACCENT;
+            }
             cancelKittyKey(event);
             invalidate();
             return true;
@@ -1533,15 +1566,14 @@ public final class TerminalView extends View {
             return super.onKeyDown(keyCode, event);
         }
 
-        // Application shortcuts above retain precedence; only terminal-delivered bypass keys
-        // finalize a preview. Modifier presses remain available to the composing IME.
-        if (!KeyEvent.isModifierKey(keyCode)) finalizeComposingIfActive();
-
         final int metaState = event.getMetaState();
-        final boolean controlDown = event.isCtrlPressed() || mClient.readControlKey();
-        final boolean leftAltDown = (metaState & KeyEvent.META_ALT_LEFT_ON) != 0 || mClient.readAltKey();
-        final boolean shiftDown = event.isShiftPressed() || mClient.readShiftKey();
+        // ExtraKeys reads consume latched state. Resolve each modifier once, for a non-modifier key.
+        final boolean applyExtraKeys = !KeyEvent.isModifierKey(keyCode);
+        final boolean controlDown = event.isCtrlPressed() || (applyExtraKeys && mClient.readControlKey());
+        final boolean leftAltDown = (metaState & KeyEvent.META_ALT_LEFT_ON) != 0 || (applyExtraKeys && mClient.readAltKey());
+        final boolean shiftDown = event.isShiftPressed() || (applyExtraKeys && mClient.readShiftKey());
         final boolean rightAltDownFromEvent = (metaState & KeyEvent.META_ALT_RIGHT_ON) != 0;
+        final boolean shortcut = applyExtraKeys && (controlDown || leftAltDown);
 
         int keyMod = 0;
         if (controlDown) keyMod |= KeyHandler.KEYMOD_CTRL;
@@ -1554,6 +1586,10 @@ public final class TerminalView extends View {
         }
         // https://github.com/termux/termux-app/issues/731
         if (!event.isFunctionPressed() && handleKeyCode(keyCode, keyMod, event)) {
+            if (shortcut && hasPendingCombiningAccent()) {
+                mCombiningAccent = NO_COMBINING_ACCENT;
+                invalidate();
+            }
             if (TERMINAL_VIEW_KEY_LOGGING_ENABLED) mClient.logInfo(LOG_TAG, "handleKeyCode() took key event");
             return true;
         }
@@ -1574,7 +1610,7 @@ public final class TerminalView extends View {
             // Virtual Shift keeps the existing left-Shift default; physical sides stay intact.
             if (!event.isShiftPressed()) effectiveMetaState |= KeyEvent.META_SHIFT_LEFT_ON;
         }
-        if (mClient.readFnKey()) effectiveMetaState |= KeyEvent.META_FUNCTION_ON;
+        if (applyExtraKeys && mClient.readFnKey()) effectiveMetaState |= KeyEvent.META_FUNCTION_ON;
 
         int result = event.getUnicodeChar(effectiveMetaState);
         if (TERMINAL_VIEW_KEY_LOGGING_ENABLED)
@@ -1583,11 +1619,17 @@ public final class TerminalView extends View {
             return false;
         }
 
+        if (applyExtraKeys) finalizeComposingIfActive();
         int oldCombiningAccent = mCombiningAccent;
+        if (shortcut) {
+            mCombiningAccent = NO_COMBINING_ACCENT;
+            // A layout dead key still represents its uncombined character in a terminal shortcut.
+            result &= KeyCharacterMap.COMBINING_ACCENT_MASK;
+        }
         if ((result & KeyCharacterMap.COMBINING_ACCENT) != 0) {
             // If entered combining accent previously, write it out:
             if (hasPendingCombiningAccent())
-                inputCodePoint(event.getDeviceId(), mCombiningAccent, controlDown, leftAltDown);
+                inputCodePoint(event.getDeviceId(), mCombiningAccent, controlDown, leftAltDown, null, keyMod, null, false);
             mCombiningAccent = result & KeyCharacterMap.COMBINING_ACCENT_MASK;
         } else {
             if (hasPendingCombiningAccent()) {
@@ -1599,7 +1641,8 @@ public final class TerminalView extends View {
             if (mEmulator.isKittyKeyboardEnabled()) {
                 // Right Alt is used by the keyboard layout (AltGr), rather than a terminal Alt shortcut.
                 if (rightAltDownFromEvent && !leftAltDown) keyMod &= ~KeyHandler.KEYMOD_ALT;
-                textKey = kittyTextKey(event, effectiveMetaState, oldCombiningAccent, result, shiftDown);
+                textKey = kittyTextKey(event, effectiveMetaState, shortcut ? NO_COMBINING_ACCENT : oldCombiningAccent,
+                    result, shiftDown);
             }
             inputCodePoint(event.getDeviceId(), result, controlDown, leftAltDown, textKey, keyMod, event, false);
         }
@@ -1626,27 +1669,33 @@ public final class TerminalView extends View {
     }
 
     public void inputCodePoint(int eventSource, int codePoint, boolean controlDownFromEvent, boolean leftAltDownFromEvent) {
-        inputCodePoint(eventSource, codePoint, controlDownFromEvent, leftAltDownFromEvent,
-            null, 0, null, false);
+        if (mTermSession == null) return;
+        finalizeComposingIfActive();
+        boolean controlDown = controlDownFromEvent || mClient.readControlKey();
+        boolean altDown = leftAltDownFromEvent || mClient.readAltKey();
+        boolean shiftDown = mEmulator != null && mEmulator.isKittyKeyboardEnabled() && mClient.readShiftKey();
+        inputCodePoint(eventSource, codePoint, controlDown, altDown,
+            null, shiftDown ? KeyHandler.KEYMOD_SHIFT : 0, null, false);
     }
 
-    private void inputCodePoint(int eventSource, int codePoint, boolean controlDownFromEvent,
-                               boolean leftAltDownFromEvent, KeyHandler.KittyKey textKey, int keyMod, KeyEvent event,
+    private void inputCodePoint(int eventSource, int codePoint, boolean controlDown,
+                               boolean altDown, KeyHandler.KittyKey textKey, int keyMod, KeyEvent event,
                                boolean literalControlFromIme) {
         if (TERMINAL_VIEW_KEY_LOGGING_ENABLED) {
-            mClient.logInfo(LOG_TAG, "inputCodePoint(eventSource=" + eventSource + ", codePoint=" + codePoint + ", controlDownFromEvent=" + controlDownFromEvent + ", leftAltDownFromEvent="
-                + leftAltDownFromEvent + ")");
+            mClient.logInfo(LOG_TAG, "inputCodePoint(eventSource=" + eventSource + ", codePoint=" + codePoint +
+                ", controlDown=" + controlDown + ", altDown=" + altDown + ")");
         }
 
         if (mTermSession == null) return;
-        finalizeComposingIfActive();
+
+        if (hasPendingCombiningAccent() && (altDown || (controlDown && !literalControlFromIme))) {
+            mCombiningAccent = NO_COMBINING_ACCENT;
+            invalidate();
+        }
 
         // Ensure cursor is shown when a key is pressed down like long hold on (arrow) keys
         if (mEmulator != null)
             mEmulator.setCursorBlinkState(true);
-
-        final boolean controlDown = controlDownFromEvent || mClient.readControlKey();
-        final boolean altDown = leftAltDownFromEvent || mClient.readAltKey();
 
         if (mClient.onCodePoint(codePoint, controlDown, mTermSession)) {
             if (event != null) cancelKittyKey(event);
@@ -1658,7 +1707,6 @@ public final class TerminalView extends View {
             if (textKey == null) textKey = new KeyHandler.KittyKey(Character.toLowerCase(codePoint), 0, 0);
             if (controlDown) keyMod |= KeyHandler.KEYMOD_CTRL;
             if (altDown) keyMod |= KeyHandler.KEYMOD_ALT;
-            if (mClient.readShiftKey()) keyMod |= KeyHandler.KEYMOD_SHIFT;
             int eventType = event != null && event.getRepeatCount() > 0 ?
                 KeyHandler.KEY_EVENT_REPEAT : KeyHandler.KEY_EVENT_PRESS;
             String kittyCode = KeyHandler.getKittyCodePoint(textKey, keyMod,
@@ -1741,6 +1789,7 @@ public final class TerminalView extends View {
             term.isKeypadApplicationMode(), term.getKittyKeyboardFlags(),
             event != null && event.getRepeatCount() > 0 ? KeyHandler.KEY_EVENT_REPEAT : KeyHandler.KEY_EVENT_PRESS);
         if (code == null) return false;
+        if (event != null && !KeyEvent.isModifierKey(keyCode)) finalizeComposingIfActive();
         String releaseCode = KeyHandler.getCode(keyCode, keyMod, term.isCursorKeysApplicationMode(),
             term.isKeypadApplicationMode(), term.getKittyKeyboardFlags(), KeyHandler.KEY_EVENT_RELEASE);
         if (releaseCode != null) writeKittyKey(code, event, null, keyMod, releaseCode);
@@ -1757,6 +1806,7 @@ public final class TerminalView extends View {
                 // shift+page_up and shift+page_down should scroll scrollback history instead of
                 // scrolling command history or changing pages
                 if (shiftDown) {
+                    finalizeComposingIfActive();
                     long time = SystemClock.uptimeMillis();
                     MotionEvent motionEvent = MotionEvent.obtain(time, time, MotionEvent.ACTION_DOWN, 0, 0, 0);
                     doScroll(motionEvent, keyCode == KeyEvent.KEYCODE_PAGE_UP ? -mEmulator.mRows : mEmulator.mRows);
@@ -1970,11 +2020,13 @@ public final class TerminalView extends View {
      */
     @Override
     public void autofill(AutofillValue value) {
-        if (value.isText()) {
-            mTermSession.write(value.getTextValue().toString());
+        try {
+            if (mTermSession != null && mTermSession == mAutoFill.session && value.isText()) {
+                mTermSession.write(value.getTextValue().toString());
+            }
+        } finally {
+            resetAutoFill();
         }
-
-        resetAutoFill();
     }
 
     @Override
@@ -2002,6 +2054,7 @@ public final class TerminalView extends View {
         mAutoFill.type = AUTOFILL_TYPE_NONE;
         mAutoFill.importance = IMPORTANT_FOR_AUTOFILL_NO;
         mAutoFill.hints = new String[0];
+        mAutoFill.session = null;
     }
 
     public AutofillManager getAutoFillManagerService() {
@@ -2034,7 +2087,7 @@ public final class TerminalView extends View {
     }
 
     public synchronized void requestAutoFill(String[] autoFillHints) {
-        if (autoFillHints == null || autoFillHints.length < 1) return;
+        if (mTermSession == null || autoFillHints == null || autoFillHints.length < 1) return;
 
         try {
             AutofillManager autofillManager = getAutoFillManagerService();
@@ -2046,9 +2099,11 @@ public final class TerminalView extends View {
                 mAutoFill.importance = IMPORTANT_FOR_AUTOFILL_YES;
                 // Update hints that will be returned by `getAutofillHints()` for which to show AutoFill UI.
                 mAutoFill.hints = autoFillHints;
+                mAutoFill.session = mTermSession;
                 autofillManager.requestAutofill(this);
             }
         } catch (Exception e) {
+            resetAutoFill();
             mClient.logStackTraceWithMessage(LOG_TAG, "Failed to request Autofill", e);
         }
     }
@@ -2097,7 +2152,8 @@ public final class TerminalView extends View {
 
         if (mCursorBlinker.rate == 0) {
             mClient.logVerbose(LOG_TAG, "Cursor blinker disabled");
-            stopTerminalCursorBlinker();
+            setTerminalCursorBlinkerState(false, false);
+            invalidate();
         }
 
         return result;
@@ -2308,7 +2364,7 @@ public final class TerminalView extends View {
     }
 
     public void startTextSelectionMode(MotionEvent event) {
-        if (!requestFocus()) {
+        if (!isAttachedToWindow() || getWindowToken() == null || !requestFocus()) {
             return;
         }
 
@@ -2371,7 +2427,10 @@ public final class TerminalView extends View {
         mAccessibilityManager.removeAccessibilityStateChangeListener(mAccessibilityListener);
         if (mRenderer != null) mRenderer.clearRowCache();
         mAccessibleViewport = null;
-        stopFling();
+        cancelRequestAutoFill();
+        cancelPendingInputGesture();
+        resetMouseInput();
+        setTerminalCursorBlinkerState(false, false);
         super.onDetachedFromWindow();
         clearKittyKeyPresses();
         invalidateInputConnection();
