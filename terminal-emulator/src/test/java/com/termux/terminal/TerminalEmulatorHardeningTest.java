@@ -97,6 +97,14 @@ public class TerminalEmulatorHardeningTest extends TerminalTestCase {
         enterString(CSI + "1;2H" + CSI + "2I").assertCursorAt(0, 7);
     }
 
+    public void testForwardTabBeyondRightMarginUsesScreenWidth() {
+        withTerminalSized(20, 3).enterString(CSI + "?69h" + CSI + "2;8s");
+        enterString(CSI + "9G\t").assertCursorAt(0, 16);
+        enterString(CSI + "10G" + CSI + "I").assertCursorAt(0, 16);
+        enterString("\t").assertCursorAt(0, 19);
+        enterString(CSI + "10G" + CSI + "2I").assertCursorAt(0, 19);
+    }
+
     public void testResizePreservesPartialNonSixelStringTerminator() {
         withTerminalSized(8, 3).enterString(DCS + "$q\"p\033");
         mTerminal.resize(9, 3, 15, 16);
@@ -250,12 +258,17 @@ public class TerminalEmulatorHardeningTest extends TerminalTestCase {
     }
 
     public void testIndexedPaletteResetDoesNotResetDynamicColors() {
-        withTerminalSized(8, 2).enterString(OSC + "10;#112233;#445566;#778899" + BEL
-            + OSC + "4;255;#ABCDEF" + BEL + OSC + "104;255;256;257;258" + BEL)
-            .assertColor(255, TerminalColors.COLOR_SCHEME.mDefaultColors[255])
-            .assertColor(TextStyle.COLOR_INDEX_FOREGROUND, 0xFF112233)
-            .assertColor(TextStyle.COLOR_INDEX_BACKGROUND, 0xFF445566)
-            .assertColor(TextStyle.COLOR_INDEX_CURSOR, 0xFF778899);
+        withTerminalSized(8, 2).enterString(OSC + "10;#112233;#445566;#778899" + BEL);
+        for (String reset : List.of("104;255;256;257;258", "104")) {
+            enterString(OSC + "4;255;#ABCDEF" + BEL).assertColor(255, 0xFFABCDEF);
+            int beforeReset = mOutput.colorsChanged;
+            enterString(OSC + reset + BEL)
+                .assertColor(255, TerminalColors.COLOR_SCHEME.mDefaultColors[255])
+                .assertColor(TextStyle.COLOR_INDEX_FOREGROUND, 0xFF112233)
+                .assertColor(TextStyle.COLOR_INDEX_BACKGROUND, 0xFF445566)
+                .assertColor(TextStyle.COLOR_INDEX_CURSOR, 0xFF778899);
+            assertEquals(beforeReset + 1, mOutput.colorsChanged);
+        }
     }
 
     public void testOneColumnMarginRequestLeavesExistingMarginsAndCursor() {

@@ -2002,9 +2002,10 @@ public final class TerminalEmulator implements TerminalRendererState {
 
 
     private int nextTabStop(int numTabs) {
-        for (int i = mCursorCol + 1; i < mRightMargin; i++)
+        int rightBound = mCursorCol >= mRightMargin ? mColumns : mRightMargin;
+        for (int i = mCursorCol + 1; i < rightBound; i++)
             if (mTabStop[i] && --numTabs == 0) return i;
-        return mRightMargin - 1;
+        return rightBound - 1;
     }
 
     /**
@@ -3268,9 +3269,9 @@ public final class TerminalEmulator implements TerminalRendererState {
                 // "104;$c" → Reset Color Number $c. It is reset to the color specified by the corresponding X
                 // resource. Any number of c parameters may be given. These parameters correspond to the ANSI colors 0-7,
                 // their bright versions 8-15, and if supported, the remainder of the 88-color or 256-color table. If no
-                // parameters are given, the entire table will be reset.
+                // parameters are given, reset all indexed colors without resetting dynamic colors.
                 if (textParameter.isEmpty()) {
-                    mColors.reset();
+                    for (int i = 0; i < TextStyle.COLOR_INDEX_FOREGROUND; i++) mColors.reset(i);
                     mSession.onColorsChanged();
                 } else {
                     int lastIndex = 0;
