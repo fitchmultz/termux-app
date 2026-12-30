@@ -23,7 +23,6 @@ import org.robolectric.shadows.ShadowAlertDialog;
 
 import java.io.ByteArrayInputStream;
 import java.io.File;
-import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
@@ -76,10 +75,11 @@ public class FileReceiverHardeningTest {
                 assertNotEquals(Looper.getMainLooper(), Looper.myLooper());
                 workerCalls.incrementAndGet();
                 return new ByteArrayInputStream(new byte[]{1, 2, 3}) {
-                    @Override public long transferTo(java.io.OutputStream output) throws IOException {
+                    @Override public synchronized int read(byte[] buffer, int offset, int length) {
                         assertNotEquals(Looper.getMainLooper(), Looper.myLooper());
-                        workerCalls.incrementAndGet();
-                        return super.transferTo(output);
+                        int count = super.read(buffer, offset, length);
+                        if (count != -1) workerCalls.incrementAndGet();
+                        return count;
                     }
                     @Override public void close() {
                         assertNotEquals(Looper.getMainLooper(), Looper.myLooper());

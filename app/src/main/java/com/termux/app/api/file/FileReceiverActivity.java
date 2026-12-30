@@ -325,7 +325,9 @@ public class FileReceiverActivity extends AppCompatActivity {
                 destination = dir.resolve(attachmentFileName);
                 staging = Files.createTempFile(dir, ".termux-receive-", ".partial");
                 try (var output = Files.newOutputStream(staging, WRITE, NOFOLLOW_LINKS)) {
-                    input.transferTo(output);
+                    byte[] buffer = new byte[8192];
+                    int count;
+                    while ((count = input.read(buffer)) != -1) output.write(buffer, 0, count);
                 }
             }
             // Publish the new entry without opening (or following) the previous destination.

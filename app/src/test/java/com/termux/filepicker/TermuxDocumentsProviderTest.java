@@ -41,10 +41,27 @@ public class TermuxDocumentsProviderTest {
         assertTrue(provider.isChildDocument(alias.toString(), child.toString()));
         assertFalse(provider.isChildDocument(parent.toString(), prefixSibling.toString()));
         assertFalse(provider.isChildDocument(home.toString(), external.toString()));
-        assertFalse(provider.isChildDocument(home.toString(), home.toString()));
+        assertTrue(provider.isChildDocument(home.toString(), home.toString()));
         assertFalse(provider.isChildDocument(home.toString(), parent.resolve("../parent/child").toString()));
         assertFalse(provider.isChildDocument(home.toString(), null));
         assertFalse(provider.isChildDocument(null, child.toString()));
+    }
+
+    @Test public void treeGrantRequiresBothTheNamedEntryAndItsTargetToBeInside() throws Exception {
+        Path shared = Files.createDirectory(home.resolve("shared"));
+        Path other = Files.createDirectory(home.resolve("other"));
+        Path sharedFile = Files.createFile(shared.resolve("note.txt"));
+        Path otherFile = Files.createFile(other.resolve("note.txt"));
+        Path outsideLink = Files.createSymbolicLink(other.resolve("link"), sharedFile);
+        Path insideLink = Files.createSymbolicLink(shared.resolve("link"), otherFile);
+        Path localLink = Files.createSymbolicLink(shared.resolve("local"), sharedFile);
+        Path scopeLink = Files.createSymbolicLink(shared.resolve("scope"), shared);
+
+        assertFalse(provider.isChildDocument(shared.toString(), outsideLink.toString()));
+        assertFalse(provider.isChildDocument(shared.toString(), insideLink.toString()));
+        assertTrue(provider.isChildDocument(shared.toString(), localLink.toString()));
+        assertTrue(provider.isChildDocument(shared.toString(), scopeLink.toString()));
+        assertTrue(provider.isChildDocument(home.toString(), outsideLink.toString()));
     }
 
     @Test public void everyDocumentOperationRejectsOutOfRootPathsAndHomeCannotBeDeleted() throws Exception {

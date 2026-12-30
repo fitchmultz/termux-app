@@ -223,7 +223,13 @@ public class TermuxDocumentsProvider extends DocumentsProvider {
     public boolean isChildDocument(String parentDocumentId, String documentId) {
         try {
             final Path root = realPath(baseDir.toPath());
-            return isDescendant(getDirectoryForDocId(root, parentDocumentId), getFileForDocId(root, documentId));
+            final Path parent = getDirectoryForDocId(root, parentDocumentId);
+            if (!getFileForDocId(root, documentId).startsWith(parent)) return false;
+            if (documentId.equals(parentDocumentId)) return true;
+
+            // Deleting a link acts on its named entry, not on the resolved target.
+            final Path entryParent = Paths.get(documentId).getParent();
+            return entryParent != null && getDirectoryForDocId(root, entryParent.toString()).startsWith(parent);
         } catch (FileNotFoundException ignored) {
             return false;
         }
