@@ -2096,8 +2096,8 @@ public final class TerminalEmulator implements TerminalRendererState {
                     case 6: {
                         // Extended Cursor Position (DECXCPR - http://www.vt100.net/docs/vt510-rm/DECXCPR). Page=1.
                         boolean originMode = isDecsetInternalBitSet(DECSET_BIT_ORIGIN_MODE);
-                        int row = mCursorRow + 1 - (originMode ? mTopMargin : 0);
-                        int col = mCursorCol + 1 - (originMode ? mLeftMargin : 0);
+                        int row = Math.max(1, mCursorRow + 1 - (originMode ? mTopMargin : 0));
+                        int col = Math.max(1, mCursorCol + 1 - (originMode ? mLeftMargin : 0));
                         mSession.write(String.format(Locale.US, "\033[?%d;%d;1R", row, col));
                         break;
                     }

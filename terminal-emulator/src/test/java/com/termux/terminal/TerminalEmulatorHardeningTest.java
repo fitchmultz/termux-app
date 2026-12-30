@@ -70,6 +70,11 @@ public class TerminalEmulatorHardeningTest extends TerminalTestCase {
     public void testExtendedCursorReportRespectsOriginMode() {
         withTerminalSized(10, 6).enterString(CSI + "2;5r" + CSI + "?69h" + CSI + "4;8s");
         assertEnteringStringGivesResponse(CSI + "?6h" + CSI + "2;3H" + CSI + "?6n", CSI + "?2;3;1R");
+        assertEnteringStringGivesResponse(CSI + "1G" + CSI + "?6n", CSI + "?2;1;1R");
+
+        // Restoring a saved cursor can put it above and left of the current margins.
+        enterString(CSI + "H\0337" + CSI + "4;6r" + CSI + "6;9s" + "\0338").assertCursorAt(1, 3);
+        assertEnteringStringGivesResponse(CSI + "?6n", CSI + "?1;1;1R");
         assertEnteringStringGivesResponse(CSI + "?6l" + CSI + "3;6H" + CSI + "?6n", CSI + "?3;6;1R");
     }
 
@@ -83,7 +88,7 @@ public class TerminalEmulatorHardeningTest extends TerminalTestCase {
         withTerminalSized(10, 4).enterString(CSI + "?69h" + CSI + "4;8s" + CSI + "2;2H\r")
             .assertCursorAt(1, 0);
         enterString(CSI + "2;5H\r").assertCursorAt(1, 3);
-        enterString(CSI + "?6h" + CSI + "2;2H\r").assertCursorAt(1, 3);
+        enterString(CSI + "?6h" + CSI + "2;2H" + CSI + "2G\r").assertCursorAt(1, 3);
     }
 
     public void testTabCannotLandPastRightMargin() {
