@@ -3,6 +3,7 @@ package com.termux.app.api.file;
 import android.app.AlertDialog;
 import android.app.Application;
 import android.content.ContentProvider;
+import android.content.ClipData;
 import android.content.ContentValues;
 import android.content.DialogInterface;
 import android.content.Intent;
@@ -23,6 +24,8 @@ import org.robolectric.shadows.ShadowAlertDialog;
 
 import java.io.ByteArrayInputStream;
 import java.io.File;
+import java.io.InputStream;
+import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
@@ -30,6 +33,7 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.CountDownLatch;
 
 import static org.junit.Assert.*;
 
@@ -180,10 +184,128 @@ public class FileReceiverHardeningTest {
             Path directory = Files.createDirectories(activity.receiveDirectory().toPath());
             Path sentinel = Files.writeString(activity.getCacheDir().toPath().resolve("outside"), "untouched");
             Path destination = Files.createSymbolicLink(directory.resolve("note"), sentinel);
-            activity.saveStreamWithName(new ByteArrayInputStream(new byte[]{9}), "note");
+            activity.saveStreamWithName(new ByteArrayInputStream(new byte[]{9}), "note", () -> false);
             assertFalse(Files.isSymbolicLink(destination));
             assertEquals("untouched", Files.readString(sentinel));
             assertArrayEquals(new byte[]{9}, Files.readAllBytes(destination));
+        }
+    }
+
+    @Test public void sharesAcceptClipDataAndSanitizeTextNamesBeforeSaving() throws Exception {
+        Uri uri = Uri.parse("content://files/clip-note");
+        Intent clip = new Intent(Intent.ACTION_SEND).setType("application/octet-stream");
+        clip.setClipData(ClipData.newRawUri("clip-note", uri));
+        try (var controller = Robolectric.buildActivity(QueuedActivity.class, clip).create()) {
+            var activity = controller.get();
+            Shadows.shadowOf(activity.getContentResolver()).registerInputStream(uri, new ByteArrayInputStream(new byte[]{8}));
+            controller.start().resume();
+            activity.runNextWorkerTask();
+            mainIdle();
+            ShadowAlertDialog.getLatestAlertDialog().getButton(DialogInterface.BUTTON_NEUTRAL).performClick();
+            mainIdle();
+            activity.runNextWorkerTask();
+            assertArrayEquals(new byte[]{8}, Files.readAllBytes(activity.receiveDirectory().toPath().resolve("clip-note")));
+            mainIdle();
+        }
+        for (String extra : new String[]{Intent.EXTRA_SUBJECT, Intent.EXTRA_TITLE}) {
+            Intent text = new Intent(Intent.ACTION_SEND).setType("text/plain")
+                .putExtra(Intent.EXTRA_TEXT, "a plain note").putExtra(extra, "../folder\\note");
+            try (var controller = Robolectric.buildActivity(QueuedActivity.class, text).create().start().resume()) {
+                var activity = controller.get();
+                ShadowAlertDialog.getLatestAlertDialog().getButton(DialogInterface.BUTTON_NEUTRAL).performClick();
+                mainIdle();
+                activity.runNextWorkerTask();
+                assertEquals("a plain note", Files.readString(activity.receiveDirectory().toPath().resolve(".._folder_note.txt")));
+                mainIdle();
+            }
+        }
+    }
+
+    @Test public void fileViewsRejectPrivateTargetsAndFifosWithoutReadingThem() throws Exception {
+        Path outside = Files.createTempDirectory("termux-file-view-");
+        Path alias = outside.resolve("alias");
+        Path fifo = outside.resolve("pipe");
+        Path regular = Files.writeString(outside.resolve("note.txt"), "readable");
+        try (var controller = Robolectric.buildActivity(QueuedActivity.class).create()) {
+            var activity = controller.get();
+            Path secret = Files.writeString(activity.getFilesDir().toPath().resolve("private.txt"), "private");
+            Files.createSymbolicLink(alias, secret);
+            assertEquals(0, new ProcessBuilder("mkfifo", fifo.toString()).start().waitFor());
+            // Keep a writer present so a regression reports an unexpected prompt rather than hanging.
+            try (var open = FileChannel.open(fifo, java.nio.file.StandardOpenOption.READ, java.nio.file.StandardOpenOption.WRITE)) {
+                activity.setIntent(new Intent(Intent.ACTION_VIEW, Uri.fromFile(alias.toFile())));
+                controller.start().resume();
+                activity.runNextWorkerTask();
+                mainIdle();
+                assertTrue(Shadows.shadowOf(ShadowAlertDialog.getLatestAlertDialog()).getMessage().toString().contains("private Termux file"));
+                controller.pause().newIntent(new Intent(Intent.ACTION_VIEW, Uri.fromFile(fifo.toFile()))).resume();
+                activity.runNextWorkerTask();
+                mainIdle();
+                assertTrue(Shadows.shadowOf(ShadowAlertDialog.getLatestAlertDialog()).getMessage().toString().contains("Not a regular file"));
+            }
+            controller.pause().newIntent(new Intent(Intent.ACTION_VIEW, Uri.fromFile(regular.toFile()))).resume();
+            activity.runNextWorkerTask();
+            mainIdle();
+            var name = ShadowAlertDialog.getLatestAlertDialog();
+            assertEquals(android.view.View.VISIBLE, name.getButton(DialogInterface.BUTTON_NEUTRAL).getVisibility());
+            name.dismiss();
+            mainIdle();
+            activity.runNextWorkerTask(); // Close the regular file before deleting the fixture.
+        } finally {
+            Files.deleteIfExists(alias);
+            Files.deleteIfExists(fifo);
+            Files.deleteIfExists(regular);
+            Files.delete(outside);
+        }
+    }
+
+    @Test public void replacingTheIntentDuringAReadDoesNotPublishTheOldFile() throws Exception {
+        var firstRead = new CountDownLatch(1);
+        var resumeRead = new CountDownLatch(1);
+        var reads = new AtomicInteger();
+        var closes = new AtomicInteger();
+        Uri uri = Uri.parse("content://files/replace");
+        try (var controller = Robolectric.buildActivity(QueuedActivity.class, share(uri)).create()) {
+            var activity = controller.get();
+            Path directory = Files.createDirectories(activity.receiveDirectory().toPath());
+            Path destination = Files.writeString(directory.resolve("replace"), "existing");
+            Shadows.shadowOf(activity.getContentResolver()).registerInputStream(uri, new InputStream() {
+                @Override public int read() { throw new AssertionError("Expected a bulk read"); }
+                @Override public int read(byte[] buffer, int offset, int length) {
+                    if (reads.incrementAndGet() != 1) return -1;
+                    firstRead.countDown();
+                    try {
+                        assertTrue(resumeRead.await(5, TimeUnit.SECONDS));
+                    } catch (InterruptedException e) {
+                        throw new AssertionError(e);
+                    }
+                    buffer[offset] = 9;
+                    return 1;
+                }
+                @Override public void close() { closes.incrementAndGet(); }
+            });
+            controller.start().resume();
+            activity.runNextWorkerTask();
+            mainIdle();
+            ShadowAlertDialog.getLatestAlertDialog().getButton(DialogInterface.BUTTON_NEUTRAL).performClick();
+            mainIdle();
+            var save = new FutureTask<Void>(activity.worker.remove(), null);
+            new Thread(save, "TestSupersededSave").start();
+            try {
+                assertTrue(firstRead.await(5, TimeUnit.SECONDS));
+                controller.pause().newIntent(new Intent(Intent.ACTION_SEND).setType("text/plain")
+                    .putExtra(Intent.EXTRA_TEXT, "replacement")).resume();
+            } finally {
+                resumeRead.countDown();
+            }
+            save.get(5, TimeUnit.SECONDS);
+            assertEquals(1, reads.get());
+            assertEquals(1, closes.get());
+            assertEquals("existing", Files.readString(destination));
+            try (var files = Files.list(directory)) { assertEquals(1, files.count()); }
+            mainIdle();
+            assertFalse(activity.isFinishing());
+            assertNull(Shadows.shadowOf(activity).getNextStartedService());
         }
     }
 

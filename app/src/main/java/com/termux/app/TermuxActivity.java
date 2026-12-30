@@ -10,6 +10,7 @@ import android.content.res.Configuration;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.IBinder;
+import android.os.Parcel;
 import android.util.TypedValue;
 import android.view.ContextMenu;
 import android.view.ContextMenu.ContextMenuInfo;
@@ -78,6 +79,9 @@ import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 import androidx.drawerlayout.widget.DrawerLayout;
 import androidx.viewpager.widget.ViewPager;
+
+import java.util.ArrayList;
+import java.util.UUID;
 
 
 /**
@@ -176,6 +180,14 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
      * was killed by android.
      */
     private boolean mIsActivityRecreated = false;
+    private String mConsumedLaunchIntent;
+    private final ArrayList<Intent> mPendingSessionShortcuts = new ArrayList<>();
+    private boolean mServiceBound;
+    private TerminalView mContextMenuTerminal;
+    private TerminalSession mContextMenuSession;
+    private String mContextMenuSelection;
+    private ViewTreeObserver mAutofillObserver;
+    private ViewTreeObserver.OnPreDrawListener mAutofillListener;
     /** This activity's bootstrap completion; the application owns the installation itself. */
     private Runnable mBootstrapCompletion;
     private Uri mSelectedBootstrap;
@@ -200,6 +212,7 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
     private int mNavBarHeight;
 
     private boolean mUseStackedTerminalToolbarTextInput;
+    private String mLegacyToolbarDraft;
 
 
     private static final int CONTEXT_MENU_SELECT_URL_ID = 0;
@@ -218,7 +231,8 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
 
     private static final String ARG_TERMINAL_TOOLBAR_TEXT_INPUT = "terminal_toolbar_text_input";
     private static final String ARG_TERMINAL_TOOLBAR_TEXT_INPUT_VISIBLE = "terminal_toolbar_text_input_visible";
-    private static final String ARG_ACTIVITY_RECREATED = "activity_recreated";
+    private static final String ARG_CONSUMED_LAUNCH_INTENT = "consumed_launch_intent";
+    private static final String ARG_PENDING_SESSION_SHORTCUTS = "pending_session_shortcuts";
     static final String EXTRA_INSPECT_SESSION = "com.termux.INSPECT_SESSION";
 
     private static final String LOG_TAG = "TermuxActivity";
@@ -228,8 +242,12 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         Logger.logDebug(LOG_TAG, "onCreate");
         mIsOnResumeAfterOnCreate = true;
 
-        if (savedInstanceState != null)
-            mIsActivityRecreated = savedInstanceState.getBoolean(ARG_ACTIVITY_RECREATED, false);
+        mIsActivityRecreated = savedInstanceState != null;
+        if (savedInstanceState != null) {
+            mConsumedLaunchIntent = savedInstanceState.getString(ARG_CONSUMED_LAUNCH_INTENT);
+            var pending = savedInstanceState.getParcelableArrayList(ARG_PENDING_SESSION_SHORTCUTS, Intent.class);
+            if (pending != null) mPendingSessionShortcuts.addAll(pending);
+        }
 
         // Delete ReportInfo serialized object files from cache older than 14 days
         ReportActivity.deleteReportInfoFilesOlderThanXDays(this, 14, false);
@@ -301,14 +319,17 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
 
         FileReceiverActivity.updateFileReceiverActivityComponentsState(this);
 
+        Intent serviceIntent = new Intent(this, TermuxService.class).putExtra(TermuxService.EXTRA_ACTIVITY_START, true);
+        boolean started = false;
         try {
             // Start the {@link TermuxService} and make it run regardless of who is bound to it
-            Intent serviceIntent = new Intent(this, TermuxService.class);
-            startService(serviceIntent);
+            started = startService(serviceIntent) != null;
+            if (!started) throw new IllegalStateException("startService() failed");
 
             // Attempt to bind to the service, this will call the {@link #onServiceConnected(ComponentName, IBinder)}
             // callback if it succeeds.
-            if (!bindService(serviceIntent, this, 0))
+            mServiceBound = bindService(serviceIntent, this, 0);
+            if (!mServiceBound)
                 throw new RuntimeException("bindService() failed");
         } catch (Exception e) {
             Logger.logStackTraceWithMessage(LOG_TAG,"TermuxActivity failed to start TermuxService", e);
@@ -317,6 +338,20 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
                     R.string.error_termux_service_start_failed_bg : R.string.error_termux_service_start_failed_general),
                 true);
             mLifecycle = Lifecycle.INVALID;
+            try {
+                if (mServiceBound) unbindService(this);
+            } catch (RuntimeException cleanupError) {
+                Logger.logStackTraceWithMessage(LOG_TAG, "Could not unbind TermuxService after startup failed", cleanupError);
+            } finally {
+                mServiceBound = false;
+                try {
+                    if (started) stopService(serviceIntent);
+                } catch (RuntimeException cleanupError) {
+                    Logger.logStackTraceWithMessage(LOG_TAG, "Could not stop TermuxService after startup failed", cleanupError);
+                } finally {
+                    finish();
+                }
+            }
             return;
         }
 
@@ -409,14 +444,14 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
 
     @Override
     public void onDestroy() {
+        clearAutofillListener();
         super.onDestroy();
 
         Logger.logDebug(LOG_TAG, "onDestroy");
         setEscapeBackOverlayRegistered(false);
         if (mTermuxTerminalViewClient != null) mTermuxTerminalViewClient.onDestroy();
 
-        if (isInvalid()) return;
-        TermuxInstaller.detachBootstrapObserver(this);
+        if (mBootstrapCompletion != null) TermuxInstaller.detachBootstrapObserver(this);
         if (mEvidenceDock != null) mEvidenceDock.dispose();
 
         if (mTermuxService != null) {
@@ -427,10 +462,9 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
             mTermuxService = null;
         }
 
-        try {
+        if (mServiceBound) {
+            mServiceBound = false;
             unbindService(this);
-        } catch (Exception e) {
-            // ignore.
         }
     }
 
@@ -439,10 +473,13 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         Logger.logVerbose(LOG_TAG, "onSaveInstanceState");
 
         super.onSaveInstanceState(savedInstanceState);
+        if (isInvalid()) return;
         saveTerminalToolbarTextInput(savedInstanceState);
         savedInstanceState.putBundle("workbench", saveWorkbench());
         if (mEvidenceDock != null) ((TermuxApplication) getApplication()).getEvidenceStore().flush();
-        savedInstanceState.putBoolean(ARG_ACTIVITY_RECREATED, true);
+        savedInstanceState.putString(ARG_CONSUMED_LAUNCH_INTENT, mConsumedLaunchIntent);
+        if (!mPendingSessionShortcuts.isEmpty())
+            savedInstanceState.putParcelableArrayList(ARG_PENDING_SESSION_SHORTCUTS, new ArrayList<>(mPendingSessionShortcuts));
     }
 
 
@@ -461,8 +498,10 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         mTermuxService = ((TermuxService.LocalBinder) service).service;
 
         setTermuxSessionsListView();
-        final Intent intent = getIntent();
+        final Intent launchIntent = getIntent();
         setIntent(null);
+        final String fingerprint = launchFingerprint(launchIntent);
+        final Intent intent = fingerprint != null && fingerprint.equals(mConsumedLaunchIntent) ? null : launchIntent;
         TerminalSession requested = mTermuxService.takeRequestedSession();
         TerminalSession inspection = inspectionTarget(intent);
         if (inspection != null) requested = inspection;
@@ -479,12 +518,14 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
                     mBootstrapCompletion = null;
                     if (mTermuxService == null) return; // Activity might have been destroyed.
                     try {
-                        boolean launchFailsafe = false;
-                        if (intent != null && intent.getExtras() != null) {
-                            launchFailsafe = intent.getExtras().getBoolean(TERMUX_ACTIVITY.EXTRA_FAILSAFE_SESSION, false);
+                        if (!handleSessionShortcut(intent)) {
+                            if (mPendingSessionShortcuts.isEmpty())
+                                mTermuxTerminalSessionActivityClient.addNewSession(intent != null &&
+                                    intent.getBooleanExtra(TERMUX_ACTIVITY.EXTRA_FAILSAFE_SESSION, false), null);
                         }
-                        mTermuxTerminalSessionActivityClient.addNewSession(launchFailsafe, null);
+                        drainSessionShortcuts();
                         handleEvidenceIntent(intent);
+                        if (intent != null) mConsumedLaunchIntent = fingerprint;
                     } catch (WindowManager.BadTokenException e) {
                         // Activity finished - ignore.
                     }
@@ -495,18 +536,13 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
                 finishActivityIfNotFinishing();
             }
         } else {
-            // If termux was started from launcher "New session" shortcut and activity is recreated,
-            // then the original intent will be re-delivered, resulting in a new session being re-added
-            // each time.
-            if (!mIsActivityRecreated && intent != null && Intent.ACTION_RUN.equals(intent.getAction())) {
-                // Android 7.1 app shortcut from res/xml/shortcuts.xml.
-                boolean isFailSafe = intent.getBooleanExtra(TERMUX_ACTIVITY.EXTRA_FAILSAFE_SESSION, false);
-                mTermuxTerminalSessionActivityClient.addNewSession(isFailSafe, null);
-            } else if (getCurrentSession() == null) {
+            if (!handleSessionShortcut(intent) && getCurrentSession() == null) {
                 mTermuxTerminalSessionActivityClient.setCurrentSession(requested != null ? requested
                     : mTermuxTerminalSessionActivityClient.getCurrentStoredSessionOrLast());
             }
+            drainSessionShortcuts();
             handleEvidenceIntent(intent);
+            if (intent != null) mConsumedLaunchIntent = fingerprint;
         }
         mEvidenceDock.setSession(getCurrentSession());
 
@@ -632,26 +668,28 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         final ViewPager terminalToolbarViewPager = getTerminalToolbarViewPager();
         if (mPreferences.shouldShowTerminalToolbar()) terminalToolbarContainer.setVisibility(View.VISIBLE);
 
-        String savedTextInput = null;
-        if (savedInstanceState != null)
-            savedTextInput = savedInstanceState.getString(ARG_TERMINAL_TOOLBAR_TEXT_INPUT);
-
+        mLegacyToolbarDraft = savedInstanceState == null ? null : savedInstanceState.getString(ARG_TERMINAL_TOOLBAR_TEXT_INPUT);
         mUseStackedTerminalToolbarTextInput = mProperties.shouldShowTerminalToolbarTextInput();
-        boolean showStackedTextInput = false;
-        if (mUseStackedTerminalToolbarTextInput && savedInstanceState != null &&
-            savedInstanceState.containsKey(ARG_TERMINAL_TOOLBAR_TEXT_INPUT_VISIBLE))
-            showStackedTextInput = savedInstanceState.getBoolean(ARG_TERMINAL_TOOLBAR_TEXT_INPUT_VISIBLE);
+        setToolbarInputMode(mUseStackedTerminalToolbarTextInput && savedInstanceState != null &&
+            savedInstanceState.getBoolean(ARG_TERMINAL_TOOLBAR_TEXT_INPUT_VISIBLE));
+        setTerminalToolbarHeight();
+        terminalToolbarViewPager.addOnPageChangeListener(new TerminalToolbarViewPager.OnPageChangeListener(this, terminalToolbarViewPager));
+    }
+
+    private void setToolbarInputMode(boolean showStackedTextInput) {
+        ViewPager terminalToolbarViewPager = getTerminalToolbarViewPager();
         View stackedTextInputRow = findViewById(R.id.terminal_toolbar_stacked_text_input_row);
         stackedTextInputRow.setVisibility(showStackedTextInput ? View.VISIBLE : View.GONE);
-        EditText stackedTextInput = findViewById(R.id.terminal_toolbar_stacked_text_input);
-        // EvidenceDock owns the multiline field; the pager field remains the legacy fallback.
-        if (mUseStackedTerminalToolbarTextInput && savedTextInput != null) stackedTextInput.setText(savedTextInput);
-
-        setTerminalToolbarHeight();
+        getTerminalToolbarContainer().setVisibility(showStackedTextInput || mPreferences.shouldShowTerminalToolbar()
+            ? View.VISIBLE : View.GONE);
         terminalToolbarViewPager.setAdapter(new TerminalToolbarViewPager.PageAdapter(
-            this, mUseStackedTerminalToolbarTextInput ? null : savedTextInput,
+            this, mUseStackedTerminalToolbarTextInput ? null : mLegacyToolbarDraft,
             mUseStackedTerminalToolbarTextInput));
-        terminalToolbarViewPager.addOnPageChangeListener(new TerminalToolbarViewPager.OnPageChangeListener(this, terminalToolbarViewPager));
+    }
+
+    private void snapshotLegacyToolbarDraft() {
+        EditText legacy = findViewById(R.id.terminal_toolbar_text_input);
+        if (legacy != null) mLegacyToolbarDraft = legacy.getText().toString();
     }
 
     private void reloadExtraKeys() {
@@ -707,11 +745,8 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
     private void saveTerminalToolbarTextInput(Bundle savedInstanceState) {
         if (savedInstanceState == null) return;
 
-        final EditText textInputView = getTerminalToolbarTextInputView();
-        if (textInputView != null && !mUseStackedTerminalToolbarTextInput && !isTerminalToolbarTextInputStackedVisible()) {
-            String textInput = textInputView.getText().toString();
-            if (!textInput.isEmpty()) savedInstanceState.putString(ARG_TERMINAL_TOOLBAR_TEXT_INPUT, textInput);
-        }
+        snapshotLegacyToolbarDraft();
+        if (mLegacyToolbarDraft != null) savedInstanceState.putString(ARG_TERMINAL_TOOLBAR_TEXT_INPUT, mLegacyToolbarDraft);
         if (mUseStackedTerminalToolbarTextInput)
             savedInstanceState.putBoolean(ARG_TERMINAL_TOOLBAR_TEXT_INPUT_VISIBLE,
                 isTerminalToolbarTextInputStackedVisible());
@@ -792,20 +827,28 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
     }
 
     private void onAutofillRequested(TerminalView terminal) {
+        clearAutofillListener();
         updateBackCallback();
         if (terminal.getAutofillType() == View.AUTOFILL_TYPE_NONE) return;
 
         // A successful fill resets the view without another menu or Back event. Stop observing
         // as soon as this request ends so the next gesture has native Back-to-home animation.
-        terminal.getViewTreeObserver().addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
-            @Override public boolean onPreDraw() {
-                if (terminal.getAutofillType() == View.AUTOFILL_TYPE_NONE) {
-                    terminal.getViewTreeObserver().removeOnPreDrawListener(this);
-                    updateBackCallback();
-                }
-                return true;
+        mAutofillObserver = terminal.getViewTreeObserver();
+        mAutofillListener = () -> {
+            if (terminal.getAutofillType() == View.AUTOFILL_TYPE_NONE) {
+                clearAutofillListener();
+                updateBackCallback();
             }
-        });
+            return true;
+        };
+        mAutofillObserver.addOnPreDrawListener(mAutofillListener);
+    }
+
+    private void clearAutofillListener() {
+        if (mAutofillObserver != null && mAutofillObserver.isAlive())
+            mAutofillObserver.removeOnPreDrawListener(mAutofillListener);
+        mAutofillObserver = null;
+        mAutofillListener = null;
     }
 
     private final OnBackPressedCallback mBackCallback = new OnBackPressedCallback(false) {
@@ -848,16 +891,19 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
 
     @Override
     public void onCreateContextMenu(ContextMenu menu, View v, ContextMenuInfo menuInfo) {
-        if (v instanceof TerminalView) mTerminalPanes.activate((TerminalView) v);
-        TerminalSession currentSession = getCurrentSession();
+        mContextMenuTerminal = v instanceof TerminalView terminal ? terminal : mTerminalView;
+        mContextMenuSession = mContextMenuTerminal.getCurrentSession();
+        mContextMenuSelection = mContextMenuTerminal.getStoredSelectedText();
+        mTerminalPanes.activate(mContextMenuTerminal);
+        TerminalSession currentSession = mContextMenuSession;
         if (currentSession == null) return;
 
-        boolean autoFillEnabled = mTerminalView.isAutoFillEnabled();
+        boolean autoFillEnabled = mContextMenuTerminal.isAutoFillEnabled();
 
         menu.add(Menu.NONE, CONTEXT_MENU_SELECT_URL_ID, Menu.NONE, R.string.action_select_url);
         menu.add(Menu.NONE, CONTEXT_MENU_PASTE_ID, Menu.NONE, R.string.action_paste);
         menu.add(Menu.NONE, CONTEXT_MENU_SHARE_TRANSCRIPT_ID, Menu.NONE, R.string.action_share_transcript);
-        if (!DataUtils.isNullOrEmpty(mTerminalView.getStoredSelectedText())) {
+        if (!DataUtils.isNullOrEmpty(mContextMenuSelection)) {
             menu.add(Menu.NONE, CONTEXT_MENU_SHARE_SELECTED_TEXT, Menu.NONE, R.string.action_share_selected_text);
             menu.add(Menu.NONE, CONTEXT_MENU_STAGE_EVIDENCE, Menu.NONE, R.string.evidence_selection);
         }
@@ -866,7 +912,7 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         if (autoFillEnabled)
             menu.add(Menu.NONE, CONTEXT_MENU_AUTOFILL_PASSWORD, Menu.NONE, R.string.action_autofill_password);
         menu.add(Menu.NONE, CONTEXT_MENU_RESET_TERMINAL_ID, Menu.NONE, R.string.action_reset_terminal);
-        menu.add(Menu.NONE, CONTEXT_MENU_KILL_PROCESS_ID, Menu.NONE, getResources().getString(R.string.action_kill_process, getCurrentSession().getPid())).setEnabled(currentSession.isRunning());
+        menu.add(Menu.NONE, CONTEXT_MENU_KILL_PROCESS_ID, Menu.NONE, getResources().getString(R.string.action_kill_process, currentSession.getPid())).setEnabled(currentSession.isRunning());
         menu.add(Menu.NONE, CONTEXT_MENU_TOGGLE_KEEP_SCREEN_ON, Menu.NONE, R.string.action_toggle_keep_screen_on).setCheckable(true).setChecked(mPreferences.shouldKeepScreenOn());
         menu.add(Menu.NONE, CONTEXT_MENU_HELP_ID, Menu.NONE, R.string.action_open_help);
         menu.add(Menu.NONE, CONTEXT_MENU_SETTINGS_ID, Menu.NONE, R.string.action_open_settings);
@@ -882,37 +928,41 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
 
     @Override
     public boolean onContextItemSelected(MenuItem item) {
-        TerminalSession session = getCurrentSession();
+        TerminalSession session = mContextMenuSession;
 
         switch (item.getItemId()) {
             case CONTEXT_MENU_SELECT_URL_ID:
-                mTermuxTerminalViewClient.showUrlSelection();
+                if (activateContextMenuSession()) mTermuxTerminalViewClient.showUrlSelection();
                 return true;
             case CONTEXT_MENU_PASTE_ID:
-                mTermuxTerminalViewClient.doPaste();
+                if (activateContextMenuSession()) mTermuxTerminalViewClient.doPaste();
                 return true;
             case CONTEXT_MENU_SHARE_TRANSCRIPT_ID:
-                mTermuxTerminalViewClient.shareSessionTranscript();
+                if (activateContextMenuSession()) mTermuxTerminalViewClient.shareSessionTranscript();
                 return true;
             case CONTEXT_MENU_SHARE_SELECTED_TEXT:
-                mTermuxTerminalViewClient.shareSelectedText();
+                if (activateContextMenuSession()) mTermuxTerminalViewClient.shareSelectedText();
                 return true;
             case CONTEXT_MENU_STAGE_EVIDENCE:
-                mEvidenceDock.stageSelection(mTerminalView.getStoredSelectedText());
+                if (activateContextMenuSession()) mEvidenceDock.stageSelection(mContextMenuSelection);
                 return true;
             case CONTEXT_MENU_AUTOFILL_USERNAME:
-                mTerminalView.requestAutoFillUsername();
-                onAutofillRequested(mTerminalView);
+                if (activateContextMenuSession()) {
+                    mTerminalView.requestAutoFillUsername();
+                    onAutofillRequested(mTerminalView);
+                }
                 return true;
             case CONTEXT_MENU_AUTOFILL_PASSWORD:
-                mTerminalView.requestAutoFillPassword();
-                onAutofillRequested(mTerminalView);
+                if (activateContextMenuSession()) {
+                    mTerminalView.requestAutoFillPassword();
+                    onAutofillRequested(mTerminalView);
+                }
                 return true;
             case CONTEXT_MENU_RESET_TERMINAL_ID:
                 onResetTerminalSession(session);
                 return true;
             case CONTEXT_MENU_KILL_PROCESS_ID:
-                mTermuxTerminalSessionActivityClient.confirmKillProcess(session);
+                if (session != null && session.isRunning()) mTermuxTerminalSessionActivityClient.confirmKillProcess(session);
                 return true;
             case CONTEXT_MENU_TOGGLE_KEEP_SCREEN_ON:
                 toggleKeepScreenOn();
@@ -924,7 +974,7 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
                 ActivityUtils.startActivity(this, new Intent(this, SettingsActivity.class));
                 return true;
             case CONTEXT_MENU_REPORT_ID:
-                mTermuxTerminalViewClient.reportIssueFromTranscript();
+                if (activateContextMenuSession()) mTermuxTerminalViewClient.reportIssueFromTranscript();
                 return true;
             default:
                 return super.onContextItemSelected(item);
@@ -934,8 +984,20 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
     @Override
     public void onContextMenuClosed(Menu menu) {
         super.onContextMenuClosed(menu);
-        // onContextMenuClosed() is triggered twice if back button is pressed to dismiss instead of tap for some reason
-        mTerminalView.onContextMenuClosed(menu);
+        TerminalView terminal = mContextMenuTerminal;
+        mContextMenuTerminal = null;
+        mContextMenuSession = null;
+        mContextMenuSelection = null;
+        if (terminal != null) terminal.onContextMenuClosed(menu);
+    }
+
+    private boolean activateContextMenuSession() {
+        TerminalSession session = mContextMenuSession;
+        if (session == null) return false;
+        if (mContextMenuTerminal.getCurrentSession() == session) mTerminalPanes.activate(mContextMenuTerminal);
+        else if (mTermuxService != null && mTermuxService.getIndexOfSession(session) >= 0)
+            mTermuxTerminalSessionActivityClient.setCurrentSession(session);
+        return getCurrentSession() == session;
     }
 
     private void onResetTerminalSession(TerminalSession session) {
@@ -1177,6 +1239,7 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
             }
             return;
         }
+        if (handleSessionShortcut(intent)) return;
         if (mEvidenceDock != null) mEvidenceDock.handleNewSharedIntent(intent);
         else setIntent(intent);
     }
@@ -1188,10 +1251,57 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         return session != null && !session.isRunning() ? session : null;
     }
 
+    private boolean handleSessionShortcut(Intent intent) {
+        if (intent == null || !Intent.ACTION_RUN.equals(intent.getAction())) return false;
+        boolean failsafe = intent.getBooleanExtra(TERMUX_ACTIVITY.EXTRA_FAILSAFE_SESSION, false);
+        if (mTermuxService == null || mBootstrapCompletion != null) {
+            mPendingSessionShortcuts.add(new Intent(Intent.ACTION_RUN)
+                .putExtra(TERMUX_ACTIVITY.EXTRA_FAILSAFE_SESSION, failsafe));
+        } else {
+            mTermuxTerminalSessionActivityClient.addNewSession(failsafe, null);
+        }
+        return true;
+    }
+
+    private void drainSessionShortcuts() {
+        if (mBootstrapCompletion != null) return;
+        for (Intent shortcut : mPendingSessionShortcuts) handleSessionShortcut(shortcut);
+        mPendingSessionShortcuts.clear();
+    }
+
+    private static String launchFingerprint(Intent intent) {
+        if (intent == null) return null;
+        String action = intent.getAction();
+        boolean shared = Intent.ACTION_SEND.equals(action) || Intent.ACTION_SEND_MULTIPLE.equals(action);
+        if (!shared && !Intent.ACTION_RUN.equals(action) && !intent.hasExtra(EXTRA_INSPECT_SESSION)) return null;
+        // Save only a fingerprint, not the share contents or URI grants. A live onNewIntent()
+        // is a new delivery even when it contains the same payload or the same static shortcut.
+        Parcel contents = Parcel.obtain();
+        try {
+            contents.writeString(action);
+            contents.writeString(intent.getIdentifier());
+            contents.writeString(intent.getDataString());
+            contents.writeString(intent.getType());
+            contents.writeString(intent.getStringExtra(EXTRA_INSPECT_SESSION));
+            contents.writeBoolean(intent.getBooleanExtra(TERMUX_ACTIVITY.EXTRA_FAILSAFE_SESSION, false));
+            if (shared) {
+                CharSequence text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT);
+                contents.writeString(text == null ? null : text.toString());
+                contents.writeTypedList(EvidenceDock.uris(intent));
+            }
+            return UUID.nameUUIDFromBytes(contents.marshall()).toString();
+        } catch (RuntimeException e) {
+            // Malformed share extras are reported by the dock rather than crashing Activity startup.
+            return null;
+        } finally {
+            contents.recycle();
+        }
+    }
+
     private void handleEvidenceIntent(Intent intent) {
-        if (mIsActivityRecreated) mEvidenceDock.handleSharedIntent(intent);
-        else mEvidenceDock.handleNewSharedIntent(intent);
-        mEvidenceDock.handleSharedIntent(null);
+        if (intent != null && (Intent.ACTION_SEND.equals(intent.getAction()) || Intent.ACTION_SEND_MULTIPLE.equals(intent.getAction())))
+            mEvidenceDock.handleNewSharedIntent(intent);
+        else mEvidenceDock.handleSharedIntent(null);
     }
 
     private void splitWithNewSession() {
@@ -1278,6 +1388,15 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
     private void reloadActivityStyling(boolean recreateActivity) {
         if (mProperties != null) {
             reloadProperties();
+            boolean useStackedInput = mProperties.shouldShowTerminalToolbarTextInput();
+            if (!recreateActivity && useStackedInput != mUseStackedTerminalToolbarTextInput) {
+                snapshotLegacyToolbarDraft();
+                mEvidenceDock.saveDraft();
+                boolean inputOpen = isEvidenceDockVisible() || getTerminalToolbarViewPager().getCurrentItem() == 1;
+                mUseStackedTerminalToolbarTextInput = useStackedInput;
+                setToolbarInputMode(useStackedInput && inputOpen);
+                if (!useStackedInput && inputOpen) mTerminalView.requestFocus();
+            }
             updateBackCallback();
             configureSystemBars();
             reloadExtraKeys();

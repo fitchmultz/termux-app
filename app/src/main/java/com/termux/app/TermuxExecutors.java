@@ -10,8 +10,12 @@ public final class TermuxExecutors {
     private TermuxExecutors() {}
 
     public static ExecutorService newSingleDaemonExecutor(String name) {
+        return newSingleDaemonExecutor(name, Integer.MAX_VALUE);
+    }
+
+    public static ExecutorService newSingleDaemonExecutor(String name, int queueCapacity) {
         ThreadPoolExecutor executor = new ThreadPoolExecutor(
-            1, 1, 5L, TimeUnit.SECONDS, new LinkedBlockingQueue<>(), runnable -> {
+            1, 1, 5L, TimeUnit.SECONDS, new LinkedBlockingQueue<>(queueCapacity), runnable -> {
                 Thread thread = new Thread(runnable, name);
                 thread.setDaemon(true);
                 return thread;

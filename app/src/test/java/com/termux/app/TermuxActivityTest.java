@@ -84,6 +84,44 @@ public class TermuxActivityTest {
         Assert.assertTrue(TermuxInstaller.isBootstrapInstalled());
     }
 
+    @Implements(value = TermuxFileUtils.class, isInAndroidSdk = false)
+    public static class InaccessibleSocketDirectory {
+        @Implementation protected static com.termux.shared.errors.Error isTermuxFilesDirectoryAccessible(
+            android.content.Context context, boolean create, boolean permissions) { return null; }
+        @Implementation protected static com.termux.shared.errors.Error isAppsTermuxAppDirectoryAccessible(
+            boolean create, boolean permissions) { return new com.termux.shared.errors.Error("apps directory is unavailable"); }
+    }
+
+    @Implements(value = TermuxAmSocketServer.class, isInAndroidSdk = false)
+    public static class UnexpectedSocket {
+        @Implementation protected static void setupTermuxAmSocketServer(android.content.Context context) {
+            throw new AssertionError("Startup must skip an inaccessible socket directory");
+        }
+    }
+
+    @Test @Config(application = TermuxApplication.class,
+        shadows = {Prefix.class, InaccessibleSocketDirectory.class, UnexpectedSocket.class, StartupEnvironment.class})
+    public void anUnavailableSocketDirectoryDoesNotSkipShellEnvironmentPreparation() {
+        Prefix.exists = false;
+        StartupEnvironment.write = null;
+        RuntimeEnvironment.getApplication().onCreate();
+        Assert.assertEquals(Boolean.FALSE, StartupEnvironment.write);
+    }
+
+    @Test
+    public void failedBindingStopsTheAlreadyStartedServiceAndFinishesTheActivity() {
+        Application app = RuntimeEnvironment.getApplication();
+        TermuxAppSharedProperties.init(app);
+        var shadow = Shadows.shadowOf(app);
+        ComponentName service = new ComponentName(app, TermuxService.class);
+        shadow.declareComponentUnbindable(service);
+        try (var controller = Robolectric.buildActivity(TermuxActivity.class).create()) {
+            Assert.assertTrue(controller.get().isFinishing());
+            Assert.assertEquals(service, shadow.getNextStoppedService().getComponent());
+            Assert.assertTrue(shadow.getUnboundServiceConnections().isEmpty());
+        }
+    }
+
     @Test
     public void bootstrapJobReplacesActivityObserversWithoutReplacingTheWriter() throws Exception {
         TermuxApplication application = (TermuxApplication) RuntimeEnvironment.getApplication();
