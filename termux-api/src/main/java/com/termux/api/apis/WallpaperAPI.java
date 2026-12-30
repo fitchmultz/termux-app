@@ -396,7 +396,7 @@ public class WallpaperAPI {
                 }
 
                 int responseCode = connection.getResponseCode();
-                if (responseCode != -1 && (responseCode < 200 || responseCode >= 300)) {
+                if (responseCode < 200 || responseCode >= 300) {
                     String responseMessage = connection.getResponseMessage();
                     wallpaperResult.error = responseMessage != null && !responseMessage.isEmpty()
                         ? "HTTP error " + responseCode + ": " + responseMessage

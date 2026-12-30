@@ -647,6 +647,11 @@ public class TermuxApiLifecycleTest {
         public void connect() {}
 
         @Override
+        public int getResponseCode() {
+            return HttpURLConnection.HTTP_OK;
+        }
+
+        @Override
         public String getHeaderField(String name) {
             return "Content-Type".equalsIgnoreCase(name) ? "image/png" : null;
         }

@@ -147,6 +147,7 @@ public class StorageAndWallpaperApiTest {
                 testExecutor.shutdownNow();
                 testExecutor = null;
             }
+            StorageGetAPI.StorageActivity.ACTIVE_COPIES.clear();
             ranOnMainThread.set(true);
             copyEnteredLatch = null;
             copyProceedGate = null;
@@ -580,6 +581,95 @@ public class StorageAndWallpaperApiTest {
         assertEquals("keep-me", Files.readString(target.toPath()));
     }
 
+    @Test
+    public void storageActivityReconnectsRecreatedInstanceToInFlightCopyAndFinishesWhenCompleted() throws Exception {
+        // Case 1: Activity is recreated mid-copy -> replacement stays alive until copy completes, then finishes.
+        File targetMidCopy = new File(tempFolder.getRoot(), "recreated-mid-copy.txt");
+        Uri uriMidCopy = Uri.parse("content://com.termux.api.test.storage/recreated-mid-copy");
+        byte[] payloadMidCopy = "copied-across-recreation".getBytes(StandardCharsets.UTF_8);
+        shadowOf(app.getContentResolver()).registerInputStream(uriMidCopy, new ByteArrayInputStream(payloadMidCopy));
+
+        CountDownLatch copyEntered = new CountDownLatch(1);
+        CountDownLatch copyProceed = new CountDownLatch(1);
+        CountDownLatch copyDone = new CountDownLatch(1);
+        TestableStorageActivity.copyEnteredLatch = copyEntered;
+        TestableStorageActivity.copyProceedGate = copyProceed;
+        TestableStorageActivity.copyFinishedLatch = copyDone;
+
+        Intent launch = new Intent().putExtra(STORAGE_FILE_EXTRA, targetMidCopy.getAbsolutePath());
+        ActivityController<TestableStorageActivity> originalController =
+            Robolectric.buildActivity(TestableStorageActivity.class, launch);
+        TestableStorageActivity original = originalController.create().resume().get();
+        assertNotNull("Original activity must launch picker once",
+            shadowOf(original).getNextStartedActivityForResult());
+        original.onActivityResult(42, Activity.RESULT_OK, new Intent().setData(uriMidCopy));
+
+        assertTrue("Copy must enter background executor", copyEntered.await(3, TimeUnit.SECONDS));
+        assertFalse(original.isFinishing());
+        assertEquals(1, StorageGetAPI.StorageActivity.ACTIVE_COPIES.size());
+
+        // Simulate unhandled configuration change destroying original activity while copy is still in flight.
+        Bundle savedState = new Bundle();
+        originalController.saveInstanceState(savedState).destroy();
+
+        ActivityController<TestableStorageActivity> recreatedController =
+            Robolectric.buildActivity(TestableStorageActivity.class, new Intent());
+        TestableStorageActivity recreated = recreatedController.create(savedState).resume().get();
+        assertNull("Recreated activity must NOT relaunch picker",
+            shadowOf(recreated).getNextStartedActivityForResult());
+        assertFalse("Replacement activity must stay alive while in-flight copy is still running",
+            recreated.isFinishing());
+
+        copyProceed.countDown();
+        assertTrue("Background copy must complete", copyDone.await(3, TimeUnit.SECONDS));
+        shadowOf(Looper.getMainLooper()).idle();
+
+        assertTrue("Replacement activity must finish once in-flight copy completes", recreated.isFinishing());
+        assertTrue("Active copy map entry must be removed after completion",
+            StorageGetAPI.StorageActivity.ACTIVE_COPIES.isEmpty());
+        assertEquals("copied-across-recreation", Files.readString(targetMidCopy.toPath()));
+
+        // Case 2: Activity is recreated AFTER the in-flight copy already completed -> replacement finishes immediately.
+        File targetAfterCopy = new File(tempFolder.getRoot(), "recreated-after-copy.txt");
+        Uri uriAfterCopy = Uri.parse("content://com.termux.api.test.storage/recreated-after-copy");
+        byte[] payloadAfterCopy = "completed-before-recreation".getBytes(StandardCharsets.UTF_8);
+        shadowOf(app.getContentResolver()).registerInputStream(uriAfterCopy, new ByteArrayInputStream(payloadAfterCopy));
+
+        CountDownLatch copyEntered2 = new CountDownLatch(1);
+        CountDownLatch copyProceed2 = new CountDownLatch(1);
+        CountDownLatch copyDone2 = new CountDownLatch(1);
+        TestableStorageActivity.copyEnteredLatch = copyEntered2;
+        TestableStorageActivity.copyProceedGate = copyProceed2;
+        TestableStorageActivity.copyFinishedLatch = copyDone2;
+
+        Intent launch2 = new Intent().putExtra(STORAGE_FILE_EXTRA, targetAfterCopy.getAbsolutePath());
+        ActivityController<TestableStorageActivity> originalController2 =
+            Robolectric.buildActivity(TestableStorageActivity.class, launch2);
+        TestableStorageActivity original2 = originalController2.create().resume().get();
+        assertNotNull("Original activity must launch picker once",
+            shadowOf(original2).getNextStartedActivityForResult());
+        original2.onActivityResult(42, Activity.RESULT_OK, new Intent().setData(uriAfterCopy));
+
+        assertTrue(copyEntered2.await(3, TimeUnit.SECONDS));
+        Bundle savedState2 = new Bundle();
+        originalController2.saveInstanceState(savedState2).destroy();
+
+        // Let the copy finish completely BEFORE the replacement activity is created.
+        copyProceed2.countDown();
+        assertTrue(copyDone2.await(3, TimeUnit.SECONDS));
+        shadowOf(Looper.getMainLooper()).idle();
+
+        ActivityController<TestableStorageActivity> recreatedController2 =
+            Robolectric.buildActivity(TestableStorageActivity.class, new Intent());
+        TestableStorageActivity recreatedAfterComplete = recreatedController2.create(savedState2).get();
+        assertTrue("Replacement activity recreated after copy completion must finish immediately in onCreate",
+            recreatedAfterComplete.isFinishing());
+        assertNull("Replacement activity must NOT relaunch picker",
+            shadowOf(recreatedAfterComplete).getNextStartedActivityForResult());
+        assertTrue("Active copy map must remain empty", StorageGetAPI.StorageActivity.ACTIVE_COPIES.isEmpty());
+        assertEquals("completed-before-recreation", Files.readString(targetAfterCopy.toPath()));
+    }
+
     // -------------------------------------------------------------------------
     // S24-15: WallpaperAPI bounded decoding, OOM catch & bitmap recycle in finally
     // -------------------------------------------------------------------------
@@ -702,11 +792,23 @@ public class StorageAndWallpaperApiTest {
         assertTrue("HTTP 404 must be reported instead of decoding error page, got: " + SyncResultReturner.outputs.get(0),
             SyncResultReturner.outputs.get(0).contains("404"));
 
+        // Invalid HTTP response (-1) must also be rejected rather than falling through to body decoding.
+        SyncResultReturner.reset();
+        StubHttpConnection invalidStatus = new StubHttpConnection(
+            "https://example.com/malformed.png", -1, null, "image/png", 4, new byte[]{1, 2, 3, 4});
+        ConfigurableWallpaperService.connections.put("https://example.com/malformed.png", invalidStatus);
+        ConfigurableWallpaperService.resultLatch = new CountDownLatch(1);
+        service.onStartCommand(new Intent().putExtra("url", "https://example.com/malformed.png"), 0, 2);
+
+        assertTrue(ConfigurableWallpaperService.resultLatch.await(3, TimeUnit.SECONDS));
+        assertTrue("HTTP -1 must be rejected as an error, got: " + SyncResultReturner.outputs.get(0),
+            SyncResultReturner.outputs.get(0).contains("HTTP error -1"));
+
         // IOException cause must be surfaced instead of hardcoded "Unknown host!"
         SyncResultReturner.reset();
         ConfigurableWallpaperService.openConnectionException = new IOException("TLS handshake failed");
         ConfigurableWallpaperService.resultLatch = new CountDownLatch(1);
-        service.onStartCommand(new Intent().putExtra("url", "https://example.com/tls.png"), 0, 2);
+        service.onStartCommand(new Intent().putExtra("url", "https://example.com/tls.png"), 0, 3);
 
         assertTrue(ConfigurableWallpaperService.resultLatch.await(3, TimeUnit.SECONDS));
         String errorOutput = SyncResultReturner.outputs.get(0);

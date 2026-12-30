@@ -37,6 +37,8 @@ import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 public class CameraPhotoAPI {
 
@@ -93,12 +95,18 @@ public class CameraPhotoAPI {
     private static final class PhotoCapture extends CameraDevice.StateCallback {
         private static final long CAPTURE_TIMEOUT_MS = 15_000;
         private static final long PREVIEW_WARMUP_MS = 500;
+        private static final ExecutorService OPEN_CALLBACK_EXECUTOR = Executors.newCachedThreadPool(r -> {
+            Thread thread = new Thread(r, "CameraPhotoOpenCallback");
+            thread.setDaemon(true);
+            return thread;
+        });
 
         private final Context context;
         private final File outputFile;
         private final PrintWriter stdout;
         private final Handler handler = new Handler(Looper.myLooper());
         private final Runnable timeout = () -> fail("Timed out waiting for a camera image");
+        private final Object stateLock = new Object();
         private CameraManager manager;
         private CameraDevice camera;
         private CameraCaptureSession session;
@@ -116,31 +124,67 @@ public class CameraPhotoAPI {
         void open(String cameraId) throws CameraAccessException {
             manager = context.getSystemService(CameraManager.class);
             handler.postDelayed(timeout, CAPTURE_TIMEOUT_MS);
+            // Use a live daemon executor so a late onOpened/onDisconnected/onError callback arriving
+            // after watchdog timeout still runs and closes the camera device after this looper quits.
             //noinspection MissingPermission
-            manager.openCamera(cameraId, this, handler);
+            manager.openCamera(cameraId, OPEN_CALLBACK_EXECUTOR, this);
         }
 
         @Override public void onOpened(CameraDevice device) {
-            camera = device;
-            try {
-                configure();
-            } catch (CameraAccessException | RuntimeException e) {
-                fail("Could not set up camera", e);
+            boolean shouldCloseNow;
+            synchronized (stateLock) {
+                if (closed) {
+                    shouldCloseNow = true;
+                } else {
+                    camera = device;
+                    shouldCloseNow = !handler.post(() -> {
+                        if (isClosed()) return;
+                        try {
+                            configure(device);
+                        } catch (CameraAccessException | RuntimeException e) {
+                            fail("Could not set up camera", e);
+                        }
+                    });
+                    if (shouldCloseNow && camera == device) {
+                        camera = null;
+                    }
+                }
+            }
+            if (shouldCloseNow && device != null) {
+                release(device::close);
             }
         }
 
         @Override public void onDisconnected(CameraDevice device) {
-            camera = device;
-            fail("Camera disconnected");
+            handleOpenFailure(device, "Camera disconnected");
         }
 
         @Override public void onError(CameraDevice device, int error) {
-            camera = device;
-            fail("Camera device error (code " + error + ")");
+            handleOpenFailure(device, "Camera device error (code " + error + ")");
         }
 
-        private void configure() throws CameraAccessException {
-            CameraCharacteristics characteristics = manager.getCameraCharacteristics(camera.getId());
+        private void handleOpenFailure(CameraDevice device, String message) {
+            boolean shouldCloseNow;
+            synchronized (stateLock) {
+                if (closed) {
+                    shouldCloseNow = true;
+                } else {
+                    if (camera == null) {
+                        camera = device;
+                    }
+                    shouldCloseNow = !handler.post(() -> fail(message));
+                    if (shouldCloseNow && camera == device) {
+                        camera = null;
+                    }
+                }
+            }
+            if (shouldCloseNow && device != null) {
+                release(device::close);
+            }
+        }
+
+        private void configure(CameraDevice device) throws CameraAccessException {
+            CameraCharacteristics characteristics = manager.getCameraCharacteristics(device.getId());
             int autoExposureMode = CameraMetadata.CONTROL_AE_MODE_OFF;
             int[] exposureModes = characteristics.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_MODES);
             if (exposureModes != null) {
@@ -168,16 +212,17 @@ public class CameraPhotoAPI {
             previewTexture = new SurfaceTexture(1);
             previewSurface = new Surface(previewTexture);
 
-            camera.createCaptureSession(List.of(imageSurface, previewSurface), new CameraCaptureSession.StateCallback() {
+            device.createCaptureSession(List.of(imageSurface, previewSurface), new CameraCaptureSession.StateCallback() {
                 @Override public void onConfigured(CameraCaptureSession configuredSession) {
                     session = configuredSession;
+                    if (isClosed()) return;
                     try {
-                        CaptureRequest.Builder preview = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
+                        CaptureRequest.Builder preview = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
                         preview.addTarget(previewSurface);
                         preview.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
                         preview.set(CaptureRequest.CONTROL_AE_MODE, exposureMode);
                         session.setRepeatingRequest(preview.build(), null, handler);
-                        handler.postDelayed(() -> captureImage(imageSurface, exposureMode, characteristics), PREVIEW_WARMUP_MS);
+                        handler.postDelayed(() -> captureImage(device, imageSurface, exposureMode, characteristics), PREVIEW_WARMUP_MS);
                     } catch (CameraAccessException | RuntimeException e) {
                         fail("Could not start camera preview", e);
                     }
@@ -190,10 +235,12 @@ public class CameraPhotoAPI {
             }, handler);
         }
 
-        private void captureImage(Surface imageSurface, int exposureMode, CameraCharacteristics characteristics) {
+        private void captureImage(CameraDevice device, Surface imageSurface, int exposureMode,
+                CameraCharacteristics characteristics) {
+            if (isClosed()) return;
             try {
                 session.stopRepeating();
-                CaptureRequest.Builder jpeg = camera.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE);
+                CaptureRequest.Builder jpeg = device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE);
                 jpeg.addTarget(imageSurface);
                 jpeg.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
                 jpeg.set(CaptureRequest.CONTROL_AE_MODE, exposureMode);
@@ -214,6 +261,7 @@ public class CameraPhotoAPI {
         }
 
         private void saveImage(ImageReader source) {
+            if (isClosed()) return;
             try (Image image = source.acquireNextImage()) {
                 if (image == null) return;
                 handler.removeCallbacks(timeout);
@@ -230,24 +278,37 @@ public class CameraPhotoAPI {
             close();
         }
 
+        private boolean isClosed() {
+            synchronized (stateLock) {
+                return closed;
+            }
+        }
+
         private void fail(String message) {
+            if (isClosed()) return;
             Logger.logError(LOG_TAG, message);
             stdout.println("ERROR: " + message);
             close();
         }
 
         private void fail(String message, Exception error) {
+            if (isClosed()) return;
             Logger.logStackTraceWithMessage(LOG_TAG, message, error);
             stdout.println("ERROR: " + message + ": " + error.getMessage());
             close();
         }
 
         void close() {
-            if (closed) return;
-            closed = true;
+            CameraDevice cameraToClose;
+            synchronized (stateLock) {
+                if (closed) return;
+                closed = true;
+                cameraToClose = camera;
+                camera = null;
+            }
             try {
                 if (session != null) release(session::close);
-                if (camera != null) release(camera::close);
+                if (cameraToClose != null) release(cameraToClose::close);
                 // ImageReader owns and releases the JPEG output surface.
                 if (reader != null) release(reader::close);
                 if (previewSurface != null) release(previewSurface::release);

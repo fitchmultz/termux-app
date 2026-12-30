@@ -41,6 +41,8 @@ import java.io.PrintWriter;
 import java.io.StringWriter;
 import java.time.Duration;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
@@ -60,7 +62,11 @@ public class CameraAndTorchApiHardeningTest {
         CameraHal.dropOpenCallback = false;
         CameraHal.torchFailure = false;
         CameraHal.cameraLooper = null;
+        CameraHal.delayedOpenExecutor = null;
+        CameraHal.delayedOpenCallback = null;
+        CameraHal.delayedCameraId = null;
         FakeDevice.closed = false;
+        FakeDevice.closedLatch = null;
         FakeDevice.failConfiguration = false;
         FakeDevice.previewSurface = null;
         FakeCaptureSession.closed = false;
@@ -83,6 +89,27 @@ public class CameraAndTorchApiHardeningTest {
     @Test public void cameraWithNoCallbackTimesOut() throws Exception {
         CameraHal.dropOpenCallback = true;
         assertEquals("ERROR: Timed out waiting for a camera image\n", takePhoto());
+    }
+
+    @Test public void lateOnOpenedAfterWatchdogTimeoutImmediatelyClosesDevice() throws Exception {
+        CameraHal.dropOpenCallback = true;
+        CountDownLatch closedLatch = new CountDownLatch(1);
+        FakeDevice.closedLatch = closedLatch;
+
+        assertEquals("ERROR: Timed out waiting for a camera image\n", takePhoto());
+        assertFalse("Device must not be marked closed before late callback arrives", FakeDevice.closed);
+        assertNotNull("openCamera must provide a live executor for camera open callbacks",
+            CameraHal.delayedOpenExecutor);
+        assertNotNull(CameraHal.delayedOpenCallback);
+
+        // Deliver late onOpened after watchdog timeout has already quit the per-request capture looper.
+        CameraDevice lateDevice = CameraHal.createFakeDevice(CameraHal.delayedCameraId);
+        CameraHal.delayedOpenExecutor.execute(() -> CameraHal.delayedOpenCallback.onOpened(lateDevice));
+
+        assertTrue("Late onOpened after watchdog timeout must immediately close CameraDevice",
+            closedLatch.await(3, TimeUnit.SECONDS));
+        assertTrue(FakeDevice.closed);
+        assertEquals("ERROR: Timed out waiting for a camera image\n", Output.stdout);
     }
 
     @Test public void cameraWithoutJpegOutputClosesDeviceAndReturnsSetupError() throws Exception {
@@ -177,21 +204,31 @@ public class CameraAndTorchApiHardeningTest {
         static boolean dropOpenCallback;
         static boolean torchFailure;
         static volatile Looper cameraLooper;
+        static volatile Executor delayedOpenExecutor;
+        static volatile CameraDevice.StateCallback delayedOpenCallback;
+        static volatile String delayedCameraId;
 
-        @Implementation protected void openCamera(String id, CameraDevice.StateCallback callback, Handler handler)
+        static CameraDevice createFakeDevice(String id) {
+            CameraDevice device = (CameraDevice) Shadow.newInstanceOf(
+                "android.hardware.camera2.impl.CameraDeviceImpl");
+            ReflectionHelpers.setField(device, "mCameraId", id);
+            return device;
+        }
+
+        @Implementation protected void openCamera(String id, Executor executor, CameraDevice.StateCallback callback)
                 throws CameraAccessException {
             if (openFailure) throw new CameraAccessException(CameraAccessException.CAMERA_DISABLED, "camera disabled");
             cameraLooper = Looper.myLooper();
             if (dropOpenCallback) {
+                delayedOpenExecutor = executor;
+                delayedOpenCallback = callback;
+                delayedCameraId = id;
                 ShadowSystemClock.advanceBy(Duration.ofSeconds(16));
                 return;
             }
-            Handler target = handler == null ? new Handler(cameraLooper) : handler;
-            CameraDevice device = (CameraDevice) Shadow.newInstanceOf(
-                "android.hardware.camera2.impl.CameraDeviceImpl");
-            ReflectionHelpers.setField(device, "mCameraId", id);
-            if (disconnect) target.post(() -> callback.onDisconnected(device));
-            else target.post(() -> callback.onOpened(device));
+            CameraDevice device = createFakeDevice(id);
+            if (disconnect) executor.execute(() -> callback.onDisconnected(device));
+            else executor.execute(() -> callback.onOpened(device));
         }
 
         @Implementation @Override protected void setTorchMode(String id, boolean enabled) {
@@ -202,7 +239,8 @@ public class CameraAndTorchApiHardeningTest {
 
     @Implements(className = "android.hardware.camera2.impl.CameraDeviceImpl", isInAndroidSdk = false)
     public static class FakeDevice extends ShadowCameraDeviceImpl {
-        static boolean closed;
+        static volatile boolean closed;
+        static volatile CountDownLatch closedLatch;
         static boolean failConfiguration;
         static Surface previewSurface;
 
@@ -218,7 +256,11 @@ public class CameraAndTorchApiHardeningTest {
             });
         }
 
-        @Implementation @Override protected void close() { closed = true; }
+        @Implementation @Override protected void close() {
+            closed = true;
+            CountDownLatch latch = closedLatch;
+            if (latch != null) latch.countDown();
+        }
     }
 
     @Implements(className = "android.hardware.camera2.impl.CameraCaptureSessionImpl", isInAndroidSdk = false)
