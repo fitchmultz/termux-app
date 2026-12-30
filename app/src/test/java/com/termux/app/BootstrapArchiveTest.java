@@ -37,6 +37,7 @@ import java.security.MessageDigest;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
@@ -233,6 +234,147 @@ public class BootstrapArchiveTest {
         }
     }
 
+    @Test public void rejectsSymlinkTargetsEscapingPrefixWhileAllowingIntraPrefixTargets() throws Exception {
+        String[] escapingTargets = {
+            "../../etc/passwd",
+            "/etc/passwd",
+            com.termux.shared.termux.TermuxConstants.TERMUX_PREFIX_DIR_PATH + "2/bin/sh",
+            com.termux.shared.termux.TermuxConstants.TERMUX_PREFIX_DIR_PATH + "/../home/secret"
+        };
+        for (String target : escapingTargets) {
+            Map<String, String> files = fixture("var/service/sshd/run\n");
+            files.put("SYMLINKS.txt", target + "←./bin/escape-link\n");
+            File root = temporary.newFolder();
+            IOException error = assertThrows(IOException.class, () ->
+                BootstrapArchive.extract(new ByteArrayInputStream(zip(files)), root));
+            assertTrue(error.getMessage(), error.getMessage().contains("escapes prefix"));
+        }
+
+        Map<String, String> valid = fixture("var/service/sshd/run\n");
+        String absInsidePrefix = com.termux.shared.termux.TermuxConstants.TERMUX_PREFIX_DIR_PATH + "/bin/non-executable";
+        valid.put("SYMLINKS.txt",
+            "../var/service/sshd/run←./bin/service-link\n"
+                + absInsidePrefix + "←./bin/abs-ok\n");
+        File root = temporary.newFolder().getCanonicalFile();
+        Map<File, String> links = BootstrapArchive.extract(new ByteArrayInputStream(zip(valid)), root);
+        assertEquals("../var/service/sshd/run", links.get(new File(root, "bin/service-link")));
+        assertEquals(absInsidePrefix, links.get(new File(root, "bin/abs-ok")));
+    }
+
+    @Test public void rejectsFileDirectoryAndSymlinkPathCollisionsDuringExtract() throws Exception {
+        // Explicit empty directory vs symlink collision
+        Map<String, String> dirVsLink = fixture("var/service/sshd/run\n");
+        dirVsLink.put("empty-dir/", "");
+        dirVsLink.put("SYMLINKS.txt",
+            "../var/service/sshd/run←./bin/service-link\n"
+                + "var/service/sshd/run←./empty-dir\n");
+        File root1 = temporary.newFolder();
+        IOException err1 = assertThrows(IOException.class, () ->
+            BootstrapArchive.extract(new ByteArrayInputStream(zip(dirVsLink)), root1));
+        assertTrue(err1.getMessage(), err1.getMessage().contains("collides with directory"));
+
+        // Implicit directory (from regular file) vs symlink collision
+        Map<String, String> implicitDirVsLink = fixture("var/service/sshd/run\n");
+        implicitDirVsLink.put("sub/nested", "hello");
+        implicitDirVsLink.put("SYMLINKS.txt",
+            "../var/service/sshd/run←./bin/service-link\n"
+                + "var/service/sshd/run←./sub\n");
+        File root2 = temporary.newFolder();
+        IOException err2 = assertThrows(IOException.class, () ->
+            BootstrapArchive.extract(new ByteArrayInputStream(zip(implicitDirVsLink)), root2));
+        assertTrue(err2.getMessage(), err2.getMessage().contains("collides with directory"));
+
+        // Implicit parent directory (from empty nested directory entry) vs symlink collision
+        Map<String, String> nestedEmptyDirVsLink = fixture("var/service/sshd/run\n");
+        nestedEmptyDirVsLink.put("nested/empty/", "");
+        nestedEmptyDirVsLink.put("SYMLINKS.txt",
+            "../var/service/sshd/run←./bin/service-link\n"
+                + "var/service/sshd/run←./nested\n");
+        File root2b = temporary.newFolder();
+        IOException err2b = assertThrows(IOException.class, () ->
+            BootstrapArchive.extract(new ByteArrayInputStream(zip(nestedEmptyDirVsLink)), root2b));
+        assertTrue(err2b.getMessage(), err2b.getMessage().contains("collides with directory"));
+
+        // Directory entry then regular file at same path
+        Map<String, String> dirThenFile = fixture("var/service/sshd/run\n");
+        dirThenFile.put("collide/", "");
+        dirThenFile.put("collide", "regular");
+        File root3 = temporary.newFolder();
+        IOException err3 = assertThrows(IOException.class, () ->
+            BootstrapArchive.extract(new ByteArrayInputStream(zip(dirThenFile)), root3));
+        assertTrue(err3.getMessage(), err3.getMessage().contains("collides with directory"));
+
+        // Regular file then directory at same path
+        Map<String, String> fileThenDir = fixture("var/service/sshd/run\n");
+        fileThenDir.put("collide", "regular");
+        fileThenDir.put("collide/child", "inside");
+        File root4 = temporary.newFolder();
+        IOException err4 = assertThrows(IOException.class, () ->
+            BootstrapArchive.extract(new ByteArrayInputStream(zip(fileThenDir)), root4));
+        assertTrue(err4.getMessage(), err4.getMessage().contains("collides with regular file"));
+    }
+
+    @Test public void failedInstallPreservesExistingPrefixAndCleansUpStaging() throws Exception {
+        File staging = temporary.newFolder("staging-fail");
+        File prefix = temporary.newFolder("existing-usr");
+        File sentinel = new File(prefix, "sentinel.txt");
+        Files.writeString(sentinel.toPath(), "keep-me");
+
+        Map<String, String> badArchive = fixture("var/service/sshd/run\n");
+        badArchive.put("SYMLINKS.txt", "../../etc/passwd←./bin/evil\n");
+
+        AtomicBoolean beforeMoveCalled = new AtomicBoolean(false);
+        assertThrows(IOException.class, () -> BootstrapArchive.install(
+            new ByteArrayInputStream(zip(badArchive)), staging, prefix, () -> beforeMoveCalled.set(true)));
+
+        assertFalse("Prefix deletion callback must not run on failed extraction", beforeMoveCalled.get());
+        assertTrue("Existing prefix must remain intact", sentinel.isFile());
+        assertEquals("keep-me", Files.readString(sentinel.toPath()));
+        assertFalse("Staging must be cleaned up in finally", staging.exists());
+    }
+
+    @Test public void successfulInstallCompletesStagingSymlinksBeforeRunningPrefixDeletionCallback() throws Exception {
+        File staging = temporary.newFolder("staging-ok");
+        File prefix = temporary.newFolder("old-usr");
+        Files.writeString(new File(prefix, "old.txt").toPath(), "old");
+
+        byte[] bytes = zip(fixture("var/service/sshd/run\n"));
+        AtomicBoolean stagingReadyAtCallback = new AtomicBoolean(false);
+        BootstrapArchive.install(new ByteArrayInputStream(bytes), staging, prefix, () -> {
+            File stagedLink = new File(staging, "bin/service-link");
+            stagingReadyAtCallback.set(Files.isSymbolicLink(stagedLink.toPath()));
+            BootstrapArchive.deleteRecursively(prefix.toPath());
+        });
+
+        assertTrue("Symlinks must already exist in staging before old prefix is deleted", stagingReadyAtCallback.get());
+        assertFalse(staging.exists());
+        assertFalse(new File(prefix, "old.txt").exists());
+        assertTrue(Files.isSymbolicLink(new File(prefix, "bin/service-link").toPath()));
+    }
+
+    @Test public void verifiedRecoveryCleansStaleBootstrapTempFilesBeforeCopying() throws Exception {
+        File cache = temporary.newFolder("recovery-cache");
+        File stale1 = new File(cache, "bootstrap-11111.zip");
+        File stale2 = new File(cache, "bootstrap-22222.zip");
+        File unrelated = new File(cache, "other.zip");
+        File dirNamedLikeZip = new File(cache, "bootstrap-dir.zip");
+        Files.writeString(stale1.toPath(), "stale-1");
+        Files.writeString(stale2.toPath(), "stale-2");
+        Files.writeString(unrelated.toPath(), "keep");
+        assertTrue(dirNamedLikeZip.mkdir());
+
+        byte[] bytes = zip(fixture("var/service/sshd/run\n"));
+        String digest = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
+        try (InputStream stream = BootstrapArchive.verifiedRecovery(new ByteArrayInputStream(bytes), cache, digest)) {
+            assertArrayEquals(bytes, stream.readAllBytes());
+        }
+
+        assertFalse("Stale temp file 1 must be removed", stale1.exists());
+        assertFalse("Stale temp file 2 must be removed", stale2.exists());
+        assertTrue("Unrelated cache file must remain", unrelated.isFile());
+        assertTrue("Directory matching glob must not be deleted", dirNamedLikeZip.isDirectory());
+    }
+
     private static Map<String, String> fixture(String executable) {
         Map<String, String> files = new LinkedHashMap<>();
         if (executable != null) files.put("EXECUTABLES.txt", executable);
@@ -248,8 +390,11 @@ public class BootstrapArchiveTest {
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         try (ZipOutputStream zip = new ZipOutputStream(bytes)) {
             for (Map.Entry<String, String> file : files.entrySet()) {
-                zip.putNextEntry(new ZipEntry(file.getKey()));
-                zip.write(file.getValue().getBytes(StandardCharsets.UTF_8));
+                ZipEntry entry = new ZipEntry(file.getKey());
+                zip.putNextEntry(entry);
+                if (!entry.isDirectory()) {
+                    zip.write(file.getValue().getBytes(StandardCharsets.UTF_8));
+                }
                 zip.closeEntry();
             }
         }
