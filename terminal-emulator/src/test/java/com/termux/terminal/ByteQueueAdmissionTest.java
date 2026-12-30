@@ -346,27 +346,37 @@ public class ByteQueueAdmissionTest extends TestCase {
         ByteQueue q = new ByteQueue(1);
         assertTrue(q.write(new byte[]{7}, 0, 1));
         ExecutorService workers = Executors.newSingleThreadExecutor();
+        CountDownLatch woken = new CountDownLatch(1);
         try {
-            CompletableFuture<Thread> writerThread = new CompletableFuture<>();
-            Future<Boolean> done = workers.submit(() -> {
-                writerThread.complete(Thread.currentThread());
-                return q.write(new byte[]{8}, 0, 1);
+            CompletableFuture<Thread> waiterThread = new CompletableFuture<>();
+            Future<Void> monitor = workers.submit(() -> {
+                synchronized (q) {
+                    waiterThread.complete(Thread.currentThread());
+                    q.wait();
+                }
+                woken.countDown();
+                return null;
             });
-            Thread wt = writerThread.get(5, TimeUnit.SECONDS);
+            Thread wt = waiterThread.get(5, TimeUnit.SECONDS);
             long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
             while (wt.getState() != Thread.State.WAITING) {
-                if (System.nanoTime() - deadline >= 0) fail("Writer did not wait");
+                if (System.nanoTime() - deadline >= 0) fail("Monitor did not enter ByteQueue.wait");
                 Thread.yield();
             }
+
+            // A 0-byte read on a full queue frees no space and must not call notifyAll().
             assertEquals(0, q.read(new byte[0], false));
-            assertFalse(done.isDone());
+            assertFalse("Zero-byte read must not notify waiters on a full queue",
+                woken.await(100, TimeUnit.MILLISECONDS));
+            assertEquals(Thread.State.WAITING, wt.getState());
+
+            // Reading an actual byte from the full queue must wake the waiter immediately.
             byte[] first = new byte[1];
             assertEquals(1, q.read(first, false));
             assertEquals(7, first[0]);
-            assertTrue(done.get(5, TimeUnit.SECONDS));
-            byte[] second = new byte[1];
-            assertEquals(1, q.read(second, false));
-            assertEquals(8, second[0]);
+            assertTrue("Non-empty read on full queue must notify waiters",
+                woken.await(5, TimeUnit.SECONDS));
+            monitor.get(5, TimeUnit.SECONDS);
         } finally {
             q.close();
             workers.shutdownNow();

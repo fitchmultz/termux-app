@@ -192,12 +192,15 @@ public class TerminalSessionLifecycleTest extends TerminalSessionWriteFixture {
             assertTrue("Master FD must stay valid until releaseReader()", borrowed.valid());
             pty.setWindowSize(30, 100, 8, 16);
             assertEquals(1, NoPty.resizedFds.size());
-            try (FileInputStream in = new FileInputStream(borrowed)) {
+            FileInputStream in = new FileInputStream(borrowed);
+            try {
                 assertEquals(-1, pty.read(in, new byte[64]));
+                assertTrue("Master FD must remain valid right before releaseReader()", borrowed.valid());
+                pty.releaseReader();
+                assertFalse("releaseReader() must close master once close() was called", borrowed.valid());
+            } finally {
+                in.close();
             }
-
-            pty.releaseReader();
-            assertFalse("releaseReader() must close master once close() was called", borrowed.valid());
             // Idempotent repeat calls.
             pty.close();
             pty.releaseReader();
