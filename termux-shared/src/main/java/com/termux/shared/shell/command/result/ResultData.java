@@ -123,7 +123,7 @@ public class ResultData implements Serializable {
     public synchronized boolean isStateFailed() {
         if (errorsList != null) {
             for (Error error : errorsList)
-                if (error.isStateFailed())
+                if (error != null && error.isStateFailed())
                     return true;
         }
 
@@ -131,10 +131,14 @@ public class ResultData implements Serializable {
     }
 
     public synchronized int getErrCode() {
-        if (errorsList != null && !errorsList.isEmpty())
-            return errorsList.get(errorsList.size() - 1).getCode();
-        else
-            return Errno.ERRNO_SUCCESS.getCode();
+        if (errorsList != null) {
+            var iterator = errorsList.listIterator(errorsList.size());
+            while (iterator.hasPrevious()) {
+                Error error = iterator.previous();
+                if (error != null && error.isStateFailed()) return error.getCode();
+            }
+        }
+        return Errno.ERRNO_SUCCESS.getCode();
     }
 
 
@@ -195,7 +199,7 @@ public class ResultData implements Serializable {
         synchronized (resultData) {
             if (resultData.errorsList != null) {
                 for (Error error : resultData.errorsList) {
-                    if (error.isStateFailed()) {
+                    if (error != null && error.isStateFailed()) {
                         if (logString.length() > 0)
                             logString.append("\n");
                         logString.append(Error.getErrorLogString(error));
@@ -244,7 +248,7 @@ public class ResultData implements Serializable {
         synchronized (resultData) {
             if (resultData.errorsList != null) {
                 for (Error error : resultData.errorsList) {
-                    if (error.isStateFailed()) {
+                    if (error != null && error.isStateFailed()) {
                         if (markdownString.length() > 0)
                             markdownString.append("\n");
                         markdownString.append(Error.getErrorMarkdownString(error));
@@ -264,7 +268,7 @@ public class ResultData implements Serializable {
         synchronized (resultData) {
             if (resultData.errorsList != null) {
                 for (Error error : resultData.errorsList) {
-                    if (error.isStateFailed()) {
+                    if (error != null && error.isStateFailed()) {
                         if (minimalString.length() > 0)
                             minimalString.append("\n");
                         minimalString.append(Error.getMinimalErrorString(error));

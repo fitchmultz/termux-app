@@ -13,6 +13,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.List;
 
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
@@ -44,6 +45,15 @@ public class ShellAndDataUtilsTest {
     public void testArgumentTokenizerTrailingBackslashInDoubleQuotes() {
         assertEquals(Collections.singletonList("abc\\"), ArgumentTokenizer.tokenize("\"abc\\"));
         assertEquals(Arrays.asList("one", "two\\"), ArgumentTokenizer.tokenize("one \"two\\"));
+    }
+
+    @Test
+    public void stringifiedArgumentsRoundTripControlCharactersAndLiteralEscapes() {
+        String input = "'' 'line\ncolumn\ttail\rback\bform\f' 'literal\\n\\t\\r\\b\\f' 'quote\" and slash\\'";
+        var expected = List.of("", "line\ncolumn\ttail\rback\bform\f", "literal\\n\\t\\r\\b\\f", "quote\" and slash\\");
+        assertEquals(expected, ArgumentTokenizer.tokenize(input, false));
+        assertEquals(expected, ArgumentTokenizer.tokenize(
+            String.join(" ", ArgumentTokenizer.tokenize(input, true)), false));
     }
 
     @Test

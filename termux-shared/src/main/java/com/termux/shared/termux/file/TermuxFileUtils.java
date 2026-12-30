@@ -6,6 +6,7 @@ import android.content.Context;
 import android.os.Environment;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 
 import com.termux.shared.file.FileUtils;
 import com.termux.shared.logger.Logger;
@@ -33,11 +34,16 @@ public class TermuxFileUtils {
      * @return Returns the {@code expand path}.
      */
     public static String getExpandedTermuxPath(String path) {
-        if (path != null && !path.isEmpty()) {
-            path = path.replaceAll("^\\$PREFIX$", TermuxConstants.TERMUX_PREFIX_DIR_PATH);
-            path = path.replaceAll("^\\$PREFIX/", TermuxConstants.TERMUX_PREFIX_DIR_PATH + "/");
-            path = path.replaceAll("^~/$", TermuxConstants.TERMUX_HOME_DIR_PATH);
-            path = path.replaceAll("^~/", TermuxConstants.TERMUX_HOME_DIR_PATH + "/");
+        if (path == null || path.isEmpty()) return path;
+
+        if (path.equals("$PREFIX")) {
+            return TermuxConstants.TERMUX_PREFIX_DIR_PATH;
+        } else if (path.startsWith("$PREFIX/")) {
+            return TermuxConstants.TERMUX_PREFIX_DIR_PATH + path.substring("$PREFIX".length());
+        } else if (path.equals("~") || path.equals("~/")) {
+            return TermuxConstants.TERMUX_HOME_DIR_PATH;
+        } else if (path.startsWith("~/")) {
+            return TermuxConstants.TERMUX_HOME_DIR_PATH + path.substring(1);
         }
 
         return path;
@@ -88,18 +94,51 @@ public class TermuxFileUtils {
      * @param path The {@code path} to check.
      * @return Returns the allowed path if it {@code path} is under it, otherwise {@link TermuxConstants#TERMUX_FILES_DIR_PATH}.
      */
+    private static boolean isPathUnder(@NonNull String path, @Nullable String root) {
+        if (root == null || root.isEmpty()) return false;
+        String normalizedRoot = FileUtils.normalizePath(root);
+        if (normalizedRoot == null || normalizedRoot.isEmpty()) return false;
+        if ("/".equals(normalizedRoot)) return path.startsWith("/") && path.length() > 1;
+        return path.startsWith(normalizedRoot + "/");
+    }
+
+    private static boolean isPathEqualOrUnder(@NonNull String path, @Nullable String root) {
+        if (root == null || root.isEmpty()) return false;
+        String normalizedRoot = FileUtils.normalizePath(root);
+        if (normalizedRoot == null || normalizedRoot.isEmpty()) return false;
+        if ("/".equals(normalizedRoot)) return path.startsWith("/");
+        return path.equals(normalizedRoot) || path.startsWith(normalizedRoot + "/");
+    }
+
     public static String getMatchedAllowedTermuxWorkingDirectoryParentPathForPath(String path) {
         if (path == null || path.isEmpty()) return TermuxConstants.TERMUX_FILES_DIR_PATH;
 
-        if (path.startsWith(TermuxConstants.TERMUX_STORAGE_HOME_DIR_PATH + "/")) {
+        String canonicalPath = getCanonicalPath(path, null, true);
+
+        // Return TERMUX_STORAGE_HOME_DIR_PATH only for strict children; exact ~/storage falls through
+        // to TERMUX_FILES_DIR_PATH so FileUtils.validateDirectoryFileExistenceAndPermissions (which
+        // requires path strictly under an existing parentDirPath) can create ~/storage if absent.
+        if (isPathUnder(canonicalPath, TermuxConstants.TERMUX_STORAGE_HOME_DIR_PATH)) {
             return TermuxConstants.TERMUX_STORAGE_HOME_DIR_PATH;
-        } if (path.startsWith(Environment.getExternalStorageDirectory().getAbsolutePath() + "/")) {
-            return Environment.getExternalStorageDirectory().getAbsolutePath();
-        } else if (path.startsWith("/sdcard/")) {
-            return "/sdcard";
-        } else {
-            return TermuxConstants.TERMUX_FILES_DIR_PATH;
         }
+
+        File externalStorageDir = Environment.getExternalStorageDirectory();
+        if (externalStorageDir != null) {
+            String externalStoragePath = externalStorageDir.getAbsolutePath();
+            String canonicalExternalStoragePath = getCanonicalPath(externalStoragePath, null, false);
+            if (isPathEqualOrUnder(canonicalPath, canonicalExternalStoragePath)) {
+                return canonicalExternalStoragePath;
+            }
+            if (isPathEqualOrUnder(canonicalPath, externalStoragePath)) {
+                return externalStoragePath;
+            }
+        }
+
+        if (isPathEqualOrUnder(canonicalPath, "/sdcard")) {
+            return "/sdcard";
+        }
+
+        return TermuxConstants.TERMUX_FILES_DIR_PATH;
     }
 
     /**
@@ -131,8 +170,9 @@ public class TermuxFileUtils {
     public static Error validateDirectoryFileExistenceAndPermissions(String label, final String filePath, final boolean createDirectoryIfMissing,
                                                                      final boolean setPermissions, final boolean setMissingPermissionsOnly,
                                                                      final boolean ignoreErrorsIfPathIsInParentDirPath, final boolean ignoreIfNotExecutable) {
-        return FileUtils.validateDirectoryFileExistenceAndPermissions(label, filePath,
-            TermuxFileUtils.getMatchedAllowedTermuxWorkingDirectoryParentPathForPath(filePath), createDirectoryIfMissing,
+        String canonicalFilePath = (filePath == null || filePath.isEmpty()) ? filePath : getCanonicalPath(filePath, null, true);
+        return FileUtils.validateDirectoryFileExistenceAndPermissions(label, canonicalFilePath,
+            TermuxFileUtils.getMatchedAllowedTermuxWorkingDirectoryParentPathForPath(canonicalFilePath), createDirectoryIfMissing,
             FileUtils.APP_WORKING_DIRECTORY_PERMISSIONS, setPermissions, setMissingPermissionsOnly,
             ignoreErrorsIfPathIsInParentDirPath, ignoreIfNotExecutable);
     }
@@ -331,7 +371,6 @@ public class TermuxFileUtils {
             .append(" '" + TermuxConstants.TERMUX_FILES_DIR_PATH + "'")
             .append(" '" + filesDir + "'")
             .append(" '/data/user/0/" + TermuxConstants.TERMUX_PACKAGE_NAME + "/files'")
-            .append(" '/data/user/" + TermuxConstants.TERMUX_PACKAGE_NAME + "/files'")
             .append(" '" + TermuxConstants.TERMUX_STAGING_PREFIX_DIR_PATH + "'")
             .append(" '" + TermuxConstants.TERMUX_PREFIX_DIR_PATH + "'")
             .append(" '" + TermuxConstants.TERMUX_HOME_DIR_PATH + "'")
@@ -367,7 +406,7 @@ public class TermuxFileUtils {
         // Build markdown output
         StringBuilder markdownString = new StringBuilder();
         markdownString.append("## ").append(TermuxConstants.TERMUX_APP_NAME).append(" Files Info\n\n");
-        AndroidUtils.appendPropertyToMarkdown(markdownString,"TERMUX_REQUIRED_FILES_DIR_PATH ($PREFIX)", TermuxConstants.TERMUX_FILES_DIR_PATH);
+        AndroidUtils.appendPropertyToMarkdown(markdownString, "TERMUX_REQUIRED_FILES_DIR_PATH", TermuxConstants.TERMUX_FILES_DIR_PATH);
         AndroidUtils.appendPropertyToMarkdown(markdownString,"ANDROID_ASSIGNED_FILES_DIR_PATH", filesDir);
         markdownString.append("\n\n").append(MarkdownUtils.getMarkdownCodeForString(statOutput.toString(), true));
         markdownString.append("\n##\n");

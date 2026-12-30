@@ -13,6 +13,7 @@ import com.termux.shared.R;
 import com.termux.shared.data.DataUtils;
 import com.termux.shared.markdown.MarkdownUtils;
 import com.termux.shared.errors.Error;
+import com.termux.shared.errors.Errno;
 import com.termux.shared.file.FileUtils;
 import com.termux.shared.logger.Logger;
 import com.termux.shared.errors.FunctionErrno;
@@ -26,6 +27,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.Formatter;
+import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.UUID;
 
@@ -39,7 +41,7 @@ public class ResultSender {
     /**
      * Send result stored in {@link ResultConfig} to command caller via
      * {@link ResultConfig#resultPendingIntent} and/or by writing it to files in
-     * {@link ResultConfig#resultDirectoryPath}. If both are not {@code null}, then result will be
+     * {@link ResultConfig#resultDirectoryPath}. If both are set, then result will be
      * sent via both.
      *
      * @param context The {@link Context} for operations.
@@ -56,13 +58,14 @@ public class ResultSender {
             return FunctionErrno.ERRNO_NULL_OR_EMPTY_PARAMETERS.getError("context, resultConfig or resultData", "sendCommandResultData");
 
         Error pendingIntentError = null;
+        boolean hasDirectory = !DataUtils.isNullOrEmpty(resultConfig.resultDirectoryPath);
         if (resultConfig.resultPendingIntent != null) {
             pendingIntentError = sendCommandResultDataWithPendingIntent(context, logTag, label, resultConfig, resultData, logStdoutAndStderr);
-            if (resultConfig.resultDirectoryPath == null)
+            if (!hasDirectory)
                 return pendingIntentError;
         }
 
-        if (resultConfig.resultDirectoryPath != null) {
+        if (hasDirectory) {
             Error directoryError = sendCommandResultDataToDirectory(context, logTag, label, resultConfig, resultData, logStdoutAndStderr);
             if (pendingIntentError != null && directoryError != null) {
                 pendingIntentError.appendMessage("\n" + directoryError.getMessage());
@@ -87,7 +90,8 @@ public class ResultSender {
      * @return Returns the {@link Error} if failed to send the result, otherwise {@code null}.
      */
     public static Error sendCommandResultDataWithPendingIntent(Context context, String logTag, String label, ResultConfig resultConfig, ResultData resultData, boolean logStdoutAndStderr) {
-        if (context == null || resultConfig == null || resultData == null || resultConfig.resultPendingIntent == null || resultConfig.resultBundleKey == null)
+        if (context == null || resultConfig == null || resultData == null ||
+            resultConfig.resultPendingIntent == null || DataUtils.isNullOrEmpty(resultConfig.resultBundleKey))
             return FunctionErrno.ERRNO_NULL_OR_EMPTY_PARAMETER.getError("context, resultConfig, resultData, resultConfig.resultPendingIntent or resultConfig.resultBundleKey", "sendCommandResultDataWithPendingIntent");
 
         logTag = DataUtils.getDefaultIfNull(logTag, LOG_TAG);
@@ -180,6 +184,8 @@ public class ResultSender {
         } catch (PendingIntent.CanceledException e) {
             // The caller doesn't want the result? That's fine, just ignore
             Logger.logDebug(logTag, "The command \"" + label + "\" creator " + resultConfig.resultPendingIntent.getCreatorPackage() + " does not want the results anymore");
+        } catch (RuntimeException e) {
+            return new Error(Errno.ERRNO_FAILED.getCode(), "Failed to send result via PendingIntent", e);
         }
 
         return null;
@@ -205,7 +211,16 @@ public class ResultSender {
 
         logTag = DataUtils.getDefaultIfNull(logTag, LOG_TAG);
 
-        Error error;
+        String basename = resultConfig.resultFileBasename;
+        String suffix = DataUtils.getDefaultIfNull(resultConfig.resultFilesSuffix, "");
+        if (resultConfig.resultSingleFile) {
+            if (DataUtils.isNullOrEmpty(basename) || basename.equals(".") || basename.equals("..") ||
+                basename.indexOf('/') >= 0 || basename.indexOf('\0') >= 0) {
+                return ResultSenderErrno.ERROR_RESULT_FILE_BASENAME_NULL_OR_INVALID.getError(basename);
+            }
+        } else if (suffix.indexOf('/') >= 0 || suffix.indexOf('\0') >= 0) {
+            return ResultSenderErrno.ERROR_RESULT_FILES_SUFFIX_INVALID.getError(suffix);
+        }
 
         String resultDataStdout = resultData.stdout.toString();
         String resultDataStderr = resultData.stderr.toString();
@@ -221,6 +236,9 @@ public class ResultSender {
         resultDataErrmsg = DataUtils.getDefaultIfNull(resultDataErrmsg, "");
 
         resultConfig.resultDirectoryPath = FileUtils.getCanonicalPath(resultConfig.resultDirectoryPath, null);
+        String allowedParent = resultConfig.resultDirectoryAllowedParentPath;
+        if (!DataUtils.isNullOrEmpty(allowedParent))
+            allowedParent = FileUtils.getCanonicalPath(allowedParent, null);
 
         if (Logger.getLogLevel() >= Logger.LOG_LEVEL_DEBUG)
             Logger.logDebugExtended(logTag, "Writing result for command \"" + label + "\":\n" + resultConfig.toString() + "\n" + ResultData.getResultDataLogString(resultData, logStdoutAndStderr));
@@ -230,8 +248,8 @@ public class ResultSender {
         // only done if resultDirectoryPath is under resultDirectoryAllowedParentPath.
         // We try to set execute permissions, but ignore if they are missing, since only read and write
         // permissions are required for working directories.
-        error = FileUtils.validateDirectoryFileExistenceAndPermissions("result", resultConfig.resultDirectoryPath,
-            resultConfig.resultDirectoryAllowedParentPath, true,
+        Error error = FileUtils.validateDirectoryFileExistenceAndPermissions("result", resultConfig.resultDirectoryPath,
+            allowedParent, true,
             FileUtils.APP_WORKING_DIRECTORY_PERMISSIONS, true, true,
             true, true);
         if (error != null) {
@@ -240,13 +258,6 @@ public class ResultSender {
         }
 
         if (resultConfig.resultSingleFile) {
-            // If resultFileBasename is null, empty or contains forward slashes "/"
-            if (DataUtils.isNullOrEmpty(resultConfig.resultFileBasename) ||
-                    resultConfig.resultFileBasename.contains("/")) {
-                error = ResultSenderErrno.ERROR_RESULT_FILE_BASENAME_NULL_OR_INVALID.getError(resultConfig.resultFileBasename);
-                return error;
-            }
-
             String error_or_output;
 
             if (resultData.isStateFailed()) {
@@ -290,28 +301,29 @@ public class ResultSender {
                 }
             }
 
-            return publishResult(resultConfig.resultDirectoryPath, resultConfig.resultFileBasename, error_or_output);
+            return publishResult(resultConfig.resultDirectoryPath, basename, error_or_output);
         }
-
-        String suffix = resultConfig.resultFilesSuffix;
-        if (suffix == null) suffix = resultConfig.resultFilesSuffix = "";
-        if (suffix.contains("/"))
-            return ResultSenderErrno.ERROR_RESULT_FILES_SUFFIX_INVALID.getError(suffix);
 
         String directory = resultConfig.resultDirectoryPath;
-        error = writeResultPart(directory, RESULT_SENDER.RESULT_FILE_STDOUT_PREFIX + suffix, resultDataStdout);
-        if (error != null) return error;
-        error = writeResultPart(directory, RESULT_SENDER.RESULT_FILE_STDERR_PREFIX + suffix, resultDataStderr);
-        if (error != null) return error;
-        error = writeResultPart(directory, RESULT_SENDER.RESULT_FILE_EXIT_CODE_PREFIX + suffix, resultDataExitCode);
-        if (error != null) return error;
-        if (resultData.isStateFailed()) {
-            error = writeResultPart(directory, RESULT_SENDER.RESULT_FILE_ERRMSG_PREFIX + suffix, resultDataErrmsg);
+        var parts = new LinkedHashMap<String, String>();
+        parts.put(RESULT_SENDER.RESULT_FILE_STDOUT_PREFIX + suffix, resultDataStdout);
+        parts.put(RESULT_SENDER.RESULT_FILE_STDERR_PREFIX + suffix, resultDataStderr);
+        parts.put(RESULT_SENDER.RESULT_FILE_EXIT_CODE_PREFIX + suffix, resultDataExitCode);
+        parts.put(RESULT_SENDER.RESULT_FILE_ERRMSG_PREFIX + suffix, resultDataErrmsg);
+        // Clients watch for this marker. Publish it only after all other files succeeded.
+        parts.put(RESULT_SENDER.RESULT_FILE_ERR_PREFIX + suffix, String.valueOf(resultData.getErrCode()));
+
+        for (String filename : parts.keySet()) {
+            String path = directory + "/" + filename;
+            FileType type = FileUtils.getFileType(path, false);
+            if (type != FileType.NO_EXIST && type != FileType.REGULAR)
+                return FileUtilsErrno.ERRNO_NON_REGULAR_FILE_FOUND.getError(filename + " file", path).setLabel(filename + " file");
+        }
+        for (var part : parts.entrySet()) {
+            error = writeResultPart(directory, part.getKey(), part.getValue());
             if (error != null) return error;
         }
-
-        // Clients watch for this marker. Publish it only after all other files succeeded.
-        return publishResult(directory, RESULT_SENDER.RESULT_FILE_ERR_PREFIX + suffix, String.valueOf(resultData.getErrCode()));
+        return null;
     }
 
     /**
@@ -487,11 +499,8 @@ public class ResultSender {
     }
 
     private static Error writeResultPart(String directory, String filename, String data) {
-        if (data.isEmpty()) return null;
-        String path = directory + "/" + filename;
-        FileType type = FileUtils.getFileType(path, false);
-        if (type != FileType.NO_EXIST && type != FileType.REGULAR)
-            return FileUtilsErrno.ERRNO_NON_REGULAR_FILE_FOUND.getError(filename + " file", path).setLabel(filename + " file");
+        if (data.isEmpty())
+            return FileUtils.deleteFile(filename, directory + "/" + filename, true, false, FileType.REGULAR.getValue());
         return publishResult(directory, filename, data);
     }
 

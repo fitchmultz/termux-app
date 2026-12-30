@@ -2,6 +2,7 @@ package com.termux.shared.shell;
 
 import android.app.Application;
 import android.app.PendingIntent;
+import android.content.Context;
 import android.content.Intent;
 import android.os.Bundle;
 import android.system.ErrnoException;
@@ -12,6 +13,8 @@ import android.system.StructStat;
 import com.termux.shared.data.DataUtils;
 import com.termux.shared.errors.Errno;
 import com.termux.shared.errors.Error;
+import com.termux.shared.errors.FunctionErrno;
+import com.termux.shared.file.FileUtilsErrno;
 import com.termux.shared.shell.command.ExecutionCommand;
 import com.termux.shared.shell.command.ExecutionCommand.ExecutionState;
 import com.termux.shared.shell.command.result.ResultConfig;
@@ -30,6 +33,7 @@ import org.robolectric.annotation.Config;
 import org.robolectric.annotation.Implementation;
 import org.robolectric.annotation.Implements;
 import org.robolectric.shadows.ShadowLooper;
+import org.robolectric.shadows.ShadowPendingIntent;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -58,6 +62,173 @@ public class ResultSenderAndCommandHardeningTest {
 
     @Rule
     public final TemporaryFolder tempFolder = new TemporaryFolder();
+
+    @Test
+    public void failedBeforeLaunchingStillLogsExecutionInputs() {
+        var command = new ExecutionCommand(41, "/bin/sh", new String[]{"--input-marker"},
+            "stdin-marker", "/", ExecutionCommand.Runner.APP_SHELL.getName(), false);
+
+        command.setStateFailed(Errno.ERRNO_FAILED.getCode(), "could not start");
+
+        assertTrue(command.toString().contains("--input-marker"));
+        assertTrue(command.toString().contains("stdin-marker"));
+        assertTrue(command.toString().contains("could not start"));
+    }
+
+    @Test
+    public void allMultipartTargetsAreValidatedBeforeAnyPartChanges() throws Exception {
+        for (String blocked : List.of("stdout", "stderr", "exit_code", "errmsg", "err")) {
+            Path directory = tempFolder.newFolder().toPath();
+            Files.createDirectory(directory.resolve(blocked));
+            String previousPart = blocked.equals("stdout") ? "stderr" : "stdout";
+            Files.writeString(directory.resolve(previousPart), "previous bytes");
+            var data = new ResultData();
+            data.stdout.append("new stdout");
+
+            Error error = sendToDirectory(directory, data);
+
+            assertTrue(blocked + ": " + error, FileUtilsErrno.ERRNO_NON_REGULAR_FILE_FOUND.equalsErrorTypeAndCode(error));
+            assertEquals("previous bytes", Files.readString(directory.resolve(previousPart)));
+            try (var files = Files.list(directory)) {
+                assertEquals("No new parts or staging files after rejecting " + blocked, 2, files.count());
+            }
+        }
+    }
+
+    @Test
+    public void repeatedMultipartResultRemovesPreviousPartsAbsentFromNewResult() throws Exception {
+        Path directory = tempFolder.newFolder().toPath();
+        var old = new ResultData();
+        old.stdout.append("previous stdout");
+        old.stderr.append("previous stderr");
+        old.exitCode = 1;
+        old.setStateFailed(Errno.ERRNO_FAILED.getCode(), "previous error");
+        assertNull(sendToDirectory(directory, old));
+        assertTrue(Files.exists(directory.resolve("errmsg")));
+
+        assertNull(sendToDirectory(directory, new ResultData()));
+
+        try (var files = Files.list(directory)) {
+            assertEquals(List.of("err"), files.map(path -> path.getFileName().toString()).toList());
+        }
+        assertEquals(String.valueOf(Errno.ERRNO_SUCCESS.getCode()), Files.readString(directory.resolve("err")));
+    }
+
+    @Test
+    public void rejectsDotAndNulFileNamesBeforeStaging() throws Exception {
+        var config = new ResultConfig();
+        Path directory = tempFolder.newFolder().toPath();
+        config.resultDirectoryPath = directory.toString();
+        var app = RuntimeEnvironment.getApplication();
+        var data = new ResultData();
+        data.stdout.append("payload");
+
+        config.resultSingleFile = true;
+        for (String basename : List.of(".", "..", "out\0put")) {
+            config.resultFileBasename = basename;
+            var error = ResultSender.sendCommandResultDataToDirectory(app, "Test", "invalid basename", config, data, false);
+            assertTrue(String.valueOf(error), ResultSenderErrno.ERROR_RESULT_FILE_BASENAME_NULL_OR_INVALID.equalsErrorTypeAndCode(error));
+        }
+        config.resultSingleFile = false;
+        config.resultFilesSuffix = "bad\0suffix";
+        var error = ResultSender.sendCommandResultDataToDirectory(app, "Test", "invalid suffix", config, data, false);
+        assertTrue(String.valueOf(error), ResultSenderErrno.ERROR_RESULT_FILES_SUFFIX_INVALID.equalsErrorTypeAndCode(error));
+        try (var files = Files.list(directory)) {
+            assertEquals(0, files.count());
+        }
+    }
+
+    @Test
+    public void emptyDirectoryIsUnsetAndOnlyPendingIntentSenderRequiresBundleKey() {
+        Application app = RuntimeEnvironment.getApplication();
+        var config = new ResultConfig();
+        config.resultDirectoryPath = "";
+        assertFalse(config.isCommandWithPendingResult());
+        assertTrue(FunctionErrno.ERRNO_UNSET_PARAMETERS.equalsErrorTypeAndCode(
+            ResultSender.sendCommandResultData(app, "Test", "unset directory", config, new ResultData(), false)));
+
+        config.resultPendingIntent = PendingIntent.getBroadcast(app, 11, new Intent("com.termux.TEST_EMPTY_KEY"),
+            PendingIntent.FLAG_MUTABLE);
+        for (String key : new String[]{null, ""}) {
+            config.resultBundleKey = key;
+            assertTrue(config.isCommandWithPendingResult());
+            assertTrue(FunctionErrno.ERRNO_NULL_OR_EMPTY_PARAMETER.equalsErrorTypeAndCode(
+                ResultSender.sendCommandResultDataWithPendingIntent(app, "Test", "unset key", config, new ResultData(), false)));
+        }
+        config.resultBundleKey = "result";
+        assertTrue(config.isCommandWithPendingResult());
+        assertNull(ResultSender.sendCommandResultData(app, "Test", "intent only", config, new ResultData(), false));
+    }
+
+    @Test
+    @Config(shadows = {HostStat.class, DeniedPendingIntent.class})
+    public void runtimePendingIntentFailureReturnsErrorAndPublishesDirectoryResult() throws Exception {
+        Application app = RuntimeEnvironment.getApplication();
+        Path directory = tempFolder.newFolder().toPath();
+        var config = new ResultConfig();
+        config.resultPendingIntent = PendingIntent.getBroadcast(app, 11, new Intent("com.termux.TEST_DENIED"),
+            PendingIntent.FLAG_MUTABLE);
+        config.resultBundleKey = "result";
+        config.resultDirectoryPath = directory.toString();
+        var data = new ResultData();
+        data.stdout.append("directory fallback");
+
+        Error error = ResultSender.sendCommandResultData(app, "Test", "denied send", config, data, false);
+
+        assertNotNull(error);
+        assertTrue(error.getThrowablesList().get(0) instanceof SecurityException);
+        assertEquals("directory fallback", Files.readString(directory.resolve("stdout")));
+    }
+
+    @Test
+    public void allowedSymlinkParentCanCreateMissingResultDirectory() throws Exception {
+        Path root = tempFolder.getRoot().toPath();
+        Path actualParent = Files.createDirectory(root.resolve("actual"));
+        Path aliasParent = Files.createSymbolicLink(root.resolve("alias"), actualParent);
+        var config = new ResultConfig();
+        config.resultDirectoryPath = aliasParent.resolve("new-results").toString();
+        config.resultDirectoryAllowedParentPath = aliasParent.toString();
+        var data = new ResultData();
+        data.stdout.append("canonical parent");
+
+        assertNull(ResultSender.sendCommandResultDataToDirectory(RuntimeEnvironment.getApplication(),
+            "Test", "canonical parent", config, data, false));
+
+        assertEquals("canonical parent", Files.readString(actualParent.resolve("new-results/stdout")));
+    }
+
+    @Test
+    public void reportsLastFailedErrorAndIgnoresNullOrSuccessfulEntries() {
+        var data = new ResultData();
+        data.errorsList.add(null);
+        data.errorsList.add(Errno.ERRNO_SUCCESS.getError());
+        assertFalse(data.isStateFailed());
+        assertEquals(Errno.ERRNO_SUCCESS.getCode(), data.getErrCode());
+
+        data.errorsList.add(Errno.ERRNO_FAILED.getError());
+        data.errorsList.add(Errno.ERRNO_CANCELLED.getError());
+        data.errorsList.add(null);
+        data.errorsList.add(Errno.ERRNO_SUCCESS.getError());
+
+        assertTrue(data.isStateFailed());
+        assertEquals(Errno.ERRNO_CANCELLED.getCode(), data.getErrCode());
+        assertTrue(ResultData.getErrorsListLogString(data).contains(Errno.ERRNO_CANCELLED.getMessage()));
+    }
+
+    private static Error sendToDirectory(Path directory, ResultData data) {
+        var config = new ResultConfig();
+        config.resultDirectoryPath = directory.toString();
+        return ResultSender.sendCommandResultDataToDirectory(RuntimeEnvironment.getApplication(),
+            "Test", "multipart result", config, data, false);
+    }
+
+    @Implements(PendingIntent.class)
+    public static class DeniedPendingIntent extends ShadowPendingIntent {
+        @Implementation
+        protected void send(Context context, int code, Intent intent) {
+            throw new SecurityException("PendingIntent sender lost permission");
+        }
+    }
 
     // --- S16-5: Locale.ROOT formatting + rejection of excessive width/precision before String.format ---
 

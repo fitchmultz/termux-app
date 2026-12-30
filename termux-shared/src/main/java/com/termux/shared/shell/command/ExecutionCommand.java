@@ -307,12 +307,12 @@ public class ExecutionCommand {
         return currentState.getValue() >= ExecutionState.EXECUTED.getValue();
     }
 
-    public synchronized boolean isExecuting() {
-        return currentState == ExecutionState.EXECUTING;
+    /** Whether execution reached normal completion, regardless of the child exit code. */
+    public synchronized boolean hasCompletedExecution() {
+        return currentState == ExecutionState.EXECUTED || currentState == ExecutionState.SUCCESS;
     }
 
-    /** Whether this command still owns a process that a kill request can reach. */
-    public synchronized boolean canBeKilled() {
+    public synchronized boolean isExecuting() {
         return currentState == ExecutionState.EXECUTING;
     }
 
@@ -387,12 +387,12 @@ public class ExecutionCommand {
 
     @NonNull
     @Override
-    public String toString() {
+    public synchronized String toString() {
         if (!hasExecuted())
             return getExecutionInputLogString(this, true, true);
-        else {
-            return getExecutionOutputLogString(this, true, true, true);
-        }
+        if (currentState == ExecutionState.FAILED && previousState == ExecutionState.PRE_EXECUTION)
+            return getExecutionInputLogString(this, true, true) + "\n\n" + ResultData.getErrorsListLogString(resultData);
+        return getExecutionOutputLogString(this, true, true, true);
     }
 
     /**

@@ -516,7 +516,9 @@ public class PackageUtils {
      */
     @Nullable
     public static String getProfileOwnerPackageNameForUser(@NonNull Context context) {
-        DevicePolicyManager devicePolicyManager = (DevicePolicyManager) context.getSystemService(Context.DEVICE_POLICY_SERVICE);
+        Context appContext = context.getApplicationContext();
+        if (appContext == null) return null;
+        DevicePolicyManager devicePolicyManager = (DevicePolicyManager) appContext.getSystemService(Context.DEVICE_POLICY_SERVICE);
         if (devicePolicyManager == null) return null;
         List<ComponentName> activeAdmins = devicePolicyManager.getActiveAdmins();
         if (activeAdmins != null){

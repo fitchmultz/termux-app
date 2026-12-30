@@ -26,9 +26,8 @@ import com.termux.shared.termux.shell.command.environment.TermuxShellEnvironment
 
 import java.io.IOException;
 import java.io.InputStream;
-import java.nio.charset.Charset;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
-import java.util.regex.Pattern;
 
 public class TermuxUtils {
 
@@ -205,22 +204,31 @@ public class TermuxUtils {
             case TERMUX_AND_PLUGIN_PACKAGE:
                 return getAppInfoMarkdownString(currentPackageContext, true);
 
-            case TERMUX_AND_PLUGIN_PACKAGES:
-                appInfo.append(TermuxUtils.getAppInfoMarkdownString(currentPackageContext, false));
+            case TERMUX_AND_PLUGIN_PACKAGES: {
+                if (currentPackageContext == null) return "null";
+                Context termuxPackageContext = getTermuxPackageContext(currentPackageContext);
+                Context baseContext = termuxPackageContext != null ? termuxPackageContext : currentPackageContext;
+                appInfo.append(TermuxUtils.getAppInfoMarkdownString(baseContext, false));
 
-                Context apiContext = PackageUtils.getContextForPackage(currentPackageContext, TermuxConstants.TERMUX_API_PACKAGE_NAME);
-                if (apiContext != null)
-                    appInfo.append("\n\n").append(getAppInfoMarkdownString(apiContext, false));
+                if (!TermuxConstants.TERMUX_API_PACKAGE_NAME.equals(baseContext.getPackageName())) {
+                    Context apiContext = PackageUtils.getContextForPackage(currentPackageContext, TermuxConstants.TERMUX_API_PACKAGE_NAME);
+                    if (apiContext != null)
+                        appInfo.append("\n\n").append(getAppInfoMarkdownString(apiContext, false));
+                }
                 return appInfo.toString();
+            }
 
-            case TERMUX_AND_CALLING_PACKAGE:
-                appInfo.append(TermuxUtils.getAppInfoMarkdownString(currentPackageContext, false));
-                if (!DataUtils.isNullOrEmpty(callingPackageName)) {
+            case TERMUX_AND_CALLING_PACKAGE: {
+                if (currentPackageContext == null) return "null";
+                Context termuxPackageContext = getTermuxPackageContext(currentPackageContext);
+                Context baseContext = termuxPackageContext != null ? termuxPackageContext : currentPackageContext;
+                appInfo.append(TermuxUtils.getAppInfoMarkdownString(baseContext, false));
+                if (!DataUtils.isNullOrEmpty(callingPackageName) && !callingPackageName.equals(baseContext.getPackageName())) {
                     String callingPackageAppInfo = null;
                     if (TermuxConstants.TERMUX_API_PACKAGE_NAME.equals(callingPackageName)) {
                         Context termuxPluginAppContext = PackageUtils.getContextForPackage(currentPackageContext, callingPackageName);
                         if (termuxPluginAppContext != null)
-                            appInfo.append(getAppInfoMarkdownString(termuxPluginAppContext, false));
+                            appInfo.append("\n\n").append(getAppInfoMarkdownString(termuxPluginAppContext, false));
                         else
                             callingPackageAppInfo = AndroidUtils.getAppInfoMarkdownString(currentPackageContext, callingPackageName);
                     } else {
@@ -237,6 +245,7 @@ public class TermuxUtils {
                     }
                 }
                 return appInfo.toString();
+            }
 
             default:
                 return null;
@@ -309,7 +318,7 @@ public class TermuxUtils {
         }
 
         Error error;
-        error = TermuxFileUtils.isTermuxFilesDirectoryAccessible(context, true, true);
+        error = TermuxFileUtils.isTermuxFilesDirectoryAccessible(context, false, false);
         if (error != null) {
             AndroidUtils.appendPropertyToMarkdown(markdownString, "TERMUX_FILES_DIR", TermuxConstants.TERMUX_FILES_DIR_PATH);
             AndroidUtils.appendPropertyToMarkdown(markdownString, "IS_TERMUX_FILES_DIR_ACCESSIBLE", "false - " + Error.getMinimalErrorString(error));
@@ -336,7 +345,7 @@ public class TermuxUtils {
 
         String aptInfoScript;
         try (InputStream inputStream = context.getResources().openRawResource(com.termux.shared.R.raw.apt_info_script)) {
-            aptInfoScript = new String(inputStream.readAllBytes(), Charset.defaultCharset());
+            aptInfoScript = new String(inputStream.readAllBytes(), StandardCharsets.UTF_8);
         } catch (IOException e) {
             Logger.logError(LOG_TAG, "Failed to get APT info script: " + e.getMessage());
             return null;
@@ -347,7 +356,7 @@ public class TermuxUtils {
             return null;
         }
 
-        aptInfoScript = aptInfoScript.replaceAll(Pattern.quote("@TERMUX_PREFIX@"), TermuxConstants.TERMUX_PREFIX_DIR_PATH);
+        aptInfoScript = aptInfoScript.replace("@TERMUX_PREFIX@", TermuxConstants.TERMUX_PREFIX_DIR_PATH);
 
         ExecutionCommand executionCommand = new ExecutionCommand(-1,
             TermuxConstants.TERMUX_BIN_PREFIX_DIR_PATH + "/bash", null, aptInfoScript,

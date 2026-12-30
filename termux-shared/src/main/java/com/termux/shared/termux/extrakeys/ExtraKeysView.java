@@ -203,11 +203,16 @@ public final class ExtraKeysView extends GridLayout {
      * and a swipe up action is done on an extra key. */
     protected PopupWindow mPopupWindow;
 
-    /** The one press currently repeating or waiting to lock a special button. */
-    private final ExtraKeyPress mActivePress = new ExtraKeyPress();
+    /** The button currently owning {@link #mPopupWindow}, if any. */
+    private View mPopupOwnerView;
+
+    private final Handler mHandler = new Handler(Looper.getMainLooper());
+
+    /** Active press state keyed per button view so multi-touch chords do not interfere. */
+    private final Map<View, ExtraKeyPress> mActivePresses = new HashMap<>();
 
     private final class ExtraKeyPress {
-        private final Handler handler = new Handler(Looper.getMainLooper());
+        private int pointerId = MotionEvent.INVALID_POINTER_ID;
         private Runnable repeat;
         private SpecialButtonsLongHoldRunnable hold;
         /** Whether repetition or a long hold already acted, so the release must not click again. */
@@ -217,12 +222,20 @@ public final class ExtraKeysView extends GridLayout {
         private float downX;
         private float downY;
 
-        /** Return to idle, cancelling any repeat or pending lock. */
+        /** Cancel any pending repeat or long-hold callback for this press. */
         void cancel() {
-            if (repeat != null) handler.removeCallbacks(repeat);
+            if (repeat != null) mHandler.removeCallbacks(repeat);
             repeat = null;
-            if (hold != null) handler.removeCallbacks(hold);
+            if (hold != null) mHandler.removeCallbacks(hold);
             hold = null;
+        }
+
+        /** Cancel timers and clear all transient gesture flags. */
+        void reset() {
+            cancel();
+            pointerId = MotionEvent.INVALID_POINTER_ID;
+            handled = false;
+            cancelled = false;
         }
     }
     private final Set<View> mPopupButtons = new HashSet<>();
@@ -394,7 +407,7 @@ public final class ExtraKeysView extends GridLayout {
 
     /** Set {@link #mLongPressRepeatDelay}. */
     public void setLongPressRepeatDelay(int longPressRepeatDelay) {
-        if (mLongPressRepeatDelay >= MIN_LONG_PRESS__REPEAT_DELAY && mLongPressRepeatDelay <= MAX_LONG_PRESS__REPEAT_DELAY) {
+        if (longPressRepeatDelay >= MIN_LONG_PRESS__REPEAT_DELAY && longPressRepeatDelay <= MAX_LONG_PRESS__REPEAT_DELAY) {
             mLongPressRepeatDelay = longPressRepeatDelay;
         } else {
             mLongPressRepeatDelay = DEFAULT_LONG_PRESS_REPEAT_DELAY;
@@ -510,69 +523,90 @@ public final class ExtraKeysView extends GridLayout {
 
                 button.setOnTouchListener((view, event) -> {
                     final int slop = ViewConfiguration.get(getContext()).getScaledTouchSlop();
-                    switch (event.getAction()) {
-                        case MotionEvent.ACTION_DOWN:
-                            mActivePress.downX = event.getX();
-                            mActivePress.downY = event.getY();
-                            mActivePress.cancelled = false;
+                    final int actionMasked = event.getActionMasked();
+                    final int actionIndex = event.getActionIndex();
+                    switch (actionMasked) {
+                        case MotionEvent.ACTION_DOWN: {
+                            ExtraKeyPress previous = mActivePresses.get(view);
+                            if (previous != null) previous.reset();
+                            ExtraKeyPress press = previous != null ? previous : new ExtraKeyPress();
+                            press.pointerId = event.getPointerId(actionIndex);
+                            press.downX = event.getX(actionIndex);
+                            press.downY = event.getY(actionIndex);
+                            press.handled = false;
+                            press.cancelled = false;
+                            mActivePresses.put(view, press);
                             view.setBackgroundColor(mButtonActiveBackgroundColor);
                             // Release or cancellation ends this press's pending work.
                             startScheduledExecutors(view, buttonInfo, button);
                             return true;
+                        }
 
-                        case MotionEvent.ACTION_MOVE:
-                            float dx = event.getX() - mActivePress.downX;
-                            float dy = event.getY() - mActivePress.downY;
-                            boolean outsideHoriz = event.getX() < -slop || event.getX() > view.getWidth() + slop;
-                            boolean belowBottom = event.getY() > view.getHeight() + slop;
+                        case MotionEvent.ACTION_POINTER_DOWN:
+                            return true;
+
+                        case MotionEvent.ACTION_MOVE: {
+                            ExtraKeyPress press = mActivePresses.get(view);
+                            if (press == null) return true;
+                            int pointerIndex = event.findPointerIndex(press.pointerId);
+                            if (pointerIndex < 0) return true;
+                            float x = event.getX(pointerIndex);
+                            float y = event.getY(pointerIndex);
+                            float dx = x - press.downX;
+                            float dy = y - press.downY;
+                            boolean outsideHoriz = x < -slop || x > view.getWidth() + slop;
+                            boolean belowBottom = y > view.getHeight() + slop;
+                            boolean hasOwnPopup = mPopupWindow != null && mPopupOwnerView == view;
                             if (buttonInfo.getPopup() != null) {
                                 // Show popup only on intentional upward swipe past touch slop.
-                                if (mPopupWindow == null && !mActivePress.cancelled &&
-                                    event.getY() < 0 && dy < -slop && -dy > Math.abs(dx) && !outsideHoriz) {
-                                    stopScheduledExecutors();
+                                if (!hasOwnPopup && !press.cancelled &&
+                                    y < 0 && dy < -slop && -dy > Math.abs(dx) && !outsideHoriz) {
+                                    stopScheduledExecutorsForView(view);
                                     view.setBackgroundColor(mButtonBackgroundColor);
                                     if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
                                     showPopup(view, buttonInfo.getPopup());
+                                    hasOwnPopup = mPopupWindow != null && mPopupOwnerView == view;
                                 }
-                                if (mPopupWindow != null && (event.getY() > slop || outsideHoriz)) {
+                                if (hasOwnPopup && (y > slop || outsideHoriz)) {
                                     view.setBackgroundColor(outsideHoriz ? mButtonBackgroundColor : mButtonActiveBackgroundColor);
-                                    if (outsideHoriz) mActivePress.cancelled = true;
+                                    if (outsideHoriz) press.cancelled = true;
                                     dismissPopup();
+                                    hasOwnPopup = false;
                                 }
                             }
-                            if (mPopupWindow == null && !mActivePress.cancelled &&
-                                (outsideHoriz || belowBottom || (buttonInfo.getPopup() == null && event.getY() < -slop))) {
-                                mActivePress.cancelled = true;
-                                stopScheduledExecutors();
+                            if (!hasOwnPopup && !press.cancelled &&
+                                (outsideHoriz || belowBottom || (buttonInfo.getPopup() == null && y < -slop))) {
+                                press.cancelled = true;
+                                stopScheduledExecutorsForView(view);
                                 view.setBackgroundColor(mButtonBackgroundColor);
                             }
                             return true;
+                        }
 
-                        case MotionEvent.ACTION_CANCEL:
-                            mActivePress.cancelled = true;
+                        case MotionEvent.ACTION_CANCEL: {
+                            ExtraKeyPress press = mActivePresses.remove(view);
+                            if (press != null) press.reset();
                             view.setBackgroundColor(mButtonBackgroundColor);
-                            stopScheduledExecutors();
-                            dismissPopup();
+                            if (mPopupOwnerView == view) dismissPopup();
                             return true;
+                        }
 
-                        case MotionEvent.ACTION_UP:
-                            view.setBackgroundColor(mButtonBackgroundColor);
-                            stopScheduledExecutors();
-                            // If ACTION_UP up was not from a repetitive key or was with a key with a popup button
-                            if (!mActivePress.handled || mPopupWindow != null) {
-                                // Trigger popup button click if swipe up complete
-                                if (mPopupWindow != null) {
-                                    dismissPopup();
-                                    if (buttonInfo.getPopup() != null) {
-                                        performExtraKeyButtonHapticFeedback(view, buttonInfo.getPopup(), button);
-                                        onAnyExtraKeyButtonClick(view, buttonInfo.getPopup(), button);
-                                    }
-                                } else if (!mActivePress.cancelled) {
-                                    view.performClick();
-                                }
+                        case MotionEvent.ACTION_POINTER_UP: {
+                            ExtraKeyPress press = mActivePresses.get(view);
+                            if (press == null || event.getPointerId(actionIndex) != press.pointerId) return true;
+                            finishPressUp(view, buttonInfo, button, press);
+                            return true;
+                        }
+
+                        case MotionEvent.ACTION_UP: {
+                            ExtraKeyPress press = mActivePresses.get(view);
+                            if (press == null) {
+                                view.setBackgroundColor(mButtonBackgroundColor);
+                                return true;
                             }
-                            mActivePress.cancelled = false;
+                            finishPressUp(view, buttonInfo, button, press);
                             return true;
+                        }
 
                         default:
                             return true;
@@ -758,9 +792,39 @@ public final class ExtraKeysView extends GridLayout {
 
 
 
+    private void finishPressUp(View view, ExtraKeyButton buttonInfo, MaterialButton button, ExtraKeyPress press) {
+        mActivePresses.remove(view);
+        boolean wasHandled = press.handled;
+        boolean wasCancelled = press.cancelled;
+        press.reset();
+        view.setBackgroundColor(mButtonBackgroundColor);
+        boolean hasOwnPopup = mPopupWindow != null && mPopupOwnerView == view;
+        // If ACTION_UP was not from a repetitive/long-held key or was with a key with a popup button
+        if (!wasHandled || hasOwnPopup) {
+            // Trigger popup button click if swipe up complete
+            if (hasOwnPopup) {
+                dismissPopup();
+                if (buttonInfo.getPopup() != null) {
+                    performExtraKeyButtonHapticFeedback(view, buttonInfo.getPopup(), button);
+                    onAnyExtraKeyButtonClick(view, buttonInfo.getPopup(), button);
+                }
+            } else if (!wasCancelled) {
+                view.performClick();
+            }
+        }
+    }
+
+    private void stopScheduledExecutorsForView(View view) {
+        if (view == null) return;
+        ExtraKeyPress press = mActivePresses.get(view);
+        if (press != null) press.cancel();
+    }
+
     public void onAnyExtraKeyButtonClick(View view, @NonNull ExtraKeyButton buttonInfo, MaterialButton button) {
         if (isSpecialButton(buttonInfo)) {
-            if (mActivePress.handled) return;
+            View keyView = view != null ? view : button;
+            ExtraKeyPress press = keyView != null ? mActivePresses.get(keyView) : null;
+            if (press != null && press.handled) return;
             SpecialButtonState state = mSpecialButtons.get(SpecialButton.valueOf(buttonInfo.getKey()));
             if (state == null) return;
 
@@ -772,54 +836,73 @@ public final class ExtraKeysView extends GridLayout {
 
 
     public void startScheduledExecutors(View view, ExtraKeyButton buttonInfo, MaterialButton button) {
-        stopScheduledExecutors();
-        mActivePress.handled = false;
+        View keyView = view != null ? view : button;
+        ExtraKeyPress press = keyView != null ? mActivePresses.get(keyView) : null;
+        if (press == null) {
+            press = new ExtraKeyPress();
+            if (keyView != null) mActivePresses.put(keyView, press);
+        } else {
+            press.cancel();
+        }
+        press.handled = false;
+        final ExtraKeyPress activePress = press;
         if (mRepetitiveKeys.contains(buttonInfo.getKey())) {
-            // Auto repeat key if long pressed until ACTION_UP stops it by calling stopScheduledExecutors.
-            // Currently, only one (last) repeat key can run at a time. Old ones are stopped.
-            mActivePress.repeat = new Runnable() {
+            // Auto repeat key if long pressed until ACTION_UP stops it.
+            activePress.repeat = new Runnable() {
                 @Override
                 public void run() {
-                    mActivePress.handled = true;
+                    activePress.handled = true;
                     onExtraKeyButtonClick(view, buttonInfo, button);
                     // A client callback can reload the keys or end this press.
-                    if (mActivePress.repeat == this)
-                        mActivePress.handler.postDelayed(this, mLongPressRepeatDelay);
+                    if (activePress.repeat == this)
+                        mHandler.postDelayed(this, mLongPressRepeatDelay);
                 }
             };
-            mActivePress.handler.postDelayed(mActivePress.repeat, mLongPressTimeout);
+            mHandler.postDelayed(activePress.repeat, mLongPressTimeout);
         } else if (isSpecialButton(buttonInfo)) {
-            // Lock the key if long pressed by running mSpecialButtonsLongHoldRunnable after
+            // Lock the key if long pressed by running SpecialButtonsLongHoldRunnable after
             // waiting for mLongPressTimeout milliseconds. If user does not long press, then the
-            // ACTION_UP triggered will cancel the runnable by calling stopScheduledExecutors before
-            // it has a chance to run.
+            // ACTION_UP triggered will cancel the runnable before it has a chance to run.
             SpecialButtonState state = mSpecialButtons.get(SpecialButton.valueOf(buttonInfo.getKey()));
             if (state == null) return;
-            mActivePress.hold = new SpecialButtonsLongHoldRunnable(state);
-            mActivePress.handler.postDelayed(mActivePress.hold, mLongPressTimeout);
+            activePress.hold = new SpecialButtonsLongHoldRunnable(state, activePress);
+            mHandler.postDelayed(activePress.hold, mLongPressTimeout);
         }
     }
 
     public void stopScheduledExecutors() {
-        mActivePress.cancel();
+        for (Map.Entry<View, ExtraKeyPress> entry : mActivePresses.entrySet()) {
+            entry.getValue().reset();
+            View v = entry.getKey();
+            if (v != null) v.setBackgroundColor(mButtonBackgroundColor);
+        }
+        mActivePresses.clear();
     }
 
     public class SpecialButtonsLongHoldRunnable implements Runnable {
         public final SpecialButtonState mState;
+        @Nullable
+        private final ExtraKeyPress mPress;
 
         public SpecialButtonsLongHoldRunnable(SpecialButtonState state) {
+            this(state, null);
+        }
+
+        private SpecialButtonsLongHoldRunnable(SpecialButtonState state, @Nullable ExtraKeyPress press) {
             mState = state;
+            mPress = press;
         }
 
         public void run() {
             mState.longHold();
-            mActivePress.handled = true;
+            if (mPress != null) mPress.handled = true;
         }
     }
 
 
 
     void showPopup(View view, ExtraKeyButton extraButton) {
+        if (mPopupWindow != null) dismissPopup();
         int width = view.getMeasuredWidth();
         int height = view.getMeasuredHeight();
         MaterialButton button;
@@ -840,19 +923,24 @@ public final class ExtraKeysView extends GridLayout {
         button.setWidth(width);
         button.setHeight(height);
         button.setBackgroundColor(mButtonActiveBackgroundColor);
+        mPopupOwnerView = view;
         mPopupWindow = new PopupWindow(this);
         mPopupWindow.setWidth(LayoutParams.WRAP_CONTENT);
         mPopupWindow.setHeight(LayoutParams.WRAP_CONTENT);
         mPopupWindow.setContentView(button);
         mPopupWindow.setOutsideTouchable(true);
         mPopupWindow.setFocusable(false);
-        mPopupWindow.setOnDismissListener(() -> mPopupWindow = null);
+        mPopupWindow.setOnDismissListener(() -> {
+            mPopupWindow = null;
+            mPopupOwnerView = null;
+        });
         mPopupWindow.showAsDropDown(view, 0, -2 * height);
     }
 
     public void dismissPopup() {
         PopupWindow popup = mPopupWindow;
         mPopupWindow = null;
+        mPopupOwnerView = null;
         if (popup != null) popup.dismiss();
     }
 

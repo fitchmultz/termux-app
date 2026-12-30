@@ -10,6 +10,7 @@ import com.termux.shared.logger.Logger;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
@@ -21,6 +22,8 @@ import java.util.function.BooleanSupplier;
 public class TermuxShellUtils {
 
     private static final String LOG_TAG = "TermuxShellUtils";
+
+    private static final int MAX_SHEBANG_HEADER_BYTES = 4096;
 
     /**
      * Setup shell command arguments for the execute. The file interpreter may be prefixed to
@@ -38,50 +41,67 @@ public class TermuxShellUtils {
         try {
             File file = new File(executable);
             try (FileInputStream in = new FileInputStream(file)) {
-                byte[] buffer = new byte[256];
-                int bytesRead = in.read(buffer);
-                if (bytesRead > 4) {
-                    if (buffer[0] == 0x7F && buffer[1] == 'E' && buffer[2] == 'L' && buffer[3] == 'F') {
-                        // Elf file, do nothing.
-                    } else if (buffer[0] == '#' && buffer[1] == '!') {
-                        StringBuilder builder = new StringBuilder();
-                        for (int i = 2; i < bytesRead; i++) {
-                            char c = (char) buffer[i];
-                            if (c == '\n' || c == '\r') break;
-                            builder.append(c);
+                byte[] buffer = new byte[MAX_SHEBANG_HEADER_BYTES];
+                int totalRead = 0;
+                int lineEnd = -1;
+                while (totalRead < buffer.length) {
+                    int read = in.read(buffer, totalRead, buffer.length - totalRead);
+                    if (read <= 0) break;
+                    for (int i = totalRead; i < totalRead + read; i++) {
+                        if (buffer[i] == '\n' || buffer[i] == '\r') {
+                            lineEnd = i;
+                            break;
                         }
+                    }
+                    totalRead += read;
+                    if (lineEnd != -1) break;
+                    if (totalRead >= 4 && buffer[0] == 0x7F && buffer[1] == 'E' && buffer[2] == 'L' && buffer[3] == 'F') {
+                        break;
+                    }
+                    if (totalRead >= 2 && !(buffer[0] == '#' && buffer[1] == '!') && (totalRead >= 4 || buffer[0] != 0x7F)) {
+                        break;
+                    }
+                }
 
-                        List<String> shebangTokens = new ArrayList<>();
-                        StringBuilder tokenBuilder = new StringBuilder();
-                        for (int i = 0; i < builder.length(); i++) {
-                            char c = builder.charAt(i);
-                            if (Character.isWhitespace(c)) {
-                                if (tokenBuilder.length() > 0) {
-                                    shebangTokens.add(tokenBuilder.toString());
-                                    tokenBuilder.setLength(0);
-                                }
-                            } else {
-                                tokenBuilder.append(c);
+                if (totalRead >= 4 && buffer[0] == 0x7F && buffer[1] == 'E' && buffer[2] == 'L' && buffer[3] == 'F') {
+                    // Elf file, do nothing.
+                } else if (totalRead >= 2 && buffer[0] == '#' && buffer[1] == '!') {
+                    int shebangEnd = (lineEnd != -1) ? lineEnd : totalRead;
+                    String shebangLine = new String(buffer, 2, shebangEnd - 2, StandardCharsets.UTF_8);
+
+                    List<String> shebangTokens = new ArrayList<>();
+                    StringBuilder tokenBuilder = new StringBuilder();
+                    for (int i = 0; i < shebangLine.length(); i++) {
+                        char c = shebangLine.charAt(i);
+                        if (Character.isWhitespace(c)) {
+                            if (tokenBuilder.length() > 0) {
+                                shebangTokens.add(tokenBuilder.toString());
+                                tokenBuilder.setLength(0);
                             }
+                        } else {
+                            tokenBuilder.append(c);
                         }
-                        if (tokenBuilder.length() > 0)
-                            shebangTokens.add(tokenBuilder.toString());
+                    }
+                    if (tokenBuilder.length() > 0)
+                        shebangTokens.add(tokenBuilder.toString());
 
-                        if (!shebangTokens.isEmpty()) {
-                            String shebangExecutable = shebangTokens.get(0);
-                            if (shebangExecutable.startsWith("/usr") || shebangExecutable.startsWith("/bin")) {
-                                String[] parts = shebangExecutable.split("/");
-                                String binary = parts[parts.length - 1];
+                    if (!shebangTokens.isEmpty()) {
+                        String shebangExecutable = shebangTokens.get(0);
+                        if ((shebangExecutable.startsWith("/usr/") || shebangExecutable.startsWith("/bin/"))
+                                && !shebangExecutable.endsWith("/")) {
+                            int lastSlash = shebangExecutable.lastIndexOf('/');
+                            String binary = (lastSlash >= 0) ? shebangExecutable.substring(lastSlash + 1) : "";
+                            if (!binary.isEmpty() && !binary.equals(".") && !binary.equals("..")) {
                                 interpreter = TermuxConstants.TERMUX_BIN_PREFIX_DIR_PATH + "/" + binary;
                                 if (shebangTokens.size() > 1) {
                                     interpreterArguments = new ArrayList<>(shebangTokens.subList(1, shebangTokens.size()));
                                 }
                             }
                         }
-                    } else {
-                        // No shebang and no ELF, use standard shell.
-                        interpreter = TermuxConstants.TERMUX_BIN_PREFIX_DIR_PATH + "/sh";
                     }
+                } else {
+                    // No shebang and no ELF (including short 0-4 byte scripts), use standard shell.
+                    interpreter = TermuxConstants.TERMUX_BIN_PREFIX_DIR_PATH + "/sh";
                 }
             }
         } catch (IOException e) {

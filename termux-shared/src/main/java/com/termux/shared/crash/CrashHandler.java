@@ -147,11 +147,7 @@ public class CrashHandler implements Thread.UncaughtExceptionHandler {
         try {
             Logger.logErrorExtended(LOG_TAG, report);
         } finally {
-            Error error = FileUtils.writeTextToFile("crash log", crashHandlerClient.getCrashLogFilePath(context),
-                Charset.defaultCharset(), report, false);
-            if (error != null) {
-                Logger.logErrorExtended(LOG_TAG, error.toString());
-            }
+            crashHandlerClient.writeCrashLog(context, report);
         }
     }
 
@@ -160,6 +156,17 @@ public class CrashHandler implements Thread.UncaughtExceptionHandler {
     }
 
     public interface CrashHandlerClient {
+
+        /**
+         * Persist the rendered crash report to {@link #getCrashLogFilePath(Context)}.
+         */
+        default void writeCrashLog(@NonNull Context context, @NonNull String report) {
+            Error error = FileUtils.writeTextToFile("crash log", getCrashLogFilePath(context),
+                Charset.defaultCharset(), report, false);
+            if (error != null) {
+                Logger.logErrorExtended(LOG_TAG, error.toString());
+            }
+        }
 
         /**
          * Called before {@link #logCrashToFile(Context, CrashHandlerClient, Thread, Throwable)} is called.

@@ -16,8 +16,10 @@ import com.termux.shared.termux.TermuxConstants;
 import com.termux.shared.termux.TermuxUtils;
 import com.termux.shared.termux.shell.am.TermuxAmSocketServer;
 
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.Locale;
+import java.util.Map;
 
 /**
  * Environment for {@link TermuxConstants#TERMUX_PACKAGE_NAME} app.
@@ -25,7 +27,7 @@ import java.util.Locale;
 public class TermuxAppShellEnvironment {
 
     /** Termux app environment variables. */
-    public static HashMap<String, String> termuxAppEnvironment;
+    private static volatile Map<String, String> termuxAppEnvironment;
 
     /** Environment variable for the Termux app version. */
     public static final String ENV_TERMUX_VERSION = TermuxConstants.TERMUX_ENV_PREFIX_ROOT + "_VERSION";
@@ -80,7 +82,7 @@ public class TermuxAppShellEnvironment {
 
     /** Get shell environment for Termux app. */
     @Nullable
-    public static HashMap<String, String> getEnvironment(@NonNull Context currentPackageContext) {
+    public static synchronized Map<String, String> getEnvironment(@NonNull Context currentPackageContext) {
         setTermuxAppEnvironment(currentPackageContext);
         return termuxAppEnvironment;
     }
@@ -94,19 +96,25 @@ public class TermuxAppShellEnvironment {
         if (termuxAppEnvironment != null && isTermuxApp)
             return;
 
-        termuxAppEnvironment = null;
-
         String packageName = TermuxConstants.TERMUX_PACKAGE_NAME;
         PackageInfo packageInfo = PackageUtils.getPackageInfoForPackage(currentPackageContext, packageName);
-        if (packageInfo == null) return;
+        if (packageInfo == null) {
+            termuxAppEnvironment = null;
+            return;
+        }
         ApplicationInfo applicationInfo = PackageUtils.getApplicationInfoForPackage(currentPackageContext, packageName);
-        if (applicationInfo == null || !applicationInfo.enabled) return;
+        if (applicationInfo == null || !applicationInfo.enabled) {
+            termuxAppEnvironment = null;
+            return;
+        }
 
         HashMap<String, String> environment = new HashMap<>();
 
         ShellEnvironmentUtils.putToEnvIfSet(environment, ENV_TERMUX_VERSION, PackageUtils.getVersionNameForPackage(packageInfo));
         ShellEnvironmentUtils.putToEnvIfSet(environment, ENV_TERMUX_APP__VERSION_NAME, PackageUtils.getVersionNameForPackage(packageInfo));
-        ShellEnvironmentUtils.putToEnvIfSet(environment, ENV_TERMUX_APP__VERSION_CODE, String.valueOf(PackageUtils.getVersionCodeForPackage(packageInfo)));
+        Long versionCode = PackageUtils.getVersionCodeForPackage(packageInfo);
+        if (versionCode != null)
+            ShellEnvironmentUtils.putToEnvIfSet(environment, ENV_TERMUX_APP__VERSION_CODE, versionCode.toString());
 
         ShellEnvironmentUtils.putToEnvIfSet(environment, ENV_TERMUX_APP__PACKAGE_NAME, packageName);
         ShellEnvironmentUtils.putToEnvIfSet(environment, ENV_TERMUX_APP__PID, TermuxUtils.getTermuxAppPID(currentPackageContext));
@@ -133,15 +141,20 @@ public class TermuxAppShellEnvironment {
             ShellEnvironmentUtils.putToEnvIfSet(environment, ENV_TERMUX_APP__SE_PROCESS_CONTEXT, SELinuxUtils.getContext());
             ShellEnvironmentUtils.putToEnvIfSet(environment, ENV_TERMUX_APP__SE_FILE_CONTEXT, SELinuxUtils.getFileContext(filesDirPath));
 
-            String seInfoUser = PackageUtils.getApplicationInfoSeInfoUserForPackage(applicationInfo);
-            ShellEnvironmentUtils.putToEnvIfSet(environment, ENV_TERMUX_APP__SE_INFO, PackageUtils.getApplicationInfoSeInfoForPackage(applicationInfo) +
-                (DataUtils.isNullOrEmpty(seInfoUser) ? "" : seInfoUser));
+            String seInfo = PackageUtils.getApplicationInfoSeInfoForPackage(applicationInfo);
+            if (seInfo != null) {
+                String seInfoUser = PackageUtils.getApplicationInfoSeInfoUserForPackage(applicationInfo);
+                ShellEnvironmentUtils.putToEnvIfSet(environment, ENV_TERMUX_APP__SE_INFO,
+                    seInfo + (DataUtils.isNullOrEmpty(seInfoUser) ? "" : seInfoUser));
+            }
 
-            ShellEnvironmentUtils.putToEnvIfSet(environment, ENV_TERMUX_APP__USER_ID, String.valueOf(PackageUtils.getUserIdForPackage(currentPackageContext)));
+            Long userId = PackageUtils.getUserIdForPackage(currentPackageContext);
+            if (userId != null)
+                ShellEnvironmentUtils.putToEnvIfSet(environment, ENV_TERMUX_APP__USER_ID, userId.toString());
             ShellEnvironmentUtils.putToEnvIfSet(environment, ENV_TERMUX_APP__PROFILE_OWNER, PackageUtils.getProfileOwnerPackageNameForUser(currentPackageContext));
         }
 
-        termuxAppEnvironment = environment;
+        termuxAppEnvironment = Collections.unmodifiableMap(environment);
     }
 
     /** Put {@link #ENV_TERMUX_APP__APK_RELEASE} in {@code environment}. */
@@ -158,9 +171,11 @@ public class TermuxAppShellEnvironment {
     /** Update {@link #ENV_TERMUX_APP__AM_SOCKET_SERVER_ENABLED} value in {@code environment}. */
     public synchronized static void updateTermuxAppAMSocketServerEnabled(@NonNull Context currentPackageContext) {
         if (termuxAppEnvironment == null) return;
-        termuxAppEnvironment.remove(ENV_TERMUX_APP__AM_SOCKET_SERVER_ENABLED);
-        ShellEnvironmentUtils.putToEnvIfSet(termuxAppEnvironment, ENV_TERMUX_APP__AM_SOCKET_SERVER_ENABLED,
+        HashMap<String, String> environment = new HashMap<>(termuxAppEnvironment);
+        environment.remove(ENV_TERMUX_APP__AM_SOCKET_SERVER_ENABLED);
+        ShellEnvironmentUtils.putToEnvIfSet(environment, ENV_TERMUX_APP__AM_SOCKET_SERVER_ENABLED,
             TermuxAmSocketServer.getTermuxAppAMSocketServerEnabled(currentPackageContext));
+        termuxAppEnvironment = Collections.unmodifiableMap(environment);
     }
 
 }

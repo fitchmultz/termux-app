@@ -72,7 +72,9 @@ public class TermuxAmSocketServer {
      */
     protected enum State { SETUP_NOT_RUN, ENABLED, DISABLED }
     @Keep
-    protected static State TERMUX_APP_AM_SOCKET_SERVER_STATE = State.SETUP_NOT_RUN;
+    protected static volatile State TERMUX_APP_AM_SOCKET_SERVER_STATE = State.SETUP_NOT_RUN;
+
+    private record StopResult(@NonNull LocalSocketManager server, @NonNull Error error) {}
 
     /**
      * Setup the {@link AmSocketServer} {@link LocalServerSocket} and start listening for
@@ -81,70 +83,115 @@ public class TermuxAmSocketServer {
      * @param context The {@link Context} for {@link LocalSocketManager}.
      */
     public static void setupTermuxAmSocketServer(@NonNull Context context) {
-        // Start termux-am-socket server if enabled by user
-        boolean enabled = false;
-        if (TermuxAppSharedProperties.getProperties().shouldRunTermuxAmSocketServer()) {
-            Logger.logDebug(LOG_TAG, "Starting " + TITLE + " socket server since its enabled");
-            start(context);
-            if (termuxAmSocketServer != null && termuxAmSocketServer.isRunning()) {
-                enabled = true;
-                Logger.logDebug(LOG_TAG, TITLE + " socket server successfully started");
+        final StopResult stopResult;
+        synchronized (TermuxAmSocketServer.class) {
+            // Start termux-am-socket server if enabled by user
+            boolean enabled = false;
+            StopResult stopped = null;
+            TermuxAppSharedProperties properties = TermuxAppSharedProperties.getProperties();
+            if (properties != null && properties.shouldRunTermuxAmSocketServer()) {
+                Logger.logDebug(LOG_TAG, "Starting " + TITLE + " socket server since its enabled");
+                stopped = startLocked(context);
+                if (termuxAmSocketServer != null && termuxAmSocketServer.isRunning()) {
+                    enabled = true;
+                    Logger.logDebug(LOG_TAG, TITLE + " socket server successfully started");
+                }
+            } else {
+                Logger.logDebug(LOG_TAG, "Not starting " + TITLE + " socket server since its not enabled");
             }
-        } else {
-            Logger.logDebug(LOG_TAG, "Not starting " + TITLE + " socket server since its not enabled");
-        }
 
-        // Once termux-app has started, the server state must not be changed since the variable is
-        // exported in shell sessions and tasks and if state is changed, then env of older shells will
-        // retain invalid value. User should force stop the app to update state after changing prop.
-        TERMUX_APP_AM_SOCKET_SERVER_STATE = enabled ? State.ENABLED : State.DISABLED;
-        TermuxAppShellEnvironment.updateTermuxAppAMSocketServerEnabled(context);
+            // Once termux-app has started, the server state must not be changed since the variable is
+            // exported in shell sessions and tasks and if state is changed, then env of older shells will
+            // retain invalid value. User should force stop the app to update state after changing prop.
+            TERMUX_APP_AM_SOCKET_SERVER_STATE = enabled ? State.ENABLED : State.DISABLED;
+            TermuxAppShellEnvironment.updateTermuxAppAMSocketServerEnabled(context);
+            stopResult = stopped;
+        }
+        reportStopError(stopResult);
     }
 
     /**
      * Create the {@link AmSocketServer} {@link LocalServerSocket} and start listening for new {@link LocalClientSocket}.
      */
-    public static synchronized void start(@NonNull Context context) {
-        stop();
+    public static void start(@NonNull Context context) {
+        final StopResult stopResult;
+        synchronized (TermuxAmSocketServer.class) {
+            stopResult = startLocked(context);
+        }
+        reportStopError(stopResult);
+    }
+
+    @Nullable
+    private static StopResult startLocked(@NonNull Context context) {
+        StopResult stopResult = stopLocked();
 
         AmSocketServerRunConfig amSocketServerRunConfig = new AmSocketServerRunConfig(TITLE,
             TermuxConstants.TERMUX_APP.TERMUX_AM_SOCKET_FILE_PATH, new TermuxAmSocketServerClient());
 
         termuxAmSocketServer = AmSocketServer.start(context, amSocketServerRunConfig);
+        return stopResult;
     }
 
     /**
      * Stop the {@link AmSocketServer} {@link LocalServerSocket} and stop listening for new {@link LocalClientSocket}.
      */
-    public static synchronized void stop() {
-        if (termuxAmSocketServer != null) {
-            Error error = termuxAmSocketServer.stop();
-            if (error != null) {
-                termuxAmSocketServer.onError(error);
-            }
-            termuxAmSocketServer = null;
+    public static void stop() {
+        final StopResult stopResult;
+        synchronized (TermuxAmSocketServer.class) {
+            stopResult = stopLocked();
         }
+        reportStopError(stopResult);
     }
-    
+
+    @Nullable
+    private static StopResult stopLocked() {
+        LocalSocketManager server = termuxAmSocketServer;
+        if (server == null) return null;
+        termuxAmSocketServer = null;
+        Error error = server.stop();
+        return error != null ? new StopResult(server, error) : null;
+    }
+
+    private static void reportStopError(@Nullable StopResult stopResult) {
+        if (stopResult == null) return;
+        // LocalSocketManager.stop() flips isClosed() before returning an error, so
+        // TermuxAmSocketServerClient.onError() suppresses notifications once closed.
+        // Notify directly here when closed, then let onError() log the failure.
+        if (stopResult.server.isClosed()) {
+            showErrorNotification(stopResult.server.getContext(), stopResult.error,
+                stopResult.server.getLocalSocketRunConfig(), null);
+        }
+        stopResult.server.onError(stopResult.error);
+    }
+
     /**
      * Update the state of the {@link AmSocketServer} {@link LocalServerSocket} depending on current
      * value of {@link TermuxPropertyConstants#KEY_RUN_TERMUX_AM_SOCKET_SERVER}.
      */
-    public static synchronized void updateState(@NonNull Context context) {
-        TermuxAppSharedProperties properties = TermuxAppSharedProperties.getProperties();
-        if (properties.shouldRunTermuxAmSocketServer()) {
-            if (termuxAmSocketServer == null) {
-                Logger.logDebug(LOG_TAG, "updateState: Starting " + TITLE + " socket server");
-                start(context);
+    public static void updateState(@NonNull Context context) {
+        final StopResult stopResult;
+        synchronized (TermuxAmSocketServer.class) {
+            StopResult stopped = null;
+            TermuxAppSharedProperties properties = TermuxAppSharedProperties.getProperties();
+            if (properties != null && properties.shouldRunTermuxAmSocketServer()) {
+                if (termuxAmSocketServer == null) {
+                    Logger.logDebug(LOG_TAG, "updateState: Starting " + TITLE + " socket server");
+                    stopped = startLocked(context);
+                }
+            } else {
+                if (termuxAmSocketServer != null) {
+                    Logger.logDebug(LOG_TAG, "updateState: Disabling " + TITLE + " socket server");
+                    stopped = stopLocked();
+                }
             }
-        } else {
-            if (termuxAmSocketServer != null) {
-                Logger.logDebug(LOG_TAG, "updateState: Disabling " + TITLE + " socket server");
-                stop();
-            }
+            boolean running = termuxAmSocketServer != null && termuxAmSocketServer.isRunning();
+            TERMUX_APP_AM_SOCKET_SERVER_STATE = running ? State.ENABLED : State.DISABLED;
+            TermuxAppShellEnvironment.updateTermuxAppAMSocketServerEnabled(context);
+            stopResult = stopped;
         }
+        reportStopError(stopResult);
     }
-    
+
     /**
      * Get {@link #termuxAmSocketServer}.
      */
@@ -162,9 +209,9 @@ public class TermuxAmSocketServer {
      * @param localSocketRunConfig The {@link LocalSocketRunConfig} for {@link LocalSocketManager}.
      * @param clientSocket The optional {@link LocalClientSocket} for which the error was generated.
      */
-    public static synchronized void showErrorNotification(@NonNull Context context, @NonNull Error error,
-                                                          @NonNull LocalSocketRunConfig localSocketRunConfig,
-                                                          @Nullable LocalClientSocket clientSocket) {
+    public static void showErrorNotification(@NonNull Context context, @NonNull Error error,
+                                             @NonNull LocalSocketRunConfig localSocketRunConfig,
+                                             @Nullable LocalClientSocket clientSocket) {
         TermuxPluginUtils.sendPluginCommandErrorNotification(context, LOG_TAG,
             localSocketRunConfig.getTitle() + " Socket Server Error", error.getMinimalErrorString(),
             LocalSocketManager.getErrorMarkdownString(error, localSocketRunConfig, clientSocket));
