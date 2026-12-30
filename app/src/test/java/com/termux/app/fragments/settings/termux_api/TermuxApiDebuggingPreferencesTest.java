@@ -6,6 +6,7 @@ import android.content.ContextWrapper;
 import android.os.Bundle;
 
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.preference.ListPreference;
 import androidx.preference.PreferenceCategory;
 
 import com.termux.shared.logger.Logger;
@@ -59,6 +60,13 @@ public class TermuxApiDebuggingPreferencesTest {
             PreferenceCategory logging = fragment.findPreference("logging");
             assertNotNull(logging);
             assertEquals(1, logging.getPreferenceCount());
+
+            ListPreference logLevel = fragment.findPreference("log_level");
+            assertNotNull(logLevel);
+            assertFalse("log_level must be disabled when Termux:API prefs are unavailable", logLevel.isEnabled());
+            assertFalse("log_level must be hidden when Termux:API prefs are unavailable", logLevel.isVisible());
+            logLevel.performClick();
+            assertNull("Disabled log_level must not open a dialog or crash", ShadowDialog.getLatestDialog());
 
             var store = fragment.getPreferenceManager().getPreferenceDataStore();
             assertNotNull(store);

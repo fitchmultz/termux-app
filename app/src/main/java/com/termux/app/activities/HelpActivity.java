@@ -54,6 +54,7 @@ public final class HelpActivity extends AppCompatActivity {
                 mWebView.goBack();
             } else {
                 setEnabled(false);
+                getOnBackPressedDispatcher().onBackPressed();
             }
         }
     };

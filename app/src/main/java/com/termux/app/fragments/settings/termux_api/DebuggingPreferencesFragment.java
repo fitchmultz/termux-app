@@ -50,7 +50,12 @@ public class DebuggingPreferencesFragment extends PreferenceFragmentCompat {
         if (loggingCategory == null) return;
 
         ListPreference logLevelListPreference = findPreference("log_level");
-        if (logLevelListPreference != null && preferences != null) {
+        if (logLevelListPreference != null) {
+            if (preferences == null) {
+                logLevelListPreference.setEnabled(false);
+                logLevelListPreference.setVisible(false);
+                return;
+            }
             com.termux.app.fragments.settings.termux.DebuggingPreferencesFragment
                 .setLogLevelListPreferenceData(logLevelListPreference, context, preferences.getLogLevel(true));
         }

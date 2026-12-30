@@ -71,6 +71,28 @@ public class HelpActivityTest {
     }
 
     @Test
+    public void staleEnabledBackCallbackRedispatchesAndFinishesWhenCannotGoBack() {
+        try (ActivityController<HelpActivity> controller = Robolectric.buildActivity(HelpActivity.class).setup()) {
+            HelpActivity activity = controller.get();
+            WebView view = activity.mWebView;
+            ShadowWebView shadow = shadowOf(view);
+            WebViewClient client = shadow.getWebViewClient();
+
+            shadow.setCanGoBack(true);
+            client.doUpdateVisitedHistory(view, TermuxConstants.TERMUX_WIKI_URL + "/Help", false);
+            assertTrue(activity.getOnBackPressedDispatcher().hasEnabledCallbacks());
+
+            // Rapid Back before history callback updates: canGoBack() is now false.
+            shadow.setCanGoBack(false);
+            activity.getOnBackPressedDispatcher().onBackPressed();
+
+            assertFalse(activity.getOnBackPressedDispatcher().hasEnabledCallbacks());
+            assertEquals(0, shadow.getGoBackInvocations());
+            assertTrue("Back press must not be swallowed when canGoBack() is false", activity.isFinishing());
+        }
+    }
+
+    @Test
     public void destroyReleasesBothLoadingAndDisplayedWebViews() {
         for (boolean loaded : new boolean[]{false, true}) {
             ActivityController<HelpActivity> controller = Robolectric.buildActivity(HelpActivity.class).setup();
