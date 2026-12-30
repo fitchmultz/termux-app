@@ -46,7 +46,6 @@ public class TermuxCrashUtils implements CrashHandler.CrashHandlerClient {
     private final TYPE mType;
     private final String mCrashLogFilePath;
     private final String mCrashLogBackupFilePath;
-    private String mPendingPriorCrashReport;
 
     TermuxCrashUtils(TYPE type) {
         this(type, TermuxConstants.TERMUX_CRASH_LOG_FILE_PATH, TermuxConstants.TERMUX_CRASH_LOG_BACKUP_FILE_PATH);
@@ -96,33 +95,46 @@ public class TermuxCrashUtils implements CrashHandler.CrashHandlerClient {
 
     @Override
     public boolean onPreLogCrash(Context context, Thread thread, Throwable throwable) {
-        synchronized (CRASH_LOG_LOCK) {
-            mPendingPriorCrashReport = null;
-            if (!FileUtils.regularFileExists(mCrashLogFilePath, false))
-                return false;
-
-            StringBuilder priorReportBuilder = new StringBuilder();
-            Error readError = FileUtils.readTextFromFile("prior crash log", mCrashLogFilePath,
-                Charset.defaultCharset(), priorReportBuilder, false);
-            if (readError != null) {
-                Logger.logErrorExtended(LOG_TAG, readError.toString());
-                return false;
-            }
-
-            String priorReport = priorReportBuilder.toString();
-            if (priorReport.trim().isEmpty())
-                return false;
-
-            mPendingPriorCrashReport = priorReport;
-            preserveCrashReportToBackupLocked(priorReport);
-        }
         return false;
     }
 
     @Override
-    public void onPostLogCrash(final Context currentPackageContext, Thread thread, Throwable throwable) {
-        mergePendingPriorCrashReport();
+    public void writeCrashLog(@NonNull Context context, @NonNull String report) {
+        synchronized (CRASH_LOG_LOCK) {
+            String priorReport = null;
+            if (FileUtils.regularFileExists(mCrashLogFilePath, false)) {
+                StringBuilder priorReportBuilder = new StringBuilder();
+                Error readError = FileUtils.readTextFromFile("prior crash log", mCrashLogFilePath,
+                    Charset.defaultCharset(), priorReportBuilder, false);
+                if (readError != null) {
+                    Logger.logErrorExtended(LOG_TAG, readError.toString());
+                } else {
+                    String existing = priorReportBuilder.toString();
+                    if (!existing.trim().isEmpty()) {
+                        priorReport = existing;
+                        preserveCrashReportToBackupLocked(existing);
+                    }
+                }
+            }
 
+            String toWrite;
+            if (priorReport != null) {
+                toWrite = report.trim().isEmpty()
+                    ? priorReport
+                    : combineCrashReports(priorReport, report);
+            } else {
+                toWrite = report;
+            }
+            Error writeError = FileUtils.writeTextToFile("crash log", mCrashLogFilePath,
+                Charset.defaultCharset(), toWrite, false);
+            if (writeError != null) {
+                Logger.logErrorExtended(LOG_TAG, writeError.toString());
+            }
+        }
+    }
+
+    @Override
+    public void onPostLogCrash(final Context currentPackageContext, Thread thread, Throwable throwable) {
         if (currentPackageContext == null) return;
         String currentPackageName = currentPackageContext.getPackageName();
 
@@ -166,36 +178,6 @@ public class TermuxCrashUtils implements CrashHandler.CrashHandlerClient {
             Charset.defaultCharset(), combinedBackup, false);
         if (writeError != null) {
             Logger.logErrorExtended(LOG_TAG, writeError.toString());
-        }
-    }
-
-    private void mergePendingPriorCrashReport() {
-        synchronized (CRASH_LOG_LOCK) {
-            String priorReport = mPendingPriorCrashReport;
-            mPendingPriorCrashReport = null;
-            if (priorReport == null || priorReport.trim().isEmpty())
-                return;
-
-            if (!FileUtils.regularFileExists(mCrashLogFilePath, false))
-                return;
-
-            StringBuilder latestReportBuilder = new StringBuilder();
-            Error readError = FileUtils.readTextFromFile("crash log", mCrashLogFilePath,
-                Charset.defaultCharset(), latestReportBuilder, false);
-            if (readError != null) {
-                Logger.logErrorExtended(LOG_TAG, readError.toString());
-                return;
-            }
-
-            String latestReport = latestReportBuilder.toString();
-            String combined = latestReport.trim().isEmpty()
-                ? priorReport
-                : combineCrashReports(priorReport, latestReport);
-            Error writeError = FileUtils.writeTextToFile("crash log", mCrashLogFilePath,
-                Charset.defaultCharset(), combined, false);
-            if (writeError != null) {
-                Logger.logErrorExtended(LOG_TAG, writeError.toString());
-            }
         }
     }
 
