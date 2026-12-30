@@ -4,6 +4,7 @@ import android.content.Context;
 import android.os.Bundle;
 
 import androidx.annotation.Keep;
+import androidx.annotation.Nullable;
 import androidx.preference.PreferenceDataStore;
 import androidx.preference.PreferenceFragmentCompat;
 import androidx.preference.PreferenceManager;
@@ -19,8 +20,10 @@ public class TerminalIOPreferencesFragment extends PreferenceFragmentCompat {
         Context context = getContext();
         if (context == null) return;
 
+        Context appContext = context.getApplicationContext();
+        Context storeContext = appContext != null ? appContext : context;
         PreferenceManager preferenceManager = getPreferenceManager();
-        preferenceManager.setPreferenceDataStore(new TerminalIOPreferencesDataStore(context));
+        preferenceManager.setPreferenceDataStore(new TerminalIOPreferencesDataStore(storeContext));
 
         setPreferencesFromResource(R.xml.termux_terminal_io_preferences, rootKey);
     }
@@ -29,24 +32,27 @@ public class TerminalIOPreferencesFragment extends PreferenceFragmentCompat {
 
 class TerminalIOPreferencesDataStore extends PreferenceDataStore {
 
-    private final Context mContext;
+    final Context mContext;
     private final TermuxAppSharedPreferences mPreferences;
 
     TerminalIOPreferencesDataStore(Context context) {
-        mContext = context;
-        mPreferences = TermuxAppSharedPreferences.build(context, true);
+        this(context, TermuxAppSharedPreferences.build(
+            context.getApplicationContext() != null ? context.getApplicationContext() : context));
     }
 
-
+    TerminalIOPreferencesDataStore(Context context, @Nullable TermuxAppSharedPreferences preferences) {
+        Context appContext = context.getApplicationContext();
+        mContext = appContext != null ? appContext : context;
+        mPreferences = preferences;
+    }
 
     @Override
     public void putBoolean(String key, boolean value) {
-        if (mPreferences == null) return;
-        if (key == null) return;
+        if (mPreferences == null || key == null) return;
 
         switch (key) {
             case "soft_keyboard_enabled":
-                    mPreferences.setSoftKeyboardEnabled(value);
+                mPreferences.setSoftKeyboardEnabled(value);
                 break;
             case "soft_keyboard_enabled_only_if_no_hardware":
                 mPreferences.setSoftKeyboardEnabledOnlyIfNoHardware(value);
@@ -61,7 +67,7 @@ class TerminalIOPreferencesDataStore extends PreferenceDataStore {
 
     @Override
     public boolean getBoolean(String key, boolean defValue) {
-        if (mPreferences == null) return false;
+        if (mPreferences == null || key == null) return defValue;
 
         switch (key) {
             case "soft_keyboard_enabled":
@@ -71,7 +77,7 @@ class TerminalIOPreferencesDataStore extends PreferenceDataStore {
             case "ime_composing_enabled":
                 return mPreferences.isImeComposingEnabled();
             default:
-                return false;
+                return defValue;
         }
     }
 

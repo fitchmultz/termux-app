@@ -1,11 +1,13 @@
 package com.termux.app.fragments.settings.termux_api;
 
 import android.content.Context;
+import android.content.SharedPreferences;
 import android.os.Bundle;
 
 import androidx.annotation.Keep;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.annotation.VisibleForTesting;
 import androidx.preference.ListPreference;
 import androidx.preference.PreferenceCategory;
 import androidx.preference.PreferenceDataStore;
@@ -13,7 +15,15 @@ import androidx.preference.PreferenceFragmentCompat;
 import androidx.preference.PreferenceManager;
 
 import com.termux.R;
+import com.termux.app.TermuxExecutors;
+import com.termux.shared.logger.Logger;
+import com.termux.shared.settings.preferences.SharedPreferenceUtils;
 import com.termux.shared.termux.settings.preferences.TermuxAPIAppSharedPreferences;
+import com.termux.shared.termux.settings.preferences.TermuxPreferenceConstants;
+
+import java.util.concurrent.Executor;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.TimeUnit;
 
 @Keep
 public class DebuggingPreferencesFragment extends PreferenceFragmentCompat {
@@ -23,65 +33,98 @@ public class DebuggingPreferencesFragment extends PreferenceFragmentCompat {
         Context context = getContext();
         if (context == null) return;
 
+        Context appContext = context.getApplicationContext();
+        Context storeContext = appContext != null ? appContext : context;
+        TermuxAPIAppSharedPreferences preferences = TermuxAPIAppSharedPreferences.build(storeContext);
+
         PreferenceManager preferenceManager = getPreferenceManager();
-        preferenceManager.setPreferenceDataStore(new DebuggingPreferencesDataStore(context));
+        preferenceManager.setPreferenceDataStore(new DebuggingPreferencesDataStore(storeContext, preferences));
 
         setPreferencesFromResource(R.xml.termux_api_debugging_preferences, rootKey);
 
-        configureLoggingPreferences(context);
+        configureLoggingPreferences(context, preferences);
     }
 
-    private void configureLoggingPreferences(@NonNull Context context) {
+    private void configureLoggingPreferences(@NonNull Context context, @Nullable TermuxAPIAppSharedPreferences preferences) {
         PreferenceCategory loggingCategory = findPreference("logging");
         if (loggingCategory == null) return;
 
         ListPreference logLevelListPreference = findPreference("log_level");
-        if (logLevelListPreference != null) {
-            TermuxAPIAppSharedPreferences preferences = TermuxAPIAppSharedPreferences.build(context, true);
-            if (preferences == null) return;
-
-            com.termux.app.fragments.settings.termux.DebuggingPreferencesFragment.
-                setLogLevelListPreferenceData(logLevelListPreference, context, preferences.getLogLevel(true));
-            loggingCategory.addPreference(logLevelListPreference);
+        if (logLevelListPreference != null && preferences != null) {
+            com.termux.app.fragments.settings.termux.DebuggingPreferencesFragment
+                .setLogLevelListPreferenceData(logLevelListPreference, context, preferences.getLogLevel(true));
         }
     }
 }
 
 class DebuggingPreferencesDataStore extends PreferenceDataStore {
 
-    private final Context mContext;
+    private static final String LOG_TAG = "TermuxAPIDebuggingPrefs";
+    private static final ExecutorService DEFAULT_WRITE_EXECUTOR =
+        TermuxExecutors.newSingleDaemonExecutor("TermuxApiPrefsWrite");
+    private static volatile Executor sWriteExecutor = DEFAULT_WRITE_EXECUTOR;
+
+    final Context mContext;
     private final TermuxAPIAppSharedPreferences mPreferences;
 
     DebuggingPreferencesDataStore(Context context) {
-        mContext = context;
-        mPreferences = TermuxAPIAppSharedPreferences.build(context, true);
+        this(context, TermuxAPIAppSharedPreferences.build(
+            context.getApplicationContext() != null ? context.getApplicationContext() : context));
     }
 
+    DebuggingPreferencesDataStore(Context context, @Nullable TermuxAPIAppSharedPreferences preferences) {
+        Context appContext = context.getApplicationContext();
+        mContext = appContext != null ? appContext : context;
+        mPreferences = preferences;
+    }
 
+    @VisibleForTesting
+    static void setWriteExecutorForTesting(@Nullable Executor executor) {
+        sWriteExecutor = executor != null ? executor : DEFAULT_WRITE_EXECUTOR;
+    }
+
+    @VisibleForTesting
+    static void flushWriteExecutorForTesting() throws Exception {
+        Executor executor = sWriteExecutor;
+        if (executor instanceof ExecutorService service) {
+            service.submit(() -> {}).get(5, TimeUnit.SECONDS);
+        }
+    }
 
     @Override
     @Nullable
     public String getString(String key, @Nullable String defValue) {
-        if (mPreferences == null) return null;
-        if (key == null) return null;
+        if (mPreferences == null || key == null) return defValue;
 
         switch (key) {
             case "log_level":
                 return String.valueOf(mPreferences.getLogLevel(true));
             default:
-                return null;
+                return defValue;
         }
     }
 
     @Override
     public void putString(String key, @Nullable String value) {
-        if (mPreferences == null) return;
-        if (key == null) return;
+        if (mPreferences == null || key == null) return;
 
         switch (key) {
             case "log_level":
                 if (value != null) {
-                    mPreferences.setLogLevel(mContext, Integer.parseInt(value), true);
+                    int parsed;
+                    try {
+                        parsed = Integer.parseInt(value);
+                    } catch (NumberFormatException e) {
+                        Logger.logWarn(LOG_TAG, "Ignoring invalid Termux:API log level value: " + value);
+                        return;
+                    }
+                    if (!Logger.isLogLevelValid(parsed)) {
+                        Logger.logWarn(LOG_TAG, "Ignoring out-of-range Termux:API log level value: " + parsed);
+                        return;
+                    }
+                    final SharedPreferences prefs = mPreferences.getSharedPreferences();
+                    sWriteExecutor.execute(() -> SharedPreferenceUtils.setInt(
+                        prefs, TermuxPreferenceConstants.TERMUX_API_APP.KEY_LOG_LEVEL, parsed, true));
                 }
                 break;
             default:
