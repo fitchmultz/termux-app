@@ -1,7 +1,7 @@
 package com.termux.terminal;
 
 /**
- * Implementation of wcwidth(3) for Unicode 15.
+ * Implementation of wcwidth(3) for Unicode 17.
  *
  * Implementation from https://github.com/jquast/wcwidth but we return 0 for unprintable characters.
  *
@@ -41,7 +41,7 @@ public final class WcWidth {
         {0x00825, 0x00827},  // Samaritan Vowel Sign Sho..Samaritan Vowel Sign U
         {0x00829, 0x0082d},  // Samaritan Vowel Sign Lon..Samaritan Mark Nequdaa
         {0x00859, 0x0085b},  // Mandaic Affrication Mark..Mandaic Gemination Mark
-        {0x00898, 0x0089f},  // Arabic Small High Word A..Arabic Half Madda Over M
+        {0x00897, 0x0089f},  // Arabic Pepet            ..Arabic Half Madda Over M
         {0x008ca, 0x008e1},  // Arabic Small High Farsi ..Arabic Small High Sign S
         {0x008e3, 0x00902},  // Arabic Turned Damma Belo..Devanagari Sign Anusvara
         {0x0093a, 0x0093a},  // Devanagari Vowel Sign Oe..Devanagari Vowel Sign Oe
@@ -158,7 +158,8 @@ public final class WcWidth {
         {0x01a65, 0x01a6c},  // Tai Tham Vowel Sign I   ..Tai Tham Vowel Sign Oa B
         {0x01a73, 0x01a7c},  // Tai Tham Vowel Sign Oa A..Tai Tham Sign Khuen-lue
         {0x01a7f, 0x01a7f},  // Tai Tham Combining Crypt..Tai Tham Combining Crypt
-        {0x01ab0, 0x01ace},  // Combining Doubled Circum..Combining Latin Small Le
+        {0x01ab0, 0x01add},  // Combining Doubled Circum..Combining Dot-and-ring B
+        {0x01ae0, 0x01aeb},  // Combining Left Tack Abov..Combining Double Rightwa
         {0x01b00, 0x01b03},  // Balinese Sign Ulu Ricem ..Balinese Sign Surang
         {0x01b34, 0x01b34},  // Balinese Sign Rerekan   ..Balinese Sign Rerekan
         {0x01b36, 0x01b3a},  // Balinese Vowel Sign Ulu ..Balinese Vowel Sign Ra R
@@ -236,8 +237,9 @@ public final class WcWidth {
         {0x10a3f, 0x10a3f},  // Kharoshthi Virama       ..Kharoshthi Virama
         {0x10ae5, 0x10ae6},  // Manichaean Abbreviation ..Manichaean Abbreviation
         {0x10d24, 0x10d27},  // Hanifi Rohingya Sign Har..Hanifi Rohingya Sign Tas
+        {0x10d69, 0x10d6d},  // Garay Vowel Sign E      ..Garay Consonant Nasaliza
         {0x10eab, 0x10eac},  // Yezidi Combining Hamza M..Yezidi Combining Madda M
-        {0x10efd, 0x10eff},  // (nil)                   ..(nil)
+        {0x10efa, 0x10eff},  // Arabic Double Vertical B..Arabic Small Low Word Ma
         {0x10f46, 0x10f50},  // Sogdian Combining Dot Be..Sogdian Combining Stroke
         {0x10f82, 0x10f85},  // Old Uyghur Combining Dot..Old Uyghur Combining Two
         {0x11001, 0x11001},  // Brahmi Sign Anusvara    ..Brahmi Sign Anusvara
@@ -268,6 +270,11 @@ public final class WcWidth {
         {0x11340, 0x11340},  // Grantha Vowel Sign Ii   ..Grantha Vowel Sign Ii
         {0x11366, 0x1136c},  // Combining Grantha Digit ..Combining Grantha Digit
         {0x11370, 0x11374},  // Combining Grantha Letter..Combining Grantha Letter
+        {0x113bb, 0x113c0},  // Tulu-Tigalari Vowel Sign..Tulu-Tigalari Vowel Sign
+        {0x113ce, 0x113ce},  // Tulu-Tigalari Sign Viram..Tulu-Tigalari Sign Viram
+        {0x113d0, 0x113d0},  // Tulu-Tigalari Conjoiner ..Tulu-Tigalari Conjoiner
+        {0x113d2, 0x113d2},  // Tulu-Tigalari Gemination..Tulu-Tigalari Gemination
+        {0x113e1, 0x113e2},  // Tulu-Tigalari Vedic Tone..Tulu-Tigalari Vedic Tone
         {0x11438, 0x1143f},  // Newa Vowel Sign U       ..Newa Vowel Sign Ai
         {0x11442, 0x11444},  // Newa Sign Virama        ..Newa Sign Anusvara
         {0x11446, 0x11446},  // Newa Sign Nukta         ..Newa Sign Nukta
@@ -306,6 +313,9 @@ public final class WcWidth {
         {0x11a59, 0x11a5b},  // Soyombo Vowel Sign Vocal..Soyombo Vowel Length Mar
         {0x11a8a, 0x11a96},  // Soyombo Final Consonant ..Soyombo Sign Anusvara
         {0x11a98, 0x11a99},  // Soyombo Gemination Mark ..Soyombo Subjoiner
+        {0x11b60, 0x11b60},  // Sharada Vowel Sign Oe   ..Sharada Vowel Sign Oe
+        {0x11b62, 0x11b64},  // Sharada Vowel Sign Ue   ..Sharada Vowel Sign Short
+        {0x11b66, 0x11b66},  // Sharada Vowel Sign Candr..Sharada Vowel Sign Candr
         {0x11c30, 0x11c36},  // Bhaiksuki Vowel Sign I  ..Bhaiksuki Vowel Sign Voc
         {0x11c38, 0x11c3d},  // Bhaiksuki Vowel Sign E  ..Bhaiksuki Sign Anusvara
         {0x11c3f, 0x11c3f},  // Bhaiksuki Sign Virama   ..Bhaiksuki Sign Virama
@@ -326,8 +336,11 @@ public final class WcWidth {
         {0x11f36, 0x11f3a},  // (nil)                   ..(nil)
         {0x11f40, 0x11f40},  // (nil)                   ..(nil)
         {0x11f42, 0x11f42},  // (nil)                   ..(nil)
+        {0x11f5a, 0x11f5a},  // Kawi Sign Nukta         ..Kawi Sign Nukta
         {0x13440, 0x13440},  // (nil)                   ..(nil)
         {0x13447, 0x13455},  // (nil)                   ..(nil)
+        {0x1611e, 0x16129},  // Gurung Khema Vowel Sign ..Gurung Khema Vowel Lengt
+        {0x1612d, 0x1612f},  // Gurung Khema Sign Anusva..Gurung Khema Sign Tholho
         {0x16af0, 0x16af4},  // Bassa Vah Combining High..Bassa Vah Combining High
         {0x16b30, 0x16b36},  // Pahawh Hmong Mark Cim Tu..Pahawh Hmong Mark Cim Ta
         {0x16f4f, 0x16f4f},  // Miao Sign Consonant Modi..Miao Sign Consonant Modi
@@ -357,6 +370,11 @@ public final class WcWidth {
         {0x1e2ae, 0x1e2ae},  // Toto Sign Rising Tone   ..Toto Sign Rising Tone
         {0x1e2ec, 0x1e2ef},  // Wancho Tone Tup         ..Wancho Tone Koini
         {0x1e4ec, 0x1e4ef},  // (nil)                   ..(nil)
+        {0x1e5ee, 0x1e5ef},  // Ol Onal Sign Mu         ..Ol Onal Sign Ikir
+        {0x1e6e3, 0x1e6e3},  // Tai Yo Sign Ue          ..Tai Yo Sign Ue
+        {0x1e6e6, 0x1e6e6},  // Tai Yo Sign Au          ..Tai Yo Sign Au
+        {0x1e6ee, 0x1e6ef},  // Tai Yo Sign Ay          ..Tai Yo Sign Ang
+        {0x1e6f5, 0x1e6f5},  // Tai Yo Sign Om          ..Tai Yo Sign Om
         {0x1e8d0, 0x1e8d6},  // Mende Kikakui Combining ..Mende Kikakui Combining
         {0x1e944, 0x1e94a},  // Adlam Alif Lengthener   ..Adlam Nukta
         {0xe0100, 0xe01ef},  // Variation Selector-17   ..Variation Selector-256
@@ -374,8 +392,10 @@ public final class WcWidth {
         {0x023f3, 0x023f3},  // Hourglass With Flowing S..Hourglass With Flowing S
         {0x025fd, 0x025fe},  // White Medium Small Squar..Black Medium Small Squar
         {0x02614, 0x02615},  // Umbrella With Rain Drops..Hot Beverage
+        {0x02630, 0x02637},  // Trigram For Heaven      ..Trigram For Earth
         {0x02648, 0x02653},  // Aries                   ..Pisces
         {0x0267f, 0x0267f},  // Wheelchair Symbol       ..Wheelchair Symbol
+        {0x0268a, 0x0268f},  // Monogram For Yang       ..Digram For Greater Yin
         {0x02693, 0x02693},  // Anchor                  ..Anchor
         {0x026a1, 0x026a1},  // High Voltage Sign       ..High Voltage Sign
         {0x026aa, 0x026ab},  // Medium White Circle     ..Medium Black Circle
@@ -404,17 +424,15 @@ public final class WcWidth {
         {0x02e80, 0x02e99},  // Cjk Radical Repeat      ..Cjk Radical Rap
         {0x02e9b, 0x02ef3},  // Cjk Radical Choke       ..Cjk Radical C-simplified
         {0x02f00, 0x02fd5},  // Kangxi Radical One      ..Kangxi Radical Flute
-        {0x02ff0, 0x02ffb},  // Ideographic Description ..Ideographic Description
-        {0x03000, 0x0303e},  // Ideographic Space       ..Ideographic Variation In
+        {0x02ff0, 0x0303e},  // Ideographic Description ..Ideographic Variation In
         {0x03041, 0x03096},  // Hiragana Letter Small A ..Hiragana Letter Small Ke
         {0x03099, 0x030ff},  // Combining Katakana-hirag..Katakana Digraph Koto
         {0x03105, 0x0312f},  // Bopomofo Letter B       ..Bopomofo Letter Nn
         {0x03131, 0x0318e},  // Hangul Letter Kiyeok    ..Hangul Letter Araeae
-        {0x03190, 0x031e3},  // Ideographic Annotation L..Cjk Stroke Q
-        {0x031f0, 0x0321e},  // Katakana Letter Small Ku..Parenthesized Korean Cha
+        {0x03190, 0x031e5},  // Ideographic Annotation L..Cjk Stroke Szp
+        {0x031ef, 0x0321e},  // Ideographic Description ..Parenthesized Korean Cha
         {0x03220, 0x03247},  // Parenthesized Ideograph ..Circled Ideograph Koto
-        {0x03250, 0x04dbf},  // Partnership Sign        ..Cjk Unified Ideograph-4d
-        {0x04e00, 0x0a48c},  // Cjk Unified Ideograph-4e..Yi Syllable Yyr
+        {0x03250, 0x0a48c},  // Partnership Sign        ..Yi Syllable Yyr
         {0x0a490, 0x0a4c6},  // Yi Radical Qot          ..Yi Radical Ke
         {0x0a960, 0x0a97c},  // Hangul Choseong Tikeut-m..Hangul Choseong Ssangyeo
         {0x0ac00, 0x0d7a3},  // Hangul Syllable Ga      ..Hangul Syllable Hih
@@ -426,10 +444,10 @@ public final class WcWidth {
         {0x0ff01, 0x0ff60},  // Fullwidth Exclamation Ma..Fullwidth Right White Pa
         {0x0ffe0, 0x0ffe6},  // Fullwidth Cent Sign     ..Fullwidth Won Sign
         {0x16fe0, 0x16fe4},  // Tangut Iteration Mark   ..Khitan Small Script Fill
-        {0x16ff0, 0x16ff1},  // Vietnamese Alternate Rea..Vietnamese Alternate Rea
-        {0x17000, 0x187f7},  // (nil)                   ..(nil)
-        {0x18800, 0x18cd5},  // Tangut Component-001    ..Khitan Small Script Char
-        {0x18d00, 0x18d08},  // (nil)                   ..(nil)
+        {0x16ff0, 0x16ff6},  // Vietnamese Alternate Rea..Yangqin Sign Slow Two Be
+        {0x17000, 0x18cd5},  // Tangut Ideograph-17000  ..Khitan Small Script Char
+        {0x18cff, 0x18d1e},  // Khitan Small Script Char..Tangut Ideograph-18d1e
+        {0x18d80, 0x18df2},  // Tangut Component-769    ..Tangut Component-883
         {0x1aff0, 0x1aff3},  // Katakana Letter Minnan T..Katakana Letter Minnan T
         {0x1aff5, 0x1affb},  // Katakana Letter Minnan T..Katakana Letter Minnan N
         {0x1affd, 0x1affe},  // Katakana Letter Minnan N..Katakana Letter Minnan N
@@ -439,6 +457,8 @@ public final class WcWidth {
         {0x1b155, 0x1b155},  // (nil)                   ..(nil)
         {0x1b164, 0x1b167},  // Katakana Letter Small Wi..Katakana Letter Small N
         {0x1b170, 0x1b2fb},  // Nushu Character-1b170   ..Nushu Character-1b2fb
+        {0x1d300, 0x1d356},  // Monogram For Earth      ..Tetragram For Fostering
+        {0x1d360, 0x1d376},  // Counting Rod Unit Digit ..Ideographic Tally Mark F
         {0x1f004, 0x1f004},  // Mahjong Tile Red Dragon ..Mahjong Tile Red Dragon
         {0x1f0cf, 0x1f0cf},  // Playing Card Black Joker..Playing Card Black Joker
         {0x1f18e, 0x1f18e},  // Negative Squared Ab     ..Negative Squared Ab
@@ -469,7 +489,7 @@ public final class WcWidth {
         {0x1f680, 0x1f6c5},  // Rocket                  ..Left Luggage
         {0x1f6cc, 0x1f6cc},  // Sleeping Accommodation  ..Sleeping Accommodation
         {0x1f6d0, 0x1f6d2},  // Place Of Worship        ..Shopping Trolley
-        {0x1f6d5, 0x1f6d7},  // Hindu Temple            ..Elevator
+        {0x1f6d5, 0x1f6d8},  // Hindu Temple            ..Landslide
         {0x1f6dc, 0x1f6df},  // (nil)                   ..Ring Buoy
         {0x1f6eb, 0x1f6ec},  // Airplane Departure      ..Airplane Arriving
         {0x1f6f4, 0x1f6fc},  // Scooter                 ..Roller Skate
@@ -479,12 +499,12 @@ public final class WcWidth {
         {0x1f93c, 0x1f945},  // Wrestlers               ..Goal Net
         {0x1f947, 0x1f9ff},  // First Place Medal       ..Nazar Amulet
         {0x1fa70, 0x1fa7c},  // Ballet Shoes            ..Crutch
-        {0x1fa80, 0x1fa88},  // Yo-yo                   ..(nil)
-        {0x1fa90, 0x1fabd},  // Ringed Planet           ..(nil)
-        {0x1fabf, 0x1fac5},  // (nil)                   ..Person With Crown
-        {0x1face, 0x1fadb},  // (nil)                   ..(nil)
-        {0x1fae0, 0x1fae8},  // Melting Face            ..(nil)
-        {0x1faf0, 0x1faf8},  // Hand With Index Finger A..(nil)
+        {0x1fa80, 0x1fa8a},  // Yo-yo                   ..Trombone
+        {0x1fa8e, 0x1fac6},  // Treasure Chest          ..Fingerprint
+        {0x1fac8, 0x1fac8},  // Hairy Creature          ..Hairy Creature
+        {0x1facd, 0x1fadc},  // Orca                    ..Root Vegetable
+        {0x1fadf, 0x1faea},  // Splatter                ..Distorted Face
+        {0x1faef, 0x1faf8},  // Fight Cloud             ..Rightwards Pushing Hand
         {0x20000, 0x2fffd},  // Cjk Unified Ideograph-20..(nil)
         {0x30000, 0x3fffd},  // Cjk Unified Ideograph-30..(nil)
     };
@@ -580,11 +600,13 @@ public final class WcWidth {
     static int intervalWidth(int ucs) {
         if (ucs == 0 ||
             ucs == 0x034F ||
+            ucs == 0x180E ||
             (0x200B <= ucs && ucs <= 0x200F) ||
             ucs == 0x2028 ||
             ucs == 0x2029 ||
             (0x202A <= ucs && ucs <= 0x202E) ||
-            (0x2060 <= ucs && ucs <= 0x2063)) {
+            (0x2060 <= ucs && ucs <= 0x206F) ||
+            ucs == 0xFEFF) {
             return 0;
         }
 
@@ -622,22 +644,17 @@ public final class WcWidth {
      * index to end index (exclusive).
      */
     public static int zeroWidthCharsCount(char[] chars, int start, int end) {
-        if (start < 0 || start >= chars.length)
+        if (chars == null || start < 0 || start >= chars.length)
             return 0;
 
+        int limit = Math.min(end, chars.length);
         int count = 0;
-        for (int i = start; i < end && i < chars.length;) {
-            if (Character.isHighSurrogate(chars[i])) {
-                if (width(Character.toCodePoint(chars[i], chars[i + 1])) <= 0) {
-                    count++;
-                }
-                i += 2;
-            } else {
-                if (width(chars[i]) <= 0) {
-                    count++;
-                }
-                i++;
+        for (int i = start; i < limit; ) {
+            int codePoint = Character.codePointAt(chars, i, limit);
+            if (width(codePoint) <= 0) {
+                count++;
             }
+            i += Character.charCount(codePoint);
         }
         return count;
     }

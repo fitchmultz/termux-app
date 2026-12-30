@@ -70,7 +70,7 @@ public final class TerminalColorScheme {
     }
 
     public void updateWith(Properties props) {
-        reset();
+        int[] updatedColors = DEFAULT_COLORSCHEME.clone();
         boolean cursorPropExists = false;
         for (Map.Entry<Object, Object> entries : props.entrySet()) {
             String key = (String) entries.getKey();
@@ -90,6 +90,8 @@ public final class TerminalColorScheme {
                 } catch (NumberFormatException e) {
                     throw new IllegalArgumentException("Invalid property: '" + key + "'");
                 }
+                if (colorIndex < 0 || colorIndex > 255)
+                    throw new IllegalArgumentException("Invalid property: '" + key + "'");
             } else {
                 throw new IllegalArgumentException("Invalid property: '" + key + "'");
             }
@@ -98,9 +100,10 @@ public final class TerminalColorScheme {
             if (colorValue == 0)
                 throw new IllegalArgumentException("Property '" + key + "' has invalid color: '" + value + "'");
 
-            mDefaultColors[colorIndex] = colorValue;
+            updatedColors[colorIndex] = colorValue;
         }
 
+        System.arraycopy(updatedColors, 0, mDefaultColors, 0, TextStyle.NUM_INDEXED_COLORS);
         if (!cursorPropExists)
             setCursorColorForBackground();
     }

@@ -168,9 +168,13 @@ public final class KeyHandler {
         }
 
         private static int validAlternate(int alternate, int primary) {
-            return alternate >= 32 && Character.isValidCodePoint(alternate) &&
-                !(alternate >= 0xD800 && alternate <= 0xDFFF) && alternate != primary ? alternate : 0;
+            return isValidKittyCodePoint(alternate) && alternate != primary ? alternate : 0;
         }
+    }
+
+    private static boolean isValidKittyCodePoint(int codePoint) {
+        return codePoint >= 32 && Character.isValidCodePoint(codePoint) &&
+            (codePoint < 0xD800 || codePoint > 0xDFFF);
     }
 
     /** Known standard PC-101 positions from Android key codes; unknown or extended keys are omitted. */
@@ -198,7 +202,7 @@ public final class KeyHandler {
 
     /** Plain and Shift-only text stays UTF-8; shortcut keys use the unshifted code point. */
     public static String getKittyCodePoint(int unshiftedCodePoint, int keyMode) {
-        if (unshiftedCodePoint < 32 || !Character.isValidCodePoint(unshiftedCodePoint)) return null;
+        if (!isValidKittyCodePoint(unshiftedCodePoint)) return null;
         if ((keyMode & (KEYMOD_ALT | KEYMOD_CTRL | KEYMOD_SUPER)) == 0) return null;
         return kittySequence(unshiftedCodePoint, keyMode & ~(KEYMOD_NUM_LOCK | KEYMOD_CAPS_LOCK), 'u');
     }
@@ -220,7 +224,7 @@ public final class KeyHandler {
             eventType = KEY_EVENT_PRESS;
         }
         if ((flags & KITTY_DISAMBIGUATE) == 0 && eventType == KEY_EVENT_PRESS) return null;
-        if (key.codePoint < 32 || !Character.isValidCodePoint(key.codePoint)) return null;
+        if (!isValidKittyCodePoint(key.codePoint)) return null;
         if (eventType != KEY_EVENT_RELEASE && getKittyCodePoint(key.codePoint, keyMode) == null) return null;
         String number = Integer.toString(key.codePoint);
         if ((flags & KITTY_REPORT_ALTERNATE_KEYS) != 0) {
@@ -393,7 +397,7 @@ public final class KeyHandler {
 
     public static String getCode(int keyCode, int keyMode, boolean cursorApp, boolean keypadApplication) {
         boolean numLockOn = (keyMode & KEYMOD_NUM_LOCK) != 0;
-        keyMode &= ~KEYMOD_NUM_LOCK;
+        keyMode &= ~(KEYMOD_NUM_LOCK | KEYMOD_CAPS_LOCK | KEYMOD_SUPER);
         switch (keyCode) {
             case KEYCODE_DPAD_CENTER:
                 return "\015";
@@ -534,7 +538,7 @@ public final class KeyHandler {
                     return keypadApplication ? transformForModifiers("\033O", keyMode, 's') : "3";
                 } else {
                     // PGDN
-                    return "\033[6~";
+                    return transformForModifiers("\033[6", keyMode, '~');
                 }
             case KEYCODE_NUMPAD_4:
                 if (numLockOn) {
@@ -571,7 +575,7 @@ public final class KeyHandler {
                     return keypadApplication ? transformForModifiers("\033O", keyMode, 'y') : "9";
                 } else {
                     // PGUP
-                    return "\033[5~";
+                    return transformForModifiers("\033[5", keyMode, '~');
                 }
             case KEYCODE_NUMPAD_EQUALS:
                 return keypadApplication ? transformForModifiers("\033O", keyMode, 'X') : "=";
@@ -607,6 +611,6 @@ public final class KeyHandler {
             default:
                 return start + lastChar;
         }
-        return start + (";" + modifier) + lastChar;
+        return "\033O".equals(start) ? start + modifier + lastChar : start + ";" + modifier + lastChar;
     }
 }

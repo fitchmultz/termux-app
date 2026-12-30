@@ -68,44 +68,61 @@ public final class TerminalColors {
         return changed;
     }
 
+    private static int parseHexComponent(String c, int start, int length) {
+        int value = 0;
+        for (int i = 0; i < length; i++) {
+            char ch = c.charAt(start + i);
+            int digit;
+            if (ch >= '0' && ch <= '9') digit = ch - '0';
+            else if (ch >= 'a' && ch <= 'f') digit = ch - 'a' + 10;
+            else if (ch >= 'A' && ch <= 'F') digit = ch - 'A' + 10;
+            else return -1;
+            value = (value << 4) | digit;
+        }
+        return value;
+    }
+
     /**
      * Parse color according to http://manpages.ubuntu.com/manpages/intrepid/man3/XQueryColor.3.html
      * <p/>
      * Highest bit is set if successful, so return value is 0xFF${R}${G}${B}. Return 0 if failed.
      */
     static int parse(String c) {
-        try {
-            int skipInitial, skipBetween;
-            if (c.charAt(0) == '#') {
-                // #RGB, #RRGGBB, #RRRGGGBBB or #RRRRGGGGBBBB. Most significant bits.
-                skipInitial = 1;
-                skipBetween = 0;
-            } else if (c.startsWith("rgb:")) {
-                // rgb:<red>/<green>/<blue> where <red>, <green>, <blue> := h | hh | hhh | hhhh. Scaled.
-                skipInitial = 4;
-                skipBetween = 1;
-            } else {
-                return 0;
-            }
-            int charsForColors = c.length() - skipInitial - 2 * skipBetween;
-            if (charsForColors % 3 != 0) return 0; // Unequal lengths.
-            int componentLength = charsForColors / 3;
-            double mult = 255 / (Math.pow(2, componentLength * 4) - 1);
-
-            int currentPosition = skipInitial;
-            String rString = c.substring(currentPosition, currentPosition + componentLength);
-            currentPosition += componentLength + skipBetween;
-            String gString = c.substring(currentPosition, currentPosition + componentLength);
-            currentPosition += componentLength + skipBetween;
-            String bString = c.substring(currentPosition, currentPosition + componentLength);
-
-            int r = (int) (Integer.parseInt(rString, 16) * mult);
-            int g = (int) (Integer.parseInt(gString, 16) * mult);
-            int b = (int) (Integer.parseInt(bString, 16) * mult);
-            return 0xFF << 24 | r << 16 | g << 8 | b;
-        } catch (NumberFormatException | IndexOutOfBoundsException e) {
+        if (c == null || c.isEmpty()) return 0;
+        int skipInitial, skipBetween;
+        if (c.charAt(0) == '#') {
+            // #RGB, #RRGGBB, #RRRGGGBBB or #RRRRGGGGBBBB. Most significant bits.
+            skipInitial = 1;
+            skipBetween = 0;
+        } else if (c.startsWith("rgb:")) {
+            // rgb:<red>/<green>/<blue> where <red>, <green>, <blue> := h | hh | hhh | hhhh. Scaled.
+            skipInitial = 4;
+            skipBetween = 1;
+        } else {
             return 0;
         }
+        int charsForColors = c.length() - skipInitial - 2 * skipBetween;
+        if (charsForColors <= 0 || charsForColors % 3 != 0) return 0; // Empty or unequal lengths.
+        int componentLength = charsForColors / 3;
+        if (componentLength < 1 || componentLength > 4) return 0;
+        if (skipBetween == 1 && (c.charAt(skipInitial + componentLength) != '/'
+            || c.charAt(skipInitial + 2 * componentLength + 1) != '/')) {
+            return 0;
+        }
+
+        int currentPosition = skipInitial;
+        int rRaw = parseHexComponent(c, currentPosition, componentLength);
+        currentPosition += componentLength + skipBetween;
+        int gRaw = parseHexComponent(c, currentPosition, componentLength);
+        currentPosition += componentLength + skipBetween;
+        int bRaw = parseHexComponent(c, currentPosition, componentLength);
+        if (rRaw < 0 || gRaw < 0 || bRaw < 0) return 0;
+
+        int max = (1 << (componentLength * 4)) - 1;
+        int r = (rRaw * 255 + max / 2) / max;
+        int g = (gRaw * 255 + max / 2) / max;
+        int b = (bRaw * 255 + max / 2) / max;
+        return 0xFF << 24 | r << 16 | g << 8 | b;
     }
 
     /** Try parse a color from a text parameter and into a specified index. */
