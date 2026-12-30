@@ -2,7 +2,6 @@ package com.termux.api.apis;
 
 import android.app.Activity;
 import android.app.AlertDialog;
-import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
@@ -10,13 +9,10 @@ import android.content.pm.ResolveInfo;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
-import android.os.IBinder;
 import android.os.Looper;
 import android.speech.RecognitionListener;
 import android.speech.RecognizerIntent;
 import android.speech.SpeechRecognizer;
-
-import androidx.annotation.Nullable;
 
 import com.termux.api.util.ResultReturner;
 import com.termux.shared.data.IntentUtils;
@@ -24,98 +20,27 @@ import com.termux.shared.logger.Logger;
 
 import java.io.PrintWriter;
 import java.util.List;
-import java.util.concurrent.ExecutorService;
 import java.util.concurrent.LinkedBlockingQueue;
-import java.util.concurrent.RejectedExecutionException;
-import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 
 public class SpeechToTextAPI {
 
     private static final String LOG_TAG = "SpeechToTextAPI";
 
-    public static class SpeechToTextService extends Service implements ResultReturner.SynchronousWorker {
+    public static class SpeechToTextService extends SerialApiService {
         private static final String LOG_TAG = "SpeechToTextService";
         private static final long RECOGNITION_TIMEOUT_NANOS = TimeUnit.MINUTES.toNanos(2);
-        private static final int WORKER_QUEUE_CAPACITY = 32;
 
         private final Handler mainHandler = new Handler(Looper.getMainLooper());
-        private final ExecutorService workerExecutor = new ThreadPoolExecutor(
-            0,
-            1,
-            30L,
-            TimeUnit.SECONDS,
-            new LinkedBlockingQueue<>(WORKER_QUEUE_CAPACITY),
-            runnable -> {
-                Thread thread = new Thread(runnable, LOG_TAG + "Worker");
-                thread.setDaemon(true);
-                return thread;
-            },
-            new ThreadPoolExecutor.AbortPolicy()
-        );
-        private final Object stateLock = new Object();
-        private int activeRequests = 0;
-        private int latestStartId = -1;
         // Main-thread state. Only the result queue is shared with the service worker.
         private Recognition activeRecognition;
-        private volatile boolean destroyed;
 
-        private final class RequestTask implements Runnable {
-            final Intent intent;
-
-            RequestTask(Intent intent) {
-                this.intent = intent;
-            }
-
-            @Override
-            public void run() {
-                try {
-                    if (intent != null) {
-                        onHandleIntent(intent);
-                    }
-                } finally {
-                    finishRequest();
-                }
-            }
-        }
-
-        private void finishRequest() {
-            synchronized (stateLock) {
-                if (activeRequests > 0) {
-                    activeRequests--;
-                }
-                if (activeRequests == 0 && !destroyed && latestStartId >= 0) {
-                    stopSelfResult(latestStartId);
-                }
-            }
-        }
-
-        @Nullable
-        @Override
-        public IBinder onBind(Intent intent) {
-            return null;
-        }
-
-        @Override
-        public int onStartCommand(Intent intent, int flags, int startId) {
-            synchronized (stateLock) {
-                latestStartId = startId;
-                activeRequests++;
-            }
-            try {
-                workerExecutor.execute(new RequestTask(intent));
-            } catch (RejectedExecutionException e) {
-                Logger.logStackTraceWithMessage(LOG_TAG, "Rejected speech recognition request", e);
-                if (intent != null) {
-                    ResultReturner.noteDone(null, getApplicationContext(), intent);
-                }
-                finishRequest();
-            }
-            return START_NOT_STICKY;
+        public SpeechToTextService() {
+            super(LOG_TAG);
         }
 
         private void startRecognition(Recognition recognition) {
-            if (destroyed) {
+            if (isDestroyed()) {
                 recognition.finish();
                 return;
             }
@@ -155,22 +80,12 @@ public class SpeechToTextAPI {
             }
         }
 
-        @Override public void onDestroy() {
-            synchronized (stateLock) {
-                destroyed = true;
-            }
+        @Override
+        protected void onBeforeShutdown() {
             if (activeRecognition != null) stopRecognition(activeRecognition);
-            for (Runnable dropped : workerExecutor.shutdownNow()) {
-                if (dropped instanceof RequestTask) {
-                    Intent droppedIntent = ((RequestTask) dropped).intent;
-                    if (droppedIntent != null) {
-                        ResultReturner.noteDone(null, getApplicationContext(), droppedIntent);
-                    }
-                }
-            }
-            super.onDestroy();
         }
 
+        @Override
         protected void onHandleIntent(Intent intent) {
             Logger.logDebug(LOG_TAG, "onHandleIntent:\n" + IntentUtils.getIntentString(intent));
 

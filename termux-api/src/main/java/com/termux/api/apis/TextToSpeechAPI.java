@@ -1,19 +1,15 @@
 package com.termux.api.apis;
 
-import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
 import android.media.AudioManager;
 import android.os.Bundle;
-import android.os.IBinder;
 import android.os.SystemClock;
 import android.speech.tts.TextToSpeech;
 import android.speech.tts.TextToSpeech.Engine;
 import android.speech.tts.TextToSpeech.EngineInfo;
 import android.speech.tts.UtteranceProgressListener;
 import android.util.JsonWriter;
-
-import androidx.annotation.Nullable;
 
 import com.termux.api.util.ResultReturner;
 import com.termux.shared.data.IntentUtils;
@@ -25,10 +21,6 @@ import java.io.PrintWriter;
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.LinkedBlockingQueue;
-import java.util.concurrent.RejectedExecutionException;
-import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -42,102 +34,17 @@ public class TextToSpeechAPI {
         context.startService(new Intent(context, TextToSpeechService.class).putExtras(intent.getExtras()));
     }
 
-    public static class TextToSpeechService extends Service implements ResultReturner.SynchronousWorker {
+    public static class TextToSpeechService extends SerialApiService {
         private static final String LOG_TAG = "TextToSpeechService";
         private static final long MIN_PROGRESS_TIMEOUT_MS = TimeUnit.MINUTES.toMillis(2);
         // Allow for slow voices even when an engine does not supply range timing.
         private static final double ESTIMATED_CHARS_PER_SECOND = 8;
-        private static final int WORKER_QUEUE_CAPACITY = 32;
 
-        private final ExecutorService workerExecutor = new ThreadPoolExecutor(
-            0,
-            1,
-            30L,
-            TimeUnit.SECONDS,
-            new LinkedBlockingQueue<>(WORKER_QUEUE_CAPACITY),
-            runnable -> {
-                Thread thread = new Thread(runnable, LOG_TAG + "Worker");
-                thread.setDaemon(true);
-                return thread;
-            },
-            new ThreadPoolExecutor.AbortPolicy()
-        );
-
-        private final Object stateLock = new Object();
-        private int activeRequests = 0;
-        private int latestStartId = -1;
-        private boolean destroyed;
-
-        private final class RequestTask implements Runnable {
-            final Intent intent;
-
-            RequestTask(Intent intent) {
-                this.intent = intent;
-            }
-
-            @Override
-            public void run() {
-                try {
-                    if (intent != null) {
-                        onHandleIntent(intent);
-                    }
-                } finally {
-                    finishRequest();
-                }
-            }
-        }
-
-        private void finishRequest() {
-            synchronized (stateLock) {
-                if (activeRequests > 0) {
-                    activeRequests--;
-                }
-                if (activeRequests == 0 && !destroyed && latestStartId >= 0) {
-                    stopSelfResult(latestStartId);
-                }
-            }
-        }
-
-        @Nullable
-        @Override
-        public IBinder onBind(Intent intent) {
-            return null;
+        public TextToSpeechService() {
+            super(LOG_TAG);
         }
 
         @Override
-        public int onStartCommand(final Intent intent, int flags, int startId) {
-            synchronized (stateLock) {
-                latestStartId = startId;
-                activeRequests++;
-            }
-            try {
-                workerExecutor.execute(new RequestTask(intent));
-            } catch (RejectedExecutionException e) {
-                Logger.logStackTraceWithMessage(LOG_TAG, "Rejected TTS request", e);
-                if (intent != null) {
-                    ResultReturner.noteDone(null, getApplicationContext(), intent);
-                }
-                finishRequest();
-            }
-            return START_NOT_STICKY;
-        }
-
-        @Override
-        public void onDestroy() {
-            synchronized (stateLock) {
-                destroyed = true;
-            }
-            for (Runnable dropped : workerExecutor.shutdownNow()) {
-                if (dropped instanceof RequestTask) {
-                    Intent droppedIntent = ((RequestTask) dropped).intent;
-                    if (droppedIntent != null) {
-                        ResultReturner.noteDone(null, getApplicationContext(), droppedIntent);
-                    }
-                }
-            }
-            super.onDestroy();
-        }
-
         protected void onHandleIntent(final Intent intent) {
             Logger.logDebug(LOG_TAG, "onHandleIntent:\n" + IntentUtils.getIntentString(intent));
 
