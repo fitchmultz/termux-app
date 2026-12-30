@@ -143,6 +143,60 @@ public class TermuxActivityTestLifecycle {
         }
     }
 
+    @Test @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    public void resettingFromTheMenuRestartsOnlyTheOriginPanesBlinker() {
+        try (var controller = Robolectric.buildActivity(TermuxActivity.class).setup()) {
+            var activity = controller.get();
+            idle();
+            TerminalView origin = activity.getTerminalView();
+            var original = origin.getCurrentSession();
+            var other = TestSessions.register("other", manager);
+            TestActivities.size(activity.findViewById(R.id.activity_termux_root_view), 900, 650);
+            activity.openSessionBeside(other);
+            TerminalView secondary = activity.getTerminalView();
+            TestActivities.size(activity.findViewById(R.id.activity_termux_root_view), 900, 650);
+            assertTrue(activity.getTerminalPanes().isShowingBoth());
+            var menu = createContextMenu(activity, origin);
+            byte[] hideCursor = "\033[?25l".getBytes(StandardCharsets.UTF_8);
+            original.getEmulator().append(hideCursor, hideCursor.length);
+            activity.getTerminalPanes().activate(secondary);
+            origin.setTerminalCursorBlinkerRate(500);
+            secondary.setTerminalCursorBlinkerRate(500);
+            assertFalse(original.getEmulator().isCursorEnabled());
+            assertFalse(origin.isTerminalCursorBlinkerRunning());
+            assertFalse(secondary.isTerminalCursorBlinkerRunning());
+
+            assertTrue(activity.onContextItemSelected(menu.findItem(menuId("CONTEXT_MENU_RESET_TERMINAL_ID"))));
+
+            assertSame(secondary, activity.getTerminalView());
+            assertTrue(original.getEmulator().isCursorEnabled());
+            assertTrue(origin.isTerminalCursorBlinkerRunning());
+            assertFalse(secondary.isTerminalCursorBlinkerRunning());
+        }
+    }
+
+    @Test public void sharingAfterAPaneSwitchUsesTheSelectionThatOpenedTheMenu() {
+        try (var controller = start(new Intent(Intent.ACTION_MAIN), null)) {
+            var activity = controller.get();
+            TerminalView origin = activity.getTerminalView();
+            activity.openSessionBeside(TestSessions.register("other", manager));
+            TerminalView secondary = activity.getTerminalView();
+            select(origin, "selection at menu creation");
+            var menu = createContextMenu(activity, origin);
+            activity.getTerminalPanes().activate(secondary);
+            select(origin, "later selection in the origin");
+            select(secondary, "selection in the active pane");
+
+            assertTrue(activity.onContextItemSelected(menu.findItem(menuId("CONTEXT_MENU_SHARE_SELECTED_TEXT"))));
+
+            Intent chooser = Shadows.shadowOf(activity).getNextStartedActivity();
+            assertEquals(Intent.ACTION_CHOOSER, chooser.getAction());
+            Intent send = chooser.getParcelableExtra(Intent.EXTRA_INTENT, Intent.class);
+            assertEquals("selection at menu creation", send.getStringExtra(Intent.EXTRA_TEXT));
+            assertSame(secondary, activity.getTerminalView());
+        }
+    }
+
     @Test public void repeatedAutofillRequestsReplaceTheObserverAndDestroyRemovesIt() throws Exception {
         var controller = start(new Intent(Intent.ACTION_MAIN), null);
         TermuxActivity activity = controller.get();

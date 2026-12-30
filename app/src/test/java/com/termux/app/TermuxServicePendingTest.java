@@ -295,6 +295,7 @@ public class TermuxServicePendingTest {
         assertFalse(shadow.isStoppedBySelf()); // Start arrives before Activity's bind.
         service.onBind(start);
         service.onStartCommand(null, 0, 2);
+        service.onStartCommand(new Intent(TermuxService.ACTION_RECONCILE_IDLE), 0, 3);
         main.idle();
         assertFalse(shadow.isForegroundStopped());
         service.onUnbind(start);

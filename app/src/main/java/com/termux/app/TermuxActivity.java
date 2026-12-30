@@ -54,6 +54,7 @@ import com.termux.app.terminal.TermuxTerminalViewClient;
 import com.termux.shared.termux.extrakeys.ExtraKeysView;
 import com.termux.shared.termux.interact.TextInputDialogUtils;
 import com.termux.shared.logger.Logger;
+import com.termux.shared.interact.ShareUtils;
 import com.termux.shared.termux.TermuxUtils;
 import com.termux.shared.termux.settings.properties.TerminalSessionDrawerPosition;
 import com.termux.shared.termux.settings.properties.TermuxAppSharedProperties;
@@ -328,7 +329,7 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
 
             // Attempt to bind to the service, this will call the {@link #onServiceConnected(ComponentName, IBinder)}
             // callback if it succeeds.
-            mServiceBound = bindService(serviceIntent, this, 0);
+            mServiceBound = bindService(serviceIntent, this, Context.BIND_AUTO_CREATE);
             if (!mServiceBound)
                 throw new RuntimeException("bindService() failed");
         } catch (Exception e) {
@@ -344,13 +345,8 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
                 Logger.logStackTraceWithMessage(LOG_TAG, "Could not unbind TermuxService after startup failed", cleanupError);
             } finally {
                 mServiceBound = false;
-                try {
-                    if (started) stopService(serviceIntent);
-                } catch (RuntimeException cleanupError) {
-                    Logger.logStackTraceWithMessage(LOG_TAG, "Could not stop TermuxService after startup failed", cleanupError);
-                } finally {
-                    finish();
-                }
+                if (started) reconcileIdleService();
+                finish();
             }
             return;
         }
@@ -358,6 +354,14 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         // Send the {@link TermuxConstants#BROADCAST_TERMUX_OPENED} broadcast to notify apps that Termux
         // app has been opened.
         TermuxUtils.sendTermuxOpenedBroadcast(this);
+    }
+
+    private void reconcileIdleService() {
+        try {
+            startService(new Intent(this, TermuxService.class).setAction(TermuxService.ACTION_RECONCILE_IDLE));
+        } catch (RuntimeException e) {
+            Logger.logStackTraceWithMessage(LOG_TAG, "Could not reconcile an abandoned TermuxService start", e);
+        }
     }
 
     @Override
@@ -454,6 +458,7 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         if (mBootstrapCompletion != null) TermuxInstaller.detachBootstrapObserver(this);
         if (mEvidenceDock != null) mEvidenceDock.dispose();
 
+        boolean bindingPending = mServiceBound && mTermuxService == null;
         if (mTermuxService != null) {
             // Do not leave service and session clients with references to activity.
             // Pass our own client so we don't clobber a newer activity's client if we are being
@@ -464,7 +469,12 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
 
         if (mServiceBound) {
             mServiceBound = false;
-            unbindService(this);
+            try {
+                unbindService(this);
+            } finally {
+                // A bind canceled before onBind() may never get a matching onUnbind().
+                if (bindingPending) reconcileIdleService();
+            }
         }
     }
 
@@ -941,7 +951,9 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
                 if (activateContextMenuSession()) mTermuxTerminalViewClient.shareSessionTranscript();
                 return true;
             case CONTEXT_MENU_SHARE_SELECTED_TEXT:
-                if (activateContextMenuSession()) mTermuxTerminalViewClient.shareSelectedText();
+                if (!DataUtils.isNullOrEmpty(mContextMenuSelection))
+                    ShareUtils.shareText(this, getString(R.string.title_share_selected_text),
+                        mContextMenuSelection, getString(R.string.title_share_selected_text_with));
                 return true;
             case CONTEXT_MENU_STAGE_EVIDENCE:
                 if (activateContextMenuSession()) mEvidenceDock.stageSelection(mContextMenuSelection);
@@ -959,7 +971,7 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
                 }
                 return true;
             case CONTEXT_MENU_RESET_TERMINAL_ID:
-                onResetTerminalSession(session);
+                onResetTerminalSession(session, mContextMenuTerminal);
                 return true;
             case CONTEXT_MENU_KILL_PROCESS_ID:
                 if (session != null && session.isRunning()) mTermuxTerminalSessionActivityClient.confirmKillProcess(session);
@@ -1000,13 +1012,14 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         return getCurrentSession() == session;
     }
 
-    private void onResetTerminalSession(TerminalSession session) {
+    private void onResetTerminalSession(TerminalSession session, TerminalView terminal) {
         if (session != null) {
             session.reset();
             showToast(getResources().getString(R.string.msg_terminal_reset), true);
 
-            if (mTermuxTerminalSessionActivityClient != null)
-                mTermuxTerminalSessionActivityClient.onResetTerminalSession();
+            // A reset re-enables the cursor after tput civis. Restart only the view showing
+            // the reset session, even if the active pane changed while the menu was open.
+            if (terminal.getCurrentSession() == session) terminal.setTerminalCursorBlinkerState(true, true);
         }
     }
 

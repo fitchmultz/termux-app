@@ -2,8 +2,10 @@ package com.termux.app;
 
 import android.app.Application;
 import android.app.AlertDialog;
+import android.app.Instrumentation;
 import android.content.ComponentName;
 import android.content.Intent;
+import android.content.ServiceConnection;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.InsetDrawable;
@@ -109,16 +111,85 @@ public class TermuxActivityTest {
     }
 
     @Test
-    public void failedBindingStopsTheAlreadyStartedServiceAndFinishesTheActivity() {
+    public void failedBindingRetiresAnEmptyForegroundServiceAndFinishesTheActivity() {
+        verifyFailedBinding(false);
+    }
+
+    @Test
+    public void failedBindingFinishesTheActivityWithoutStoppingAnExistingSession() {
+        verifyFailedBinding(true);
+    }
+
+    private void verifyFailedBinding(boolean hasSession) {
         Application app = RuntimeEnvironment.getApplication();
         TermuxAppSharedProperties.init(app);
+        TermuxShellManager manager = TermuxShellManager.init(app);
+        var serviceController = Robolectric.buildService(TermuxService.class).create();
+        TermuxService runningService = serviceController.get();
+        var existing = hasSession ? runningService.createTermuxSession(null, null, null, "/", true, "existing") : null;
+        if (hasSession) Assert.assertNotNull(existing);
         var shadow = Shadows.shadowOf(app);
-        ComponentName service = new ComponentName(app, TermuxService.class);
-        shadow.declareComponentUnbindable(service);
+        ComponentName component = new ComponentName(app, TermuxService.class);
+        shadow.declareComponentUnbindable(component);
         try (var controller = Robolectric.buildActivity(TermuxActivity.class).create()) {
             Assert.assertTrue(controller.get().isFinishing());
-            Assert.assertEquals(service, shadow.getNextStoppedService().getComponent());
+            Assert.assertNull(shadow.getNextStoppedService());
             Assert.assertTrue(shadow.getUnboundServiceConnections().isEmpty());
+            Intent start = shadow.getNextStartedService();
+            Assert.assertTrue(start.getBooleanExtra(TermuxService.EXTRA_ACTIVITY_START, false));
+            runningService.onStartCommand(start, 0, 1);
+            var serviceShadow = Shadows.shadowOf(runningService);
+            Assert.assertFalse(serviceShadow.isForegroundStopped());
+            Intent reconcile = shadow.getNextStartedService();
+            Assert.assertEquals(TermuxService.ACTION_RECONCILE_IDLE, reconcile.getAction());
+            runningService.onStartCommand(reconcile, 0, 2);
+            Assert.assertEquals(!hasSession, serviceShadow.isStoppedBySelf());
+            Assert.assertEquals(!hasSession, serviceShadow.isForegroundStopped());
+            if (hasSession) Assert.assertSame(existing, runningService.getTermuxSession(0));
+        } finally {
+            manager.mTermuxSessions.clear();
+            serviceController.destroy();
+        }
+    }
+
+    @Implements(Instrumentation.class)
+    public static class PendingBind extends org.robolectric.shadows.ShadowInstrumentation {
+        static ServiceConnection pending;
+
+        @Implementation @Override protected boolean bindService(Intent intent, ServiceConnection connection, int flags) {
+            pending = connection;
+            return true;
+        }
+
+        @Implementation @Override protected void unbindService(ServiceConnection connection) {
+            Assert.assertSame(pending, connection);
+            pending = null;
+        }
+    }
+
+    @Test @Config(shadows = PendingBind.class)
+    public void destroyingTheActivityBeforeBindingCompletesReconcilesItsEmptyService() {
+        Application app = RuntimeEnvironment.getApplication();
+        TermuxAppSharedProperties.init(app);
+        TermuxShellManager.init(app);
+        var serviceController = Robolectric.buildService(TermuxService.class).create();
+        try {
+            var shadow = Shadows.shadowOf(app);
+            TermuxService service = serviceController.get();
+            try (var controller = Robolectric.buildActivity(TermuxActivity.class).create()) {
+                Assert.assertNull(controller.get().getTermuxService());
+                Assert.assertSame(controller.get(), PendingBind.pending);
+                service.onStartCommand(shadow.getNextStartedService(), 0, 1);
+                Assert.assertFalse(Shadows.shadowOf(service).isStoppedBySelf());
+            }
+            Assert.assertNull(PendingBind.pending);
+            Intent reconcile = shadow.getNextStartedService();
+            Assert.assertEquals(TermuxService.ACTION_RECONCILE_IDLE, reconcile.getAction());
+            service.onStartCommand(reconcile, 0, 2);
+            Assert.assertTrue(Shadows.shadowOf(service).isStoppedBySelf());
+            Assert.assertTrue(Shadows.shadowOf(service).isForegroundStopped());
+        } finally {
+            serviceController.destroy();
         }
     }
 

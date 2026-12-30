@@ -259,6 +259,35 @@ public class FileReceiverHardeningTest {
         }
     }
 
+    @Test public void fileSharesApplyTheSamePrivateFileAndFifoChecksToStreamAndClipData() throws Exception {
+        Path outside = Files.createTempDirectory("termux-file-share-");
+        Path fifo = outside.resolve("pipe");
+        try (var controller = Robolectric.buildActivity(QueuedActivity.class).create()) {
+            var activity = controller.get();
+            // Sandbox equivalent of /data/data/com.termux/shared_prefs/com.termux_preferences.xml.
+            Path prefs = Files.createDirectories(activity.getDataDir().toPath().resolve("shared_prefs"));
+            Path secret = Files.writeString(prefs.resolve("com.termux_preferences.xml"), "<map/>");
+            activity.setIntent(share(Uri.fromFile(secret.toFile())));
+            controller.start().resume();
+            activity.runNextWorkerTask();
+            mainIdle();
+            assertTrue(Shadows.shadowOf(ShadowAlertDialog.getLatestAlertDialog()).getMessage().toString().contains("private Termux file"));
+
+            assertEquals(0, new ProcessBuilder("mkfifo", fifo.toString()).start().waitFor());
+            try (var open = FileChannel.open(fifo, java.nio.file.StandardOpenOption.READ, java.nio.file.StandardOpenOption.WRITE)) {
+                Intent clip = new Intent(Intent.ACTION_SEND).setType("application/octet-stream");
+                clip.setClipData(ClipData.newRawUri("pipe", Uri.fromFile(fifo.toFile())));
+                controller.pause().newIntent(clip).resume();
+                activity.runNextWorkerTask();
+                mainIdle();
+                assertTrue(Shadows.shadowOf(ShadowAlertDialog.getLatestAlertDialog()).getMessage().toString().contains("Not a regular file"));
+            }
+        } finally {
+            Files.deleteIfExists(fifo);
+            Files.delete(outside);
+        }
+    }
+
     @Test public void replacingTheIntentDuringAReadDoesNotPublishTheOldFile() throws Exception {
         var firstRead = new CountDownLatch(1);
         var resumeRead = new CountDownLatch(1);

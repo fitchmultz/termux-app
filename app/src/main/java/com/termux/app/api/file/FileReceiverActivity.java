@@ -82,7 +82,6 @@ public class FileReceiverActivity extends AppCompatActivity {
         final Intent intent = getIntent();
         final String action = intent.getAction();
         final String type = intent.getType();
-        final String scheme = intent.getScheme();
 
         if (Logger.getLogLevel() >= Logger.LOG_LEVEL_VERBOSE)
             Logger.logVerbose(LOG_TAG, "Intent Received:\n" + IntentUtils.getIntentString(intent));
@@ -96,7 +95,7 @@ public class FileReceiverActivity extends AppCompatActivity {
                 sharedUri = intent.getClipData().getItemAt(0).getUri();
 
             if (sharedUri != null) {
-                handleContentUri(sharedUri, sharedTitle);
+                handleIncomingUri(sharedUri, sharedTitle);
             } else if (sharedText != null) {
                 if (isSharedTextAnUrl(sharedText)) {
                     handleUrlAndFinish(sharedText);
@@ -117,31 +116,33 @@ public class FileReceiverActivity extends AppCompatActivity {
                 return;
             }
 
-            if (UriScheme.SCHEME_CONTENT.equals(scheme)) {
-                handleContentUri(dataUri, sharedTitle);
-            } else if (UriScheme.SCHEME_FILE.equals(scheme)) {
-                Logger.logVerbose(LOG_TAG, "uri: \"" + dataUri + "\", path: \"" + dataUri.getPath() + "\", fragment: \"" + dataUri.getFragment() + "\"");
+            handleIncomingUri(dataUri, sharedTitle);
+        }
+    }
 
-                // Get full path including fragment (anything after last "#")
-                String path = UriUtils.getUriFilePathWithFragment(dataUri);
-                if (DataUtils.isNullOrEmpty(path)) {
-                    showErrorDialogAndQuit("File path from data uri is null, empty or invalid.");
-                    return;
-                }
-
-                openReceivedFile(() -> {
-                    Path file = new File(path).toPath().toRealPath();
-                    if (!Files.isRegularFile(file, NOFOLLOW_LINKS)) throw new IOException("Not a regular file.");
-                    Path privateData = getDataDir().getCanonicalFile().toPath();
-                    Path deviceData = createDeviceProtectedStorageContext().getDataDir().getCanonicalFile().toPath();
-                    if ((file.startsWith(privateData) || file.startsWith(deviceData)) &&
-                        !file.startsWith(TermuxConstants.TERMUX_HOME_DIR.getCanonicalFile().toPath()))
-                        throw new IOException("Cannot receive a private Termux file outside $HOME.");
-                    return new IncomingFile(Files.newInputStream(file, NOFOLLOW_LINKS), new File(path).getName());
-                }, "Cannot open file: ");
-            } else {
-                showErrorDialogAndQuit("Unable to receive any file or URL.");
+    private void handleIncomingUri(Uri uri, String title) {
+        String scheme = uri.getScheme();
+        if (UriScheme.SCHEME_CONTENT.equals(scheme)) {
+            handleContentUri(uri, title);
+        } else if (UriScheme.SCHEME_FILE.equals(scheme)) {
+            String path = UriUtils.getUriFilePathWithFragment(uri);
+            if (DataUtils.isNullOrEmpty(path)) {
+                showErrorDialogAndQuit("File path from data uri is null, empty or invalid.");
+                return;
             }
+            openReceivedFile(() -> {
+                File incoming = new File(path);
+                Path file = incoming.toPath().toRealPath();
+                if (!Files.isRegularFile(file, NOFOLLOW_LINKS)) throw new IOException("Not a regular file.");
+                Path privateData = getDataDir().getCanonicalFile().toPath();
+                Path deviceData = createDeviceProtectedStorageContext().getDataDir().getCanonicalFile().toPath();
+                if ((file.startsWith(privateData) || file.startsWith(deviceData)) &&
+                    !file.startsWith(TermuxConstants.TERMUX_HOME_DIR.getCanonicalFile().toPath()))
+                    throw new IOException("Cannot receive a private Termux file outside $HOME.");
+                return new IncomingFile(Files.newInputStream(file, NOFOLLOW_LINKS), incoming.getName());
+            }, "Cannot open file: ");
+        } else {
+            showErrorDialogAndQuit("Unable to receive any file or URL.");
         }
     }
 

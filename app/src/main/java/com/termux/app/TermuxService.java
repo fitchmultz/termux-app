@@ -151,8 +151,9 @@ public final class TermuxService extends Service implements AppShell.AppShellCli
     private boolean mActivityBound;
 
     // The Activity starts us before binding so we survive when it leaves. Do not idle-stop
-    // this start in the interval before its bind arrives; a failed bind stops it explicitly.
+    // this start in the interval before its bind arrives. A failed or abandoned bind reconciles it.
     static final String EXTRA_ACTIVITY_START = "com.termux.ACTIVITY_START";
+    static final String ACTION_RECONCILE_IDLE = "com.termux.action.RECONCILE_IDLE";
 
     private static final String LOG_TAG = "TermuxService";
 
@@ -178,18 +179,22 @@ public final class TermuxService extends Service implements AppShell.AppShellCli
         Logger.logDebug(LOG_TAG, "onStartCommand");
         mLatestStartId = startId;
 
-        // A stopped service may still be bound when a new start arrives.
-        runStartForeground();
-
         if (intent != null && Logger.getLogLevel() >= Logger.LOG_LEVEL_VERBOSE)
             Logger.logVerboseExtended(LOG_TAG, "Intent Received:\n" + IntentUtils.getIntentString(intent));
         String action = intent == null ? null : intent.getAction();
+        if (ACTION_RECONCILE_IDLE.equals(action)) {
+            stopIfUnboundAndIdle();
+            return Service.START_NOT_STICKY;
+        }
+
+        // A stopped service may still be bound when a new start arrives.
+        runStartForeground();
         if (!TERMUX_SERVICE.ACTION_STOP_SERVICE.equals(action)) cancelUserStop();
 
         if (action == null) {
             if (!mActivityBound && (intent == null || !intent.getBooleanExtra(EXTRA_ACTIVITY_START, false))) {
                 mHandler.post(() -> {
-                    if (!mActivityBound && mLatestStartId == startId) updateNotification();
+                    if (mLatestStartId == startId) stopIfUnboundAndIdle();
                 });
             }
         } else {
@@ -270,8 +275,17 @@ public final class TermuxService extends Service implements AppShell.AppShellCli
         if (mTermuxTerminalSessionActivityClient != null)
             unsetTermuxTerminalSessionClient();
         mActivityBound = false;
-        updateNotification();
+        stopIfUnboundAndIdle();
         return true;
+    }
+
+    private void stopIfUnboundAndIdle() {
+        if (mStopRequest == StopRequest.DESTROYED || mActivityBound || mWakeLocks != null || mPendingFileResults != 0 ||
+            !mShellManager.mTermuxSessions.isEmpty() || !mShellManager.mTermuxTasks.isEmpty() ||
+            !mShellManager.mPendingPluginExecutionCommands.isEmpty()) return;
+
+        // Even with no foreground notification left, a reconcile intent is a new service start.
+        if (requestStopService(false) && mStopRequest != StopRequest.USER) mStopRequest = StopRequest.NOTHING_LEFT;
     }
 
     /** Make service run in foreground mode. */
