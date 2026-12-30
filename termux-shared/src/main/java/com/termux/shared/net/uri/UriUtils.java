@@ -91,16 +91,6 @@ public class UriUtils {
     }
 
     /**
-     * Content URIs require a provider authority; call {@link #getContentUri(String, String)}.
-     *
-     * @param path The path for the {@link Uri}.
-     * @return Never returns; always throws {@link IllegalArgumentException}.
-     */
-    public static Uri getContentUri(@NonNull String path) {
-        throw new IllegalArgumentException("Content URI requires a non-empty authority; use getContentUri(authority, path)");
-    }
-
-    /**
      * Get {@link UriScheme#SCHEME_CONTENT} {@link Uri} for path.
      *
      * @param authority The non-empty authority for the {@link Uri}.

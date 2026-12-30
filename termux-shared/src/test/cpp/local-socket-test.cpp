@@ -222,7 +222,8 @@ static void closeWakesBlockedAccept() {
     if (!stopped) {
         // Let the baseline's leaked accept finish, so a failing test leaves no blocked worker.
         int client = socket(AF_UNIX, SOCK_STREAM, 0);
-        socklen_t exactLen = static_cast<socklen_t>(offsetof(sockaddr_un, sun_path) + name.size() + 1);
+        socklen_t exactLen =
+            static_cast<socklen_t>(offsetof(sockaddr_un, sun_path) + name.size() + 1);
         assert(connect(client, reinterpret_cast<sockaddr *>(&address), exactLen) == 0);
         close(client);
     }
@@ -407,8 +408,9 @@ static void filesystemSocketNulLengthAndPostBindUnlink() {
     std::string withEmbeddedNul = nulPrefix;
     withEmbeddedNul.push_back('\0');
     withEmbeddedNul.append("tail");
-    ByteArray nulPath{{reinterpret_cast<const jbyte *>(withEmbeddedNul.data()),
-                       reinterpret_cast<const jbyte *>(withEmbeddedNul.data()) + withEmbeddedNul.size()}};
+    ByteArray nulPath{
+        {reinterpret_cast<const jbyte *>(withEmbeddedNul.data()),
+         reinterpret_cast<const jbyte *>(withEmbeddedNul.data()) + withEmbeddedNul.size()}};
     Java_com_termux_shared_net_socket_local_LocalSocketManager_createServerSocketNative(
         &env, nullptr, nullptr, reinterpret_cast<jbyteArray>(&nulPath), 4);
     assert(result.retval == -1);
@@ -430,8 +432,9 @@ static void filesystemSocketNulLengthAndPostBindUnlink() {
     ByteArray fsPath{{reinterpret_cast<const jbyte *>(fsSock.data()),
                       reinterpret_cast<const jbyte *>(fsSock.data()) + fsSock.size()}};
     failNewObject = true;
-    jobject nullResult = Java_com_termux_shared_net_socket_local_LocalSocketManager_createServerSocketNative(
-        &env, nullptr, nullptr, reinterpret_cast<jbyteArray>(&fsPath), 4);
+    jobject nullResult =
+        Java_com_termux_shared_net_socket_local_LocalSocketManager_createServerSocketNative(
+            &env, nullptr, nullptr, reinterpret_cast<jbyteArray>(&fsPath), 4);
     failNewObject = false;
     assert(nullResult == nullptr);
     assert(access(fsSock.c_str(), F_OK) == -1 && errno == ENOENT);
@@ -450,7 +453,8 @@ static void filesystemSocketNulLengthAndPostBindUnlink() {
 
     close(boundFd);
     unlink(fsSock.c_str());
-    std::cout << "PASS filesystem socket embedded NUL, 107-byte limit, and post-bind unlink guard\n";
+    std::cout
+        << "PASS filesystem socket embedded NUL, 107-byte limit, and post-bind unlink guard\n";
 }
 
 static void deadlinePollsBlockingReadAndReportsPartialProgress() {
@@ -465,11 +469,13 @@ static void deadlinePollsBlockingReadAndReportsPartialProgress() {
         &env, nullptr, nullptr, sockets[0], reinterpret_cast<jbyteArray>(&emptyBuf), 0, 4,
         currentTimeMs() + 50, JNI_FALSE);
     auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
-        std::chrono::steady_clock::now() - start).count();
+                         std::chrono::steady_clock::now() - start)
+                         .count();
     assert(result.retval == -1 && result.data == 0 && emptyBuf.releaseMode == 0);
     assert(elapsedMs >= 30 && elapsedMs < 2000);
 
-    // Partial read followed by deadline timeout must report bytesRead in intData and preserve bytes.
+    // Partial read followed by deadline timeout must report bytesRead in intData and preserve
+    // bytes.
     assert(write(sockets[1], "ABC", 3) == 3);
     ByteArray partialBuf{std::vector<jbyte>(8, 0)};
     Java_com_termux_shared_net_socket_local_LocalSocketManager_readNative(
@@ -480,7 +486,8 @@ static void deadlinePollsBlockingReadAndReportsPartialProgress() {
 
     close(sockets[0]);
     close(sockets[1]);
-    std::cout << "PASS readNative enforces blocking deadline via poll() and reports partial bytesRead\n";
+    std::cout
+        << "PASS readNative enforces blocking deadline via poll() and reports partial bytesRead\n";
 }
 
 static void deadlinePollsBlockingSendAndReportsPartialProgress() {
@@ -499,14 +506,16 @@ static void deadlinePollsBlockingSendAndReportsPartialProgress() {
         &env, nullptr, nullptr, sockets[1], reinterpret_cast<jbyteArray>(&payload), 0, kLargeSize,
         currentTimeMs() + 60);
     auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
-        std::chrono::steady_clock::now() - start).count();
+                         std::chrono::steady_clock::now() - start)
+                         .count();
     assert(result.retval == -1 && payload.releaseMode == JNI_ABORT);
     assert(result.data > 0 && result.data < kLargeSize);
     assert(elapsedMs >= 30 && elapsedMs < 2000);
 
     close(sockets[0]);
     close(sockets[1]);
-    std::cout << "PASS sendNative enforces blocking deadline via poll() and reports partial bytesSent\n";
+    std::cout
+        << "PASS sendNative enforces blocking deadline via poll() and reports partial bytesSent\n";
 }
 
 int main(int argc, char **argv) {

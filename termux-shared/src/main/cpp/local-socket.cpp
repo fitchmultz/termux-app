@@ -764,6 +764,7 @@ Java_com_termux_shared_net_socket_local_LocalSocketManager_readNative(JNIEnv *en
     jbyte* current = data.get() + offset;
     int bytesRead = 0;
     while (bytesRead < bytes) {
+        bool deadlinePolled = false;
         if (deadline > 0) {
             int pollErrno = 0;
             DeadlineWaitStatus status = wait_until_deadline(fd, POLLIN, deadline, &pollErrno);
@@ -785,13 +786,18 @@ Java_com_termux_shared_net_socket_local_LocalSocketManager_readNative(JNIEnv *en
                 log_warn(get_title_and_message(env, logTitle,
                                                "readNative(): Deadline \"" + to_string(deadline) +
                                                "\" timeout will not work since failed to get current time"));
+            } else {
+                deadlinePolled = true;
             }
         }
 
-        // Read data from socket
-        ssize_t ret = read(fd, current, static_cast<size_t>(bytes - bytesRead));
+        // Read data from socket; avoid blocking past the polled window when a deadline is active.
+        ssize_t ret = deadlinePolled
+                          ? recv(fd, current, static_cast<size_t>(bytes - bytesRead), MSG_DONTWAIT)
+                          : read(fd, current, static_cast<size_t>(bytes - bytesRead));
         if (ret == -1) {
             if (errno == EINTR) continue;
+            if (deadlinePolled && (errno == EAGAIN || errno == EWOULDBLOCK)) continue;
             int errnoBackup = errno;
             data.reset();
             if (checkJniException(env)) return NULL;

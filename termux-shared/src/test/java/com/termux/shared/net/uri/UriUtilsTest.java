@@ -53,7 +53,6 @@ public class UriUtilsTest {
 
     @Test
     public void getContentUriRequiresNonEmptyAuthority() {
-        assertThrows(IllegalArgumentException.class, () -> UriUtils.getContentUri("/tmp/x"));
         assertThrows(IllegalArgumentException.class, () -> UriUtils.getContentUri("", "/tmp/x"));
         assertThrows(IllegalArgumentException.class, () -> UriUtils.getContentUri(null, "/tmp/x"));
 
