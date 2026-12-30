@@ -193,5 +193,9 @@ public class TermuxCrashUtilsTest {
             nullMsgSummary.contains("NullPointerException"));
         assertFalse("Must not report older crash message, got: " + nullMsgSummary,
             nullMsgSummary.contains("CRASH_B_LATEST_MESSAGE"));
+
+        // Non-CrashHandler reports containing a Markdown horizontal rule must not jump to a trailer.
+        assertEquals("Real error",
+            TermuxCrashUtils.deriveNotificationSummary("## Setup Error\n\nReal error\n\n---\n\nTrailer", "Title"));
     }
 }

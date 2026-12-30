@@ -544,27 +544,13 @@ public class TermuxCrashUtils implements CrashHandler.CrashHandlerClient {
 
     private static int findLatestCrashStartLine(String[] lines) {
         int lastCrashDetailsHeading = -1;
-        int lastHorizontalRule = -1;
         for (int i = 0; i < lines.length; i++) {
             String trimmed = lines[i].trim();
             if (trimmed.startsWith("#") && "Crash Details".equalsIgnoreCase(cleanMarkdownLine(trimmed))) {
                 lastCrashDetailsHeading = i;
-            } else if (trimmed.matches("^[-*_]{3,}$")) {
-                lastHorizontalRule = i;
             }
         }
-        if (lastCrashDetailsHeading >= 0) {
-            return lastCrashDetailsHeading;
-        }
-        if (lastHorizontalRule >= 0) {
-            for (int i = lastHorizontalRule + 1; i < lines.length; i++) {
-                String trimmed = lines[i].trim();
-                if (!trimmed.isEmpty() && !isMarkdownDecorationLine(trimmed)) {
-                    return lastHorizontalRule + 1;
-                }
-            }
-        }
-        return 0;
+        return lastCrashDetailsHeading >= 0 ? lastCrashDetailsHeading : 0;
     }
 
     @Nullable
