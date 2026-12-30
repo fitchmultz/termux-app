@@ -32,12 +32,10 @@ import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.PosixFilePermission;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
-import java.util.concurrent.atomic.AtomicLong;
 
 public class StorageGetAPI {
 
@@ -78,8 +76,7 @@ public class StorageGetAPI {
 
         private static final int OPEN_DOCUMENT_REQUEST_CODE = 42;
         private static final String STATE_OUTPUT_FILE = "output_file";
-        private static final String STATE_COPY_ID = "copy_id";
-        private static final long NO_COPY_ID = -1L;
+        private static final String STATE_COPYING = "copying";
         private static final Set<PosixFilePermission> DEFAULT_NEW_FILE_PERMISSIONS =
             PosixFilePermissions.fromString("rw-r--r--");
         private static final ExecutorService COPY_EXECUTOR = Executors.newSingleThreadExecutor(r -> {
@@ -87,10 +84,8 @@ public class StorageGetAPI {
             thread.setDaemon(true);
             return thread;
         });
-        private static final AtomicLong NEXT_COPY_ID = new AtomicLong(0);
-        static final ConcurrentHashMap<Long, CopyState> ACTIVE_COPIES = new ConcurrentHashMap<>();
 
-        static final class CopyState {
+        private static final class CopyState {
             boolean completed;
             WeakReference<StorageActivity> currentActivity;
 
@@ -100,7 +95,7 @@ public class StorageGetAPI {
         }
 
         private String outputFile;
-        private long activeCopyId = NO_COPY_ID;
+        private CopyState activeCopy;
 
         private static final String LOG_TAG = "StorageActivity";
 
@@ -135,31 +130,34 @@ public class StorageGetAPI {
 
                 startActivityForResult(intent, OPEN_DOCUMENT_REQUEST_CODE);
             } else {
-                long savedCopyId = savedInstanceState.getLong(STATE_COPY_ID, NO_COPY_ID);
-                if (savedCopyId != NO_COPY_ID) {
-                    reattachInFlightCopy(savedCopyId);
+                @SuppressWarnings("deprecation")
+                Object retained = getLastNonConfigurationInstance();
+                if (retained instanceof CopyState) {
+                    reattachInFlightCopy((CopyState) retained);
+                } else if (savedInstanceState.getBoolean(STATE_COPYING, false)) {
+                    finish();
                 }
             }
         }
 
-        private void reattachInFlightCopy(long copyId) {
-            CopyState state = ACTIVE_COPIES.get(copyId);
-            if (state == null) {
-                finish();
-                return;
-            }
+        private void reattachInFlightCopy(CopyState state) {
             boolean alreadyCompleted;
             synchronized (state) {
                 alreadyCompleted = state.completed;
                 if (!alreadyCompleted) {
                     state.currentActivity = new WeakReference<>(this);
-                    activeCopyId = copyId;
+                    activeCopy = state;
                 }
             }
             if (alreadyCompleted) {
-                ACTIVE_COPIES.remove(copyId, state);
                 finish();
             }
+        }
+
+        @Override
+        @SuppressWarnings("deprecation")
+        public Object onRetainNonConfigurationInstance() {
+            return activeCopy;
         }
 
         @Override
@@ -168,8 +166,8 @@ public class StorageGetAPI {
             if (outputFile != null) {
                 outState.putString(STATE_OUTPUT_FILE, outputFile);
             }
-            if (activeCopyId != NO_COPY_ID) {
-                outState.putLong(STATE_COPY_ID, activeCopyId);
+            if (activeCopy != null) {
+                outState.putBoolean(STATE_COPYING, true);
             }
         }
 
@@ -190,10 +188,8 @@ public class StorageGetAPI {
                 final String targetFile = outputFile;
                 if (data != null && targetFile != null && !targetFile.isEmpty()) {
                     final Context appContext = getApplicationContext();
-                    final long copyId = NEXT_COPY_ID.incrementAndGet();
                     final CopyState copyState = new CopyState(this);
-                    ACTIVE_COPIES.put(copyId, copyState);
-                    activeCopyId = copyId;
+                    activeCopy = copyState;
                     final Handler mainHandler = new Handler(Looper.getMainLooper());
                     boolean scheduled = false;
                     try {
@@ -208,12 +204,11 @@ public class StorageGetAPI {
                                         ? copyState.currentActivity.get() : null;
                                     copyState.currentActivity = null;
                                 }
-                                ACTIVE_COPIES.remove(copyId, copyState);
                                 mainHandler.post(() -> {
                                     if (activityToFinish != null
                                             && !activityToFinish.isFinishing()
                                             && !activityToFinish.isDestroyed()) {
-                                        activityToFinish.activeCopyId = NO_COPY_ID;
+                                        activityToFinish.activeCopy = null;
                                         activityToFinish.finish();
                                     }
                                 });
@@ -225,8 +220,7 @@ public class StorageGetAPI {
                         Logger.logStackTraceWithMessage(LOG_TAG, "Failed to schedule copy of " + data + " to " + targetFile, e);
                     } finally {
                         if (!scheduled) {
-                            ACTIVE_COPIES.remove(copyId, copyState);
-                            activeCopyId = NO_COPY_ID;
+                            activeCopy = null;
                         }
                     }
                 }

@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.app.Application;
 import android.app.WallpaperManager;
 import android.content.Intent;
+import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Rect;
@@ -147,7 +148,6 @@ public class StorageAndWallpaperApiTest {
                 testExecutor.shutdownNow();
                 testExecutor = null;
             }
-            StorageGetAPI.StorageActivity.ACTIVE_COPIES.clear();
             ranOnMainThread.set(true);
             copyEnteredLatch = null;
             copyProceedGate = null;
@@ -583,7 +583,8 @@ public class StorageAndWallpaperApiTest {
 
     @Test
     public void storageActivityReconnectsRecreatedInstanceToInFlightCopyAndFinishesWhenCompleted() throws Exception {
-        // Case 1: Activity is recreated mid-copy -> replacement stays alive until copy completes, then finishes.
+        // Case 1: Configuration-change recreation mid-copy retains CopyState -> replacement stays alive until copy
+        // completes, then finishes.
         File targetMidCopy = new File(tempFolder.getRoot(), "recreated-mid-copy.txt");
         Uri uriMidCopy = Uri.parse("content://com.termux.api.test.storage/recreated-mid-copy");
         byte[] payloadMidCopy = "copied-across-recreation".getBytes(StandardCharsets.UTF_8);
@@ -597,24 +598,22 @@ public class StorageAndWallpaperApiTest {
         TestableStorageActivity.copyFinishedLatch = copyDone;
 
         Intent launch = new Intent().putExtra(STORAGE_FILE_EXTRA, targetMidCopy.getAbsolutePath());
-        ActivityController<TestableStorageActivity> originalController =
+        ActivityController<TestableStorageActivity> controller =
             Robolectric.buildActivity(TestableStorageActivity.class, launch);
-        TestableStorageActivity original = originalController.create().resume().get();
+        TestableStorageActivity original = controller.setup().get();
         assertNotNull("Original activity must launch picker once",
             shadowOf(original).getNextStartedActivityForResult());
         original.onActivityResult(42, Activity.RESULT_OK, new Intent().setData(uriMidCopy));
 
         assertTrue("Copy must enter background executor", copyEntered.await(3, TimeUnit.SECONDS));
         assertFalse(original.isFinishing());
-        assertEquals(1, StorageGetAPI.StorageActivity.ACTIVE_COPIES.size());
 
-        // Simulate unhandled configuration change destroying original activity while copy is still in flight.
-        Bundle savedState = new Bundle();
-        originalController.saveInstanceState(savedState).destroy();
-
-        ActivityController<TestableStorageActivity> recreatedController =
-            Robolectric.buildActivity(TestableStorageActivity.class, new Intent());
-        TestableStorageActivity recreated = recreatedController.create(savedState).resume().get();
+        // Trigger an unhandled configuration change (e.g. locale/density) while copy is still in flight.
+        Configuration updatedConfig = new Configuration(original.getResources().getConfiguration());
+        updatedConfig.fontScale += 0.25f;
+        controller.configurationChange(updatedConfig);
+        TestableStorageActivity recreated = controller.get();
+        assertNotSame("Configuration change must create a replacement StorageActivity instance", original, recreated);
         assertNull("Recreated activity must NOT relaunch picker",
             shadowOf(recreated).getNextStartedActivityForResult());
         assertFalse("Replacement activity must stay alive while in-flight copy is still running",
@@ -625,11 +624,10 @@ public class StorageAndWallpaperApiTest {
         shadowOf(Looper.getMainLooper()).idle();
 
         assertTrue("Replacement activity must finish once in-flight copy completes", recreated.isFinishing());
-        assertTrue("Active copy map entry must be removed after completion",
-            StorageGetAPI.StorageActivity.ACTIVE_COPIES.isEmpty());
         assertEquals("copied-across-recreation", Files.readString(targetMidCopy.toPath()));
 
-        // Case 2: Activity is recreated AFTER the in-flight copy already completed -> replacement finishes immediately.
+        // Case 2: Configuration-change recreation after copy already completed (before main-thread finish runs) ->
+        // replacement receives completed retained CopyState and finishes immediately in onCreate.
         File targetAfterCopy = new File(tempFolder.getRoot(), "recreated-after-copy.txt");
         Uri uriAfterCopy = Uri.parse("content://com.termux.api.test.storage/recreated-after-copy");
         byte[] payloadAfterCopy = "completed-before-recreation".getBytes(StandardCharsets.UTF_8);
@@ -643,31 +641,67 @@ public class StorageAndWallpaperApiTest {
         TestableStorageActivity.copyFinishedLatch = copyDone2;
 
         Intent launch2 = new Intent().putExtra(STORAGE_FILE_EXTRA, targetAfterCopy.getAbsolutePath());
-        ActivityController<TestableStorageActivity> originalController2 =
+        ActivityController<TestableStorageActivity> controller2 =
             Robolectric.buildActivity(TestableStorageActivity.class, launch2);
-        TestableStorageActivity original2 = originalController2.create().resume().get();
+        TestableStorageActivity original2 = controller2.setup().get();
         assertNotNull("Original activity must launch picker once",
             shadowOf(original2).getNextStartedActivityForResult());
         original2.onActivityResult(42, Activity.RESULT_OK, new Intent().setData(uriAfterCopy));
 
         assertTrue(copyEntered2.await(3, TimeUnit.SECONDS));
-        Bundle savedState2 = new Bundle();
-        originalController2.saveInstanceState(savedState2).destroy();
-
-        // Let the copy finish completely BEFORE the replacement activity is created.
+        // Let the background copy complete before configurationChange runs (without draining main looper yet).
         copyProceed2.countDown();
         assertTrue(copyDone2.await(3, TimeUnit.SECONDS));
-        shadowOf(Looper.getMainLooper()).idle();
 
-        ActivityController<TestableStorageActivity> recreatedController2 =
-            Robolectric.buildActivity(TestableStorageActivity.class, new Intent());
-        TestableStorageActivity recreatedAfterComplete = recreatedController2.create(savedState2).get();
-        assertTrue("Replacement activity recreated after copy completion must finish immediately in onCreate",
+        Configuration updatedConfig2 = new Configuration(original2.getResources().getConfiguration());
+        updatedConfig2.fontScale += 0.25f;
+        controller2.configurationChange(updatedConfig2);
+        TestableStorageActivity recreatedAfterComplete = controller2.get();
+        assertNotSame(original2, recreatedAfterComplete);
+        assertTrue("Replacement activity recreated with completed CopyState must finish immediately in onCreate",
             recreatedAfterComplete.isFinishing());
         assertNull("Replacement activity must NOT relaunch picker",
             shadowOf(recreatedAfterComplete).getNextStartedActivityForResult());
-        assertTrue("Active copy map must remain empty", StorageGetAPI.StorageActivity.ACTIVE_COPIES.isEmpty());
         assertEquals("completed-before-recreation", Files.readString(targetAfterCopy.toPath()));
+
+        // Case 3: Process death recreation (savedInstanceState has copying=true, getLastNonConfigurationInstance() is
+        // null) -> replacement finishes immediately in onCreate without relaunching picker.
+        File targetProcessDeath = new File(tempFolder.getRoot(), "recreated-process-death.txt");
+        Uri uriProcessDeath = Uri.parse("content://com.termux.api.test.storage/recreated-process-death");
+        byte[] payloadProcessDeath = "process-death-payload".getBytes(StandardCharsets.UTF_8);
+        shadowOf(app.getContentResolver()).registerInputStream(
+            uriProcessDeath, new ByteArrayInputStream(payloadProcessDeath));
+
+        CountDownLatch copyEntered3 = new CountDownLatch(1);
+        CountDownLatch copyProceed3 = new CountDownLatch(1);
+        CountDownLatch copyDone3 = new CountDownLatch(1);
+        TestableStorageActivity.copyEnteredLatch = copyEntered3;
+        TestableStorageActivity.copyProceedGate = copyProceed3;
+        TestableStorageActivity.copyFinishedLatch = copyDone3;
+
+        Intent launch3 = new Intent().putExtra(STORAGE_FILE_EXTRA, targetProcessDeath.getAbsolutePath());
+        ActivityController<TestableStorageActivity> controller3 =
+            Robolectric.buildActivity(TestableStorageActivity.class, launch3);
+        TestableStorageActivity original3 = controller3.create().resume().get();
+        assertNotNull("Original activity must launch picker once",
+            shadowOf(original3).getNextStartedActivityForResult());
+        original3.onActivityResult(42, Activity.RESULT_OK, new Intent().setData(uriProcessDeath));
+
+        assertTrue(copyEntered3.await(3, TimeUnit.SECONDS));
+        Bundle savedState3 = new Bundle();
+        controller3.saveInstanceState(savedState3).destroy();
+        copyProceed3.countDown();
+        assertTrue(copyDone3.await(3, TimeUnit.SECONDS));
+        shadowOf(Looper.getMainLooper()).idle();
+
+        // Fresh ActivityController simulates process death where no non-configuration instance is retained.
+        ActivityController<TestableStorageActivity> processDeathController =
+            Robolectric.buildActivity(TestableStorageActivity.class, new Intent());
+        TestableStorageActivity recreatedAfterProcessDeath = processDeathController.create(savedState3).get();
+        assertTrue("Activity restored after process death while copying must finish immediately in onCreate",
+            recreatedAfterProcessDeath.isFinishing());
+        assertNull("Activity restored after process death must NOT relaunch picker",
+            shadowOf(recreatedAfterProcessDeath).getNextStartedActivityForResult());
     }
 
     // -------------------------------------------------------------------------
