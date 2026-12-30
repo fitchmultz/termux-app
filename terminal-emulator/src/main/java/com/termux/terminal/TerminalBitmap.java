@@ -78,9 +78,18 @@ public class TerminalBitmap {
     }
 
     private static boolean isBitmapSizeValid(long width, long height, int pixelBytes) {
-        return width > 0 && height > 0 &&
+        return width > 0 && height > 0 && pixelBytes > 0 &&
             width <= MAX_BITMAP_DIMENSION && height <= MAX_BITMAP_DIMENSION &&
             width * height * pixelBytes <= MAX_BITMAP_SIZE;
+    }
+
+    /** Peak bytes/pixel during decode + conversion to ARGB_8888 when native output is not 4 Bpp. */
+    static int decodeBudgetPixelBytes(int pixelBytes) {
+        return pixelBytes == 4 ? 4 : pixelBytes + 4;
+    }
+
+    static boolean isDecodeSizeValid(long width, long height, int pixelBytes) {
+        return isBitmapSizeValid(width, height, decodeBudgetPixelBytes(pixelBytes));
     }
 
     private static boolean isBitmapValid(Bitmap bitmap) {
@@ -107,9 +116,42 @@ public class TerminalBitmap {
         return bounds;
     }
 
-    private static int decodedPixelBytes(BitmapFactory.Options bounds) {
-        // The native decoder may select half-float pixels even with ARGB_8888 preferred.
-        return bounds.outConfig == Bitmap.Config.RGBA_F16 ? 8 : 4;
+    static int decodedPixelBytes(BitmapFactory.Options bounds) {
+        // The native decoder may select half-float pixels even with ARGB_8888 preferred,
+        // and unknown/HDR codecs may leave outConfig null during inJustDecodeBounds.
+        return bounds == null || bounds.outConfig == null || bounds.outConfig == Bitmap.Config.RGBA_F16 ? 8 : 4;
+    }
+
+    static long[] computeAspectRatioSize(int imageWidth, int imageHeight, int width, int height) {
+        boolean widthLimited = height <= 0 ||
+            (width > 0 && (long) width * imageHeight <= (long) height * imageWidth);
+        if (widthLimited) {
+            long scaledHeight = Math.round((double) width * imageHeight / imageWidth);
+            return new long[] {width, Math.max(1L, Math.min(MAX_BITMAP_DIMENSION, scaledHeight))};
+        }
+        long scaledWidth = Math.round((double) height * imageWidth / imageHeight);
+        return new long[] {Math.max(1L, Math.min(MAX_BITMAP_DIMENSION, scaledWidth)), height};
+    }
+
+    static Bitmap convertToArgb8888(Bitmap decoded) {
+        if (decoded == null || decoded.isRecycled()) return null;
+        if (decoded.getConfig() == Bitmap.Config.ARGB_8888) return decoded;
+        Bitmap copy = decoded.copy(Bitmap.Config.ARGB_8888, false);
+        if (copy != null) {
+            if (isBitmapValid(copy)) return copy;
+            copy.recycle();
+            return null;
+        }
+        if (decoded.getConfig() == Bitmap.Config.HARDWARE) return null;
+        Bitmap canvasBitmap = allocateBitmap(decoded.getWidth(), decoded.getHeight());
+        if (canvasBitmap == null) return null;
+        try {
+            new Canvas(canvasBitmap).drawBitmap(decoded, 0, 0, null);
+            return canvasBitmap;
+        } catch (RuntimeException | OutOfMemoryError e) {
+            canvasBitmap.recycle();
+            throw e;
+        }
     }
 
     private static Bitmap decodeNative(byte[] data, int sample) {
@@ -205,10 +247,9 @@ public class TerminalBitmap {
             long newWidth = width > 0 ? width : imageWidth;
             long newHeight = height > 0 ? height : imageHeight;
             if (shouldPreserveAspectRatio && (width > 0 || height > 0)) {
-                double factor = Math.min(width > 0 ? (double) width / imageWidth : Double.POSITIVE_INFINITY,
-                    height > 0 ? (double) height / imageHeight : Double.POSITIVE_INFINITY);
-                newWidth = Math.max(1L, (long) (factor * imageWidth));
-                newHeight = Math.max(1L, (long) (factor * imageHeight));
+                long[] scaled = computeAspectRatioSize(imageWidth, imageHeight, width, height);
+                newWidth = scaled[0];
+                newHeight = scaled[1];
             }
 
             // Preflight both the requested size and the padded terminal size, before decoding.
@@ -240,13 +281,13 @@ public class TerminalBitmap {
             // A source just above a sample boundary may otherwise need four times the
             // target memory. Prefer a slightly lower-resolution decode to rejecting a
             // useful bounded request, then draw it at the requested output resolution.
-            int pixelBytes = decodedPixelBytes(bounds);
-            while (!isBitmapSizeValid(decodedWidth, decodedHeight, pixelBytes) && sample <= Integer.MAX_VALUE / 2) {
+            int pixelBytes = chafaTiff != null ? 4 : decodedPixelBytes(bounds);
+            while (!isDecodeSizeValid(decodedWidth, decodedHeight, pixelBytes) && sample <= Integer.MAX_VALUE / 2) {
                 sample *= 2;
                 decodedWidth = ((long) imageWidth + sample - 1) / sample;
                 decodedHeight = ((long) imageHeight + sample - 1) / sample;
             }
-            if (!isBitmapSizeValid(decodedWidth, decodedHeight, pixelBytes)) {
+            if (!isDecodeSizeValid(decodedWidth, decodedHeight, pixelBytes)) {
                 throw new IllegalArgumentException("Decoded image dimensions exceed draw limits");
             }
 
@@ -305,22 +346,22 @@ public class TerminalBitmap {
             for (int i = 0; i < signature.length; i++) if (image[i] != signature[i]) return null;
             BitmapFactory.Options bounds = readBitmapBounds(image);
             // Kitty source coordinates are native pixel coordinates, so do not downsample.
-            if (!isBitmapSizeValid(bounds.outWidth, bounds.outHeight, decodedPixelBytes(bounds))) return null;
+            if (!isDecodeSizeValid(bounds.outWidth, bounds.outHeight, decodedPixelBytes(bounds))) return null;
             Bitmap decoded = decodeNative(image, 1);
             Bitmap result = null;
             try {
                 if (!isBitmapValid(decoded) || decoded.getWidth() != bounds.outWidth ||
                     decoded.getHeight() != bounds.outHeight) return null;
-                result = decoded.getConfig() == Bitmap.Config.ARGB_8888
-                    ? decoded : decoded.copy(Bitmap.Config.ARGB_8888, false);
+                result = convertToArgb8888(decoded);
                 return result;
             } finally {
                 if (decoded != null && decoded != result) decoded.recycle();
             }
         }
-        int width = command.pixelWidth, height = command.pixelHeight, channels = command.format / 8;
-        if (!isBitmapSizeValid(width, height) || (long) width * height * channels != image.length) return null;
-        return decodeRgbPixels(image, 0, width, height, channels, 1);
+        int channels = command.format / 8;
+        if (!isBitmapSizeValid(command.pixelWidth, command.pixelHeight) ||
+            command.pixelWidth * command.pixelHeight * channels != image.length) return null;
+        return decodeRgbPixels(image, 0, (int) command.pixelWidth, (int) command.pixelHeight, channels, 1);
     }
 
     /** Decode a validated packed RGB(A) span, sampling directly into bounded output strips. */
@@ -355,6 +396,47 @@ public class TerminalBitmap {
         }
     }
 
+    record KittyCrop(int left, int top, int right, int bottom) {
+        int width() { return right - left; }
+        int height() { return bottom - top; }
+        boolean isFullSource(int sourceWidth, int sourceHeight) {
+            return left == 0 && top == 0 && right == sourceWidth && bottom == sourceHeight;
+        }
+    }
+
+    static boolean isKittyPlacementOriginValid(TerminalBuffer buffer, KittyImage command, int x, int y) {
+        return buffer != null && command != null && x >= 0 && y >= 0 &&
+            x < buffer.getImageRightMargin() &&
+            (y < buffer.getImageBottomMargin() || (!command.noMove && buffer.canScrollImage()));
+    }
+
+    static KittyCrop computeKittyCrop(int sourceWidth, int sourceHeight, KittyImage command) {
+        if (command == null || sourceWidth <= 0 || sourceHeight <= 0 ||
+            command.sourceX < 0 || command.sourceY < 0 ||
+            command.sourceWidth < 0 || command.sourceHeight < 0 ||
+            command.sourceX >= sourceWidth || command.sourceY >= sourceHeight) {
+            return null;
+        }
+        int left = (int) command.sourceX;
+        int top = (int) command.sourceY;
+        long requestedWidth = command.sourceWidth > 0 ? command.sourceWidth : sourceWidth;
+        long requestedHeight = command.sourceHeight > 0 ? command.sourceHeight : sourceHeight;
+        int cropWidth = (int) Math.min(sourceWidth - left, requestedWidth);
+        int cropHeight = (int) Math.min(sourceHeight - top, requestedHeight);
+        if (cropWidth <= 0 || cropHeight <= 0) return null;
+        return new KittyCrop(left, top, left + cropWidth, top + cropHeight);
+    }
+
+    static boolean canReuseKittySource(Bitmap.Config config, KittyCrop crop,
+                                       int sourceWidth, int sourceHeight,
+                                       long width, long height,
+                                       long paddedWidth, long paddedHeight) {
+        return config == Bitmap.Config.ARGB_8888 &&
+            crop.isFullSource(sourceWidth, sourceHeight) &&
+            width == paddedWidth && paddedWidth == sourceWidth &&
+            height == paddedHeight && paddedHeight == sourceHeight;
+    }
+
     /**
      * Prepare crop/scale/padding entirely before publication. Dimensions come from decoded pixels,
      * not client s/v declarations. All requested and padded geometry is checked BEFORE allocation;
@@ -362,14 +444,13 @@ public class TerminalBitmap {
      */
     static Bitmap prepareKitty(TerminalBuffer buffer, Bitmap source, KittyImage command,
                                int x, int y, int cellWidth, int cellHeight) {
-        if (!isBitmapValid(source) || cellWidth <= 0 || cellHeight <= 0) return null;
-        int left = command.sourceX, top = command.sourceY;
-        int right = (int) Math.min(source.getWidth(), (long) left +
-            (command.sourceWidth > 0 ? command.sourceWidth : source.getWidth()));
-        int bottom = (int) Math.min(source.getHeight(), (long) top +
-            (command.sourceHeight > 0 ? command.sourceHeight : source.getHeight()));
-        if (left >= right || top >= bottom) return null;
-        int cropWidth = right - left, cropHeight = bottom - top;
+        if (!isKittyPlacementOriginValid(buffer, command, x, y) ||
+            !isBitmapValid(source) || cellWidth <= 0 || cellHeight <= 0) return null;
+        int sourceWidth = source.getWidth(), sourceHeight = source.getHeight();
+        KittyCrop crop = computeKittyCrop(sourceWidth, sourceHeight, command);
+        if (crop == null) return null;
+        int left = crop.left(), top = crop.top();
+        int cropWidth = crop.width(), cropHeight = crop.height();
         long width = command.columns > 0 ? (long) command.columns * cellWidth : cropWidth;
         long height = command.rows > 0 ? (long) command.rows * cellHeight : cropHeight;
         if (command.columns > 0 && command.rows == 0)
@@ -386,6 +467,10 @@ public class TerminalBitmap {
             paddedHeight = Math.min(paddedHeight, (long) (buffer.getImageBottomMargin() - y) * cellHeight);
         if (!isBitmapSizeValid(paddedWidth, paddedHeight) ||
             paddedWidth / cellWidth > MAX_BITMAP_CELLS || paddedHeight / cellHeight > MAX_BITMAP_CELLS) return null;
+        if (canReuseKittySource(source.getConfig(), crop, sourceWidth, sourceHeight,
+                width, height, paddedWidth, paddedHeight)) {
+            return source;
+        }
         Bitmap result = allocateBitmap((int) paddedWidth, (int) paddedHeight);
         if (result == null) return null;
         // The protocol reserves c/r but preserves source aspect ratio within that rectangle.
@@ -397,7 +482,7 @@ public class TerminalBitmap {
         // Both allocations follow geometry admission; this crop cannot exceed the valid source.
         Bitmap cropped = source;
         try {
-            if (left != 0 || top != 0 || right != source.getWidth() || bottom != source.getHeight()) {
+            if (!crop.isFullSource(sourceWidth, sourceHeight)) {
                 cropped = Bitmap.createBitmap(source, left, top, cropWidth, cropHeight);
             }
             new Canvas(result).drawBitmap(cropped, null,
@@ -442,32 +527,75 @@ public class TerminalBitmap {
         }
 
         int cropWidth = (int) Math.min(bitmapWidth, (long) width * cellWidth);
+        Bitmap cropped = null;
         if (cropWidth < bitmapWidth || bitmapHeight < bitmap.getHeight()) {
-            bitmap = resizeBitmap(LOG_TAG, "image crop", terminalBuffer.getClient(), bitmap, cropWidth, bitmapHeight);
-            if (bitmap == null) throw new IllegalArgumentException("Invalid cropped image dimensions");
+            cropped = resizeBitmap(LOG_TAG, "image crop", terminalBuffer.getClient(), bitmap, cropWidth, bitmapHeight);
+            if (cropped == null) throw new IllegalArgumentException("Invalid cropped image dimensions");
+            bitmap = cropped;
         }
 
         // No bitmap allocations after the screen has begun to change. Never recycle or mutate
         // this bitmap after publication: presentation snapshots may retain the same object.
+        return writePlacementCells(terminalBuffer, bitmapNum, bitmap, cropped, x, y, width, height, cellWidth, cellHeight);
+    }
+
+    static TerminalBitmap writePlacementCells(TerminalBuffer terminalBuffer, int bitmapNum, Bitmap bitmap,
+                                              Bitmap cropped, int x, int y, int width, int height,
+                                              int cellWidth, int cellHeight) {
         TerminalBitmap result = new TerminalBitmap(terminalBuffer.getClient(), bitmapNum, bitmap,
             cellWidth, cellHeight, 0, null);
         int s = 0;
         int row = y;
-        for (int i = 0; i < height; i++, row++) {
-            if (row == terminalBuffer.getImageBottomMargin()) {
-                if (!terminalBuffer.scrollForImage()) {
-                    throw new IllegalStateException("Image placement cannot scroll beyond its region");
+        try {
+            for (int i = 0; i < height; i++, row++) {
+                if (row == terminalBuffer.getImageBottomMargin()) {
+                    if (!terminalBuffer.scrollForImage()) {
+                        throw new IllegalStateException("Image placement cannot scroll beyond its region");
+                    }
+                    row--;
+                    s++;
                 }
-                row--;
-                s++;
+                for (int j = 0; j < width; j++) {
+                    terminalBuffer.setChar(x + j, row, '+', TextStyle.encodeTerminalBitmap(bitmapNum, j, i));
+                }
             }
-            for (int j = 0; j < width; j++) {
-                terminalBuffer.setChar(x + j, row, '+', TextStyle.encodeTerminalBitmap(bitmapNum, j, i));
-            }
+            result.mScrollLines = height - s;
+            result.mBufferScrollLines = s;
+            return result;
+        } catch (RuntimeException | OutOfMemoryError e) {
+            clearBitmapCells(terminalBuffer, bitmapNum);
+            if (cropped != null) cropped.recycle();
+            throw e;
         }
-        result.mScrollLines = height - s;
-        result.mBufferScrollLines = s;
-        return result;
+    }
+
+    static void clearBitmapCells(TerminalBuffer terminalBuffer, int bitmapNum) {
+        if (terminalBuffer == null || terminalBuffer.mLines == null) return;
+        for (int i = 0; i < terminalBuffer.mLines.length; i++) {
+            TerminalRow line = terminalBuffer.mLines[i];
+            if (line == null || !line.mHasTerminalBitmap) continue;
+            boolean matches = false;
+            for (int col = 0; col < terminalBuffer.mColumns; col++) {
+                long style = line.getStyle(col);
+                if (TextStyle.isTerminalBitmap(style) && TextStyle.getTerminalBitmapNum(style) == bitmapNum) {
+                    matches = true;
+                    break;
+                }
+            }
+            if (!matches) continue;
+            TerminalRow writable = terminalBuffer.ensureRowWritable(i);
+            boolean hasBitmap = false;
+            for (int col = 0; col < terminalBuffer.mColumns; col++) {
+                long style = writable.getStyle(col);
+                if (!TextStyle.isTerminalBitmap(style)) continue;
+                if (TextStyle.getTerminalBitmapNum(style) == bitmapNum) {
+                    writable.setChar(col, ' ', TextStyle.NORMAL);
+                } else {
+                    hasBitmap = true;
+                }
+            }
+            writable.setHasTerminalBitmap(hasBitmap);
+        }
     }
 
 

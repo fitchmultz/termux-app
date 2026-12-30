@@ -42,7 +42,7 @@ public final class TerminalSession extends TerminalOutput {
 
     public final String mHandle = UUID.randomUUID().toString();
 
-    TerminalEmulator mEmulator;
+    volatile TerminalEmulator mEmulator;
 
     /**
      * A queue written to from a separate thread when the process outputs, and read by main thread to process by
@@ -120,11 +120,12 @@ public final class TerminalSession extends TerminalOutput {
      */
     public enum ShellState { CREATED, STARTING, RUNNING, DRAINING, EXITED, FAILED, CANCELLED }
     private volatile ShellState mShellState = ShellState.CREATED;
+    private boolean mFinishRequested;
     /** UTF-8 scratch for one code point; guarded by this until copied into the input ring. */
     private final byte[] mUtf8InputBuffer = new byte[5];
 
     /** Callback which gets notified when a session finishes or changes title. */
-    TerminalSessionClient mClient;
+    private final TerminalSessionClientHandle mClient;
 
     /** The pid of the shell process. 0 if not started and -1 if finished running. */
     volatile int mShellPid;
@@ -161,7 +162,7 @@ public final class TerminalSession extends TerminalOutput {
         this.mArgs = args;
         this.mEnv = env;
         this.mTranscriptRows = transcriptRows;
-        this.mClient = client;
+        this.mClient = new TerminalSessionClientHandle(client);
     }
 
     /**
@@ -169,22 +170,40 @@ public final class TerminalSession extends TerminalOutput {
      *               for communication between {@link TerminalSession} and its client.
      */
     public void updateTerminalSessionClient(TerminalSessionClient client) {
+        final TerminalEmulator emulator;
         synchronized (this) {
-            mClient = client;
+            mClient.setClient(client);
             mReportedRejection = null;
+            emulator = mEmulator;
         }
 
-        if (mEmulator != null)
-            mEmulator.updateTerminalSessionClient(client);
+        if (emulator != null)
+            emulator.updateTerminalSessionClient(client);
     }
 
     /** Inform the attached pty of the new size and reflow or initialize the emulator. */
     public void updateSize(int columns, int rows, int cellWidthPixels, int cellHeightPixels) {
-        if (mEmulator == null) {
+        final TerminalEmulator emulator;
+        final TerminalPty pty;
+        final int fd;
+        final boolean updatePty;
+        synchronized (this) {
+            emulator = mEmulator;
+            pty = mPty;
+            fd = mTerminalFileDescriptor;
+            updatePty = mShellState == ShellState.STARTING || mShellState == ShellState.RUNNING;
+        }
+        if (emulator == null) {
             initializeEmulator(columns, rows, cellWidthPixels, cellHeightPixels);
         } else {
-            JNI.setPtyWindowSize(mTerminalFileDescriptor, rows, columns, cellWidthPixels, cellHeightPixels);
-            mEmulator.resize(columns, rows, cellWidthPixels, cellHeightPixels);
+            if (updatePty) {
+                if (pty != null) {
+                    pty.setWindowSize(rows, columns, cellWidthPixels, cellHeightPixels);
+                } else {
+                    JNI.setPtyWindowSize(fd, rows, columns, cellWidthPixels, cellHeightPixels);
+                }
+            }
+            emulator.resize(columns, rows, cellWidthPixels, cellHeightPixels);
         }
     }
 
@@ -203,7 +222,7 @@ public final class TerminalSession extends TerminalOutput {
         int startedPid = -1;
         final int[] processId = new int[1];
         synchronized (this) {
-            if (mShellState == ShellState.CANCELLED) return;
+            if (mShellState != ShellState.CREATED) return;
             mShellState = ShellState.STARTING;
         }
         try {
@@ -230,21 +249,64 @@ public final class TerminalSession extends TerminalOutput {
                 }
             };
             waiter.start();
-            mEmulator = new TerminalEmulator(this, columns, rows, cellWidthPixels, cellHeightPixels, mTranscriptRows, mClient);
-            mTerminalFileDescriptor = JNI.createSubprocess(mShellPath, mCwd, mArgs, mEnv, processId, rows, columns, cellWidthPixels, cellHeightPixels);
+            final TerminalEmulator emulator = new TerminalEmulator(this, columns, rows, cellWidthPixels, cellHeightPixels, mTranscriptRows, mClient);
+            final boolean cancelledBeforeSpawn;
+            synchronized (this) {
+                mEmulator = emulator;
+                cancelledBeforeSpawn = mFinishRequested;
+                if (cancelledBeforeSpawn) {
+                    mShellState = ShellState.CANCELLED;
+                    mShellPid = -1;
+                }
+            }
+            if (cancelledBeforeSpawn) {
+                cleanupResources(128 + OsConstants.SIGKILL);
+                mClient.onSessionFinished(this);
+                return;
+            }
+
+            final int fd = JNI.createSubprocess(mShellPath, mCwd, mArgs, mEnv, processId, rows, columns, cellWidthPixels, cellHeightPixels);
             startedPid = processId[0];
-            mShellPid = startedPid;
-            if (mTerminalFileDescriptor < 0 || startedPid <= 0)
+            final boolean finishRequested;
+            synchronized (this) {
+                mTerminalFileDescriptor = fd;
+                mShellPid = startedPid;
+                finishRequested = mFinishRequested;
+                if (finishRequested) {
+                    mShellState = ShellState.CANCELLED;
+                    mShellPid = -1;
+                }
+            }
+            if (fd < 0 || startedPid <= 0) {
+                if (finishRequested) {
+                    cleanupResources(128 + OsConstants.SIGKILL);
+                    mClient.onSessionFinished(this);
+                    return;
+                }
                 throw new IllegalStateException("Terminal subprocess did not start");
+            }
+            if (finishRequested) {
+                try {
+                    Os.kill(startedPid, OsConstants.SIGKILL);
+                } catch (ErrnoException e) {
+                    Logger.logWarn(mClient, LOG_TAG, "Failed sending SIGKILL: " + e.getMessage());
+                }
+                cleanupResources(128 + OsConstants.SIGKILL);
+                mClient.onSessionFinished(this);
+                return;
+            }
 
             final int pid = startedPid;
             waiter.setName("TermSessionWaiter[pid=" + pid + "]");
             mClient.setTerminalShellPid(this, pid);
-            final TerminalPty pty = mPty = new TerminalPty(mTerminalFileDescriptor);
+            final TerminalPty pty = new TerminalPty(fd);
+            synchronized (this) {
+                mPty = pty;
+            }
             pty.prepareReader();
             final FileDescriptor terminalFileDescriptorWrapped = pty.getFileDescriptor();
 
-            mInputReader = new Thread("TermSessionInputReader[pid=" + pid + "]") {
+            final Thread inputReader = new Thread("TermSessionInputReader[pid=" + pid + "]") {
                 @Override
                 public void run() {
                     try (FileInputStream termIn = new FileInputStream(terminalFileDescriptorWrapped)) {
@@ -257,10 +319,29 @@ public final class TerminalSession extends TerminalOutput {
                         }
                     } catch (Exception e) {
                         // Ignore, just shutting down.
+                    } finally {
+                        try {
+                            pty.releaseReader();
+                        } catch (IOException e) {
+                            Logger.logStackTraceWithMessage(mClient, LOG_TAG, "Error closing terminal PTY", e);
+                        }
                     }
                 }
             };
-            mInputReader.start();
+            synchronized (this) {
+                mInputReader = inputReader;
+            }
+            pty.markReaderStarted();
+            try {
+                inputReader.start();
+            } catch (Throwable failure) {
+                try {
+                    pty.releaseReader();
+                } catch (Throwable secondary) {
+                    suppressCleanupFailure(failure, secondary);
+                }
+                throw failure;
+            }
 
             new Thread("TermSessionOutputWriter[pid=" + pid + "]") {
                 @Override
@@ -275,7 +356,9 @@ public final class TerminalSession extends TerminalOutput {
                 }
             }.start();
         } catch (Throwable failure) {
-            mShellState = ShellState.FAILED;
+            synchronized (this) {
+                mShellState = ShellState.FAILED;
+            }
             // A failed native call may partially fill PID output without transferring child
             // ownership. Do not wait on it; native pre-return cleanup semantics are unchanged.
             if (startedPid <= 0) processId[0] = 0;
@@ -307,11 +390,15 @@ public final class TerminalSession extends TerminalOutput {
     private void onProcessExit(int exitCode) {
         final TerminalPty pty;
         final Thread inputReader;
+        final boolean notifyMainThread;
         synchronized (this) {
-            if (mShellState != ShellState.FAILED) {
+            if (mShellState != ShellState.FAILED && mShellState != ShellState.CANCELLED) {
                 mShellState = ShellState.DRAINING;
                 // waitpid released this PID: neither input nor a later stop may target it again.
                 mShellPid = -1;
+                notifyMainThread = true;
+            } else {
+                notifyMainThread = false;
             }
             pty = mPty;
             inputReader = mInputReader;
@@ -334,8 +421,12 @@ public final class TerminalSession extends TerminalOutput {
                 }
             }
         }
-        mInputReader = null;
-        mMainThreadHandler.sendMessage(mMainThreadHandler.obtainMessage(MSG_PROCESS_EXITED, exitCode));
+        synchronized (this) {
+            mInputReader = null;
+        }
+        if (notifyMainThread) {
+            mMainThreadHandler.sendMessage(mMainThreadHandler.obtainMessage(MSG_PROCESS_EXITED, exitCode));
+        }
         if (interrupted) Thread.currentThread().interrupt();
     }
 
@@ -448,7 +539,7 @@ public final class TerminalSession extends TerminalOutput {
     private boolean writeReservedRelease(InputReservation reservation, String text) {
         byte[] data = text.getBytes(StandardCharsets.UTF_8);
         ByteQueue.WriteResult result;
-        InputRejectionReason report;
+        InputRejectionReason report = null;
         synchronized (this) {
             pruneInputReservationsLocked();
             if (isAcceptingInputLocked() && reservation.isCurrent()) {
@@ -458,7 +549,9 @@ public final class TerminalSession extends TerminalOutput {
                 result = ByteQueue.WriteResult.CLOSED;
             }
             mInputReservations.remove(reservation);
-            report = claimInputAdmissionLocked(result);
+            if (!isAcceptingInputLocked() || result == ByteQueue.WriteResult.ACCEPTED) {
+                report = claimInputAdmissionLocked(result);
+            }
         }
         return finishInputAdmission(result, report);
     }
@@ -503,55 +596,68 @@ public final class TerminalSession extends TerminalOutput {
 
     /** Admission receipt for the exact UTF-8/optional-ESC event, without inventing a key identity. */
     public boolean tryWriteCodePoint(boolean prependEscape, int codePoint) {
-        return tryWriteCodePoint(prependEscape, codePoint, null);
-    }
-
-    public InputReservation tryWriteCodePointAndReserveRelease(boolean prependEscape, int codePoint, int releaseBytes) {
-        final InputReservation reservation;
-        synchronized (this) { reservation = new InputReservation(this, releaseBytes); }
-        return tryWriteCodePoint(prependEscape, codePoint, reservation) ? reservation : null;
-    }
-
-    private boolean tryWriteCodePoint(boolean prependEscape, int codePoint, InputReservation reservation) {
-        if (codePoint > 1114111 || (codePoint >= 0xD800 && codePoint <= 0xDFFF)) {
-            // 1114111 (= 2**16 + 1024**2 - 1) is the highest code point, [0xD800,0xDFFF] is the surrogate range.
-            throw new IllegalArgumentException("Invalid code point: " + codePoint);
-        }
-
+        validateCodePoint(codePoint);
         final ByteQueue.WriteResult result;
         final InputRejectionReason report;
         synchronized (this) {
-            int bufferPosition = 0;
-            if (prependEscape) mUtf8InputBuffer[bufferPosition++] = 27;
-
-            if (codePoint <= /* 7 bits */0b1111111) {
-                mUtf8InputBuffer[bufferPosition++] = (byte) codePoint;
-            } else if (codePoint <= /* 11 bits */0b11111111111) {
-                /* 110xxxxx leading byte with leading 5 bits */
-                mUtf8InputBuffer[bufferPosition++] = (byte) (0b11000000 | (codePoint >> 6));
-                /* 10xxxxxx continuation byte with following 6 bits */
-                mUtf8InputBuffer[bufferPosition++] = (byte) (0b10000000 | (codePoint & 0b111111));
-            } else if (codePoint <= /* 16 bits */0b1111111111111111) {
-                /* 1110xxxx leading byte with leading 4 bits */
-                mUtf8InputBuffer[bufferPosition++] = (byte) (0b11100000 | (codePoint >> 12));
-                /* 10xxxxxx continuation byte with following 6 bits */
-                mUtf8InputBuffer[bufferPosition++] = (byte) (0b10000000 | ((codePoint >> 6) & 0b111111));
-                /* 10xxxxxx continuation byte with following 6 bits */
-                mUtf8InputBuffer[bufferPosition++] = (byte) (0b10000000 | (codePoint & 0b111111));
-            } else { /* We have checked codePoint <= 1114111 above, so we have max 21 bits = 0b111111111111111111111 */
-                /* 11110xxx leading byte with leading 3 bits */
-                mUtf8InputBuffer[bufferPosition++] = (byte) (0b11110000 | (codePoint >> 18));
-                /* 10xxxxxx continuation byte with following 6 bits */
-                mUtf8InputBuffer[bufferPosition++] = (byte) (0b10000000 | ((codePoint >> 12) & 0b111111));
-                /* 10xxxxxx continuation byte with following 6 bits */
-                mUtf8InputBuffer[bufferPosition++] = (byte) (0b10000000 | ((codePoint >> 6) & 0b111111));
-                /* 10xxxxxx continuation byte with following 6 bits */
-                mUtf8InputBuffer[bufferPosition++] = (byte) (0b10000000 | (codePoint & 0b111111));
-            }
-            result = admitInputLocked(mUtf8InputBuffer, 0, bufferPosition, reservation);
+            int bufferPosition = encodeCodePointLocked(prependEscape, codePoint);
+            result = admitInputLocked(mUtf8InputBuffer, 0, bufferPosition, null);
             report = claimInputAdmissionLocked(result);
         }
         return finishInputAdmission(result, report);
+    }
+
+    public InputReservation tryWriteCodePointAndReserveRelease(boolean prependEscape, int codePoint, int releaseBytes) {
+        validateCodePoint(codePoint);
+        final InputReservation reservation;
+        final ByteQueue.WriteResult result;
+        final InputRejectionReason report;
+        synchronized (this) {
+            reservation = new InputReservation(this, releaseBytes);
+            int bufferPosition = encodeCodePointLocked(prependEscape, codePoint);
+            result = admitInputLocked(mUtf8InputBuffer, 0, bufferPosition, reservation);
+            report = claimInputAdmissionLocked(result);
+        }
+        finishInputAdmission(result, report);
+        return result == ByteQueue.WriteResult.ACCEPTED ? reservation : null;
+    }
+
+    private static void validateCodePoint(int codePoint) {
+        if (codePoint < 0 || codePoint > 1114111 || (codePoint >= 0xD800 && codePoint <= 0xDFFF)) {
+            // 1114111 (= 2**16 + 1024**2 - 1) is the highest code point, [0xD800,0xDFFF] is the surrogate range.
+            throw new IllegalArgumentException("Invalid code point: " + codePoint);
+        }
+    }
+
+    private int encodeCodePointLocked(boolean prependEscape, int codePoint) {
+        int bufferPosition = 0;
+        if (prependEscape) mUtf8InputBuffer[bufferPosition++] = 27;
+
+        if (codePoint <= /* 7 bits */0b1111111) {
+            mUtf8InputBuffer[bufferPosition++] = (byte) codePoint;
+        } else if (codePoint <= /* 11 bits */0b11111111111) {
+            /* 110xxxxx leading byte with leading 5 bits */
+            mUtf8InputBuffer[bufferPosition++] = (byte) (0b11000000 | (codePoint >> 6));
+            /* 10xxxxxx continuation byte with following 6 bits */
+            mUtf8InputBuffer[bufferPosition++] = (byte) (0b10000000 | (codePoint & 0b111111));
+        } else if (codePoint <= /* 16 bits */0b1111111111111111) {
+            /* 1110xxxx leading byte with leading 4 bits */
+            mUtf8InputBuffer[bufferPosition++] = (byte) (0b11100000 | (codePoint >> 12));
+            /* 10xxxxxx continuation byte with following 6 bits */
+            mUtf8InputBuffer[bufferPosition++] = (byte) (0b10000000 | ((codePoint >> 6) & 0b111111));
+            /* 10xxxxxx continuation byte with following 6 bits */
+            mUtf8InputBuffer[bufferPosition++] = (byte) (0b10000000 | (codePoint & 0b111111));
+        } else { /* We have checked codePoint <= 1114111 above, so we have max 21 bits = 0b111111111111111111111 */
+            /* 11110xxx leading byte with leading 3 bits */
+            mUtf8InputBuffer[bufferPosition++] = (byte) (0b11110000 | (codePoint >> 18));
+            /* 10xxxxxx continuation byte with following 6 bits */
+            mUtf8InputBuffer[bufferPosition++] = (byte) (0b10000000 | ((codePoint >> 12) & 0b111111));
+            /* 10xxxxxx continuation byte with following 6 bits */
+            mUtf8InputBuffer[bufferPosition++] = (byte) (0b10000000 | ((codePoint >> 6) & 0b111111));
+            /* 10xxxxxx continuation byte with following 6 bits */
+            mUtf8InputBuffer[bufferPosition++] = (byte) (0b10000000 | (codePoint & 0b111111));
+        }
+        return bufferPosition;
     }
 
     public TerminalEmulator getEmulator() {
@@ -605,10 +711,15 @@ public final class TerminalSession extends TerminalOutput {
         synchronized (this) {
             pid = mShellPid;
             // Nothing to signal before a shell starts, and pid 0 would target our own process group.
-            cancelledBeforeStart = mShellState == ShellState.CREATED;
-            if (cancelledBeforeStart) {
+            if (mShellState == ShellState.CREATED) {
+                cancelledBeforeStart = true;
                 mShellState = ShellState.CANCELLED;
                 cleanupResources(128 + OsConstants.SIGKILL);
+            } else {
+                cancelledBeforeStart = false;
+                if (mShellState == ShellState.STARTING) {
+                    mFinishRequested = true;
+                }
             }
         }
         if (cancelledBeforeStart) {
@@ -700,11 +811,12 @@ public final class TerminalSession extends TerminalOutput {
 
     /** Returns the shell's working directory or null if it was unavailable. */
     public String getCwd() {
-        if (mShellPid < 1) {
+        final int pid = mShellPid;
+        if (pid < 1) {
             return null;
         }
         try {
-            final String cwdSymlink = String.format("/proc/%s/cwd/", mShellPid);
+            final String cwdSymlink = "/proc/" + pid + "/cwd/";
             String outputPath = new File(cwdSymlink).getCanonicalPath();
             String outputPathWithTrailingSlash = outputPath;
             if (!outputPath.endsWith("/")) {
@@ -731,9 +843,13 @@ public final class TerminalSession extends TerminalOutput {
 
         final byte[] mReceiveBuffer = new byte[64 * 1024];
 
+        MainThreadHandler() {
+            super(Looper.getMainLooper());
+        }
+
         @Override
         public void handleMessage(Message msg) {
-            if (mShellState == ShellState.FAILED) return;
+            if (mShellState == ShellState.FAILED || mShellState == ShellState.CANCELLED) return;
             if (msg.what == MSG_SYNCHRONIZED_OUTPUT_TIMEOUT) {
                 handleSynchronizedOutputTimeout();
                 return;

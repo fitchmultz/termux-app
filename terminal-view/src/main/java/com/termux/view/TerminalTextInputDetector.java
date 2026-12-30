@@ -11,7 +11,14 @@ import com.termux.terminal.TextStyle;
 public final class TerminalTextInputDetector {
     private static final String HORIZONTAL_RULES = "─━═";
     private static final String VERTICAL_WALLS = "│┃║";
-    private static final String PANE_DIVIDERS = VERTICAL_WALLS + "├┤┼┬┴┣┫╋┳┻╠╣╬╦╩";
+    private static final String PANE_DIVIDERS = VERTICAL_WALLS
+        + "╽╿"
+        + "├┝┞┟┠┡┢┣"
+        + "┤┥┦┧┨┩┪┫"
+        + "┬┭┮┯┰┱┲┳"
+        + "┴┵┶┷┸┹┺┻"
+        + "┼┽┾┿╀╁╂╃╄╅╆╇╈╉╊╋"
+        + "╞╟╠╡╢╣╤╥╦╧╨╩╪╫╬";
 
     private TerminalTextInputDetector() {}
 
@@ -168,20 +175,32 @@ public final class TerminalTextInputDetector {
     // Only a selector dialog narrows the keyboard target to its search prompt. A Markdown
     // blockquote in a multiline editor can also start with "> " and be surrounded by blanks.
     private static boolean isEmbeddedPrompt(TerminalBuffer screen, int row, int top, int bottom, int left, int right) {
-        if (row + 2 >= bottom) return false;
+        if (row + 1 >= bottom) return false;
         TerminalRow prompt = lineAt(screen, row);
         char second = cellChar(prompt, left + 1);
         if (cellChar(prompt, left) != '>' || (second != ' ' && second != 0)) return false;
         if (!isPureHorizontalRuleRow(lineAt(screen, top), left, right)
             || !isPureHorizontalRuleRow(lineAt(screen, bottom), left, right)) return false;
-        if (!isBlankSpan(lineAt(screen, row + 1), left, right)) return false;
         if (row != top + 1 && (!isBlankSpan(lineAt(screen, top + 1), left, right)
             || !isBlankSpan(lineAt(screen, row - 1), left, right))) return false;
-        for (int r = row + 2; r < bottom; r++) {
+        boolean blankAfterPrompt = isBlankSpan(lineAt(screen, row + 1), left, right);
+        if (!blankAfterPrompt && !hasHeaderRow(screen, top + 2, row - 2, left, right)) return false;
+        int firstActionRow = blankAfterPrompt ? row + 2 : row + 1;
+        if (firstActionRow >= bottom) return false;
+        int maxArrowCol = Math.min(right - 1, left + 4);
+        for (int r = firstActionRow; r < bottom; r++) {
             TerminalRow line = lineAt(screen, r);
-            int arrowCol = isBlank(cellChar(line, left)) ? left + 1 : left;
+            int arrowCol = left;
+            while (arrowCol < maxArrowCol && isBlank(cellChar(line, arrowCol))) arrowCol++;
             char arrow = cellChar(line, arrowCol);
             if ((arrow == '→' || arrow == '›') && isBlank(cellChar(line, arrowCol + 1))) return true;
+        }
+        return false;
+    }
+
+    private static boolean hasHeaderRow(TerminalBuffer screen, int fromRow, int toRow, int left, int right) {
+        for (int r = fromRow; r <= toRow; r++) {
+            if (!isBlankSpan(lineAt(screen, r), left, right)) return true;
         }
         return false;
     }

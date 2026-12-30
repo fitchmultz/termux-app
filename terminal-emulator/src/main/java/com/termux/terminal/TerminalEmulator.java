@@ -141,8 +141,8 @@ public final class TerminalEmulator implements TerminalRendererState {
      * - If an `ESC` is received by {@link #processCodePoint(int)}, then {@link #mDcsEscapePending}
      *   is set to `true`.
      * - If the next code point is a `\` for `ST`, then {@link #doDcs(int)} processes the DCS command.
-     * - If the next code point is not a `\`, then {@link #mDcsEscapePending} is set back to `false`
-     *   as `ESC` may be part of command data as so it is added to {@link #mTerminalControlArgs}.
+     * - If the next code point does not complete ST, the pending `ESC` is added to
+     *   {@link #mTerminalControlArgs} as part of the payload.
      *  - For certain commands like sixel commands, {@link #doDcs(int)} alters the default behaviour.
      * <p>
      * See also {@link #mDcsPhase} for the sixel fast path.
@@ -371,10 +371,10 @@ public final class TerminalEmulator implements TerminalRendererState {
     private enum ApcPhase { TYPE, IGNORED, HEADER, PAYLOAD }
     private ApcPhase mApcPhase = ApcPhase.TYPE;
     /**
-     * A rejected control string whose remaining bytes are drained through its terminator and never
+     * An ignored or rejected control string whose remaining bytes are drained through its terminator and never
      * printed. The escaped flag remembers an ESC, so the following {@code '\\'} completes the ST.
      */
-    private enum DiscardControlString { NONE, OSC, DCS, APC }
+    private enum DiscardControlString { NONE, OSC, DCS, APC, SOS_OR_PM }
     private DiscardControlString mDiscardControlString = DiscardControlString.NONE;
     private boolean mDiscardControlStringEscape;
 
@@ -1002,7 +1002,7 @@ public final class TerminalEmulator implements TerminalRendererState {
         processCodePoint(codePoint);
     }
 
-    /** Start draining a rejected control string after its remaining bytes are unusable. */
+    /** Start draining an ignored control string or the remainder of a rejected one. */
     private void beginDiscardControlString(DiscardControlString kind, boolean afterEscape) {
         mDiscardControlString = kind;
         mDiscardControlStringEscape = afterEscape;
@@ -1014,7 +1014,7 @@ public final class TerminalEmulator implements TerminalRendererState {
     }
 
     /**
-     * Consume a code point while a rejected control string is being drained.
+     * Consume a code point while an ignored or rejected control string is being drained.
      *
      * @return {@code true} when the code point belonged to the drain and must not be interpreted.
      */
@@ -1053,8 +1053,10 @@ public final class TerminalEmulator implements TerminalRendererState {
             return;
         }
 
-        if (mEscapeState == ESC_DCS && isSixelDcs()) {
+        if (mEscapeState == ESC_DCS && (b == 27 || mDcsEscapePending || isSixelDcs())) {
             if (b == 27) { // ESC
+                // Only the most recent ESC can start ST; a preceding one is payload.
+                if (mDcsEscapePending && !collectTerminalControlArgs(b)) return;
                 mDcsEscapePending = true;
                 return;
             }
@@ -1142,11 +1144,7 @@ public final class TerminalEmulator implements TerminalRendererState {
                 break;
             case 27: // ESC
                 // Starts an escape sequence unless we're parsing a string
-                if (mEscapeState == ESC_DCS) {
-                    // XXX: Ignore escape when reading device control sequence, since it may be part of string terminator.
-                    mDcsEscapePending = true;
-                    return;
-                } else if (mEscapeState != ESC_OSC) {
+                if (mEscapeState != ESC_OSC) {
                     startEscapeSequence();
                 } else {
                     receiveOsc(b);
@@ -1180,9 +1178,9 @@ public final class TerminalEmulator implements TerminalRendererState {
                         break;
                     case ESC_CSI_EXCLAMATION:
                         if (b == 'p') { // Soft terminal reset (DECSTR, http://vt100.net/docs/vt510-rm/DECSTR).
-                            reset();
+                            softReset();
                         } else {
-                            unknownSequence(b);
+                            rejectCsiByte(b);
                         }
                         break;
                     case ESC_CSI_QUESTIONMARK:
@@ -1202,10 +1200,8 @@ public final class TerminalEmulator implements TerminalRendererState {
                             }
                         } else if ((b >= '0' && b <= '9') || b == ';' || b == ':') {
                             parseArg(b);
-                        } else if (b >= 0x20 && b <= 0x3F) {
-                            continueSequence(b >= 0x30 ? ESC_CSI_UNSUPPORTED_PARAMETER_BYTE : ESC_CSI_UNSUPPORTED_INTERMEDIATE_BYTE);
                         } else {
-                            unknownSequence(b);
+                            rejectCsiByte(b);
                         }
                         break;
                     case ESC_CSI_DOLLAR:
@@ -1328,7 +1324,7 @@ public final class TerminalEmulator implements TerminalRendererState {
                                 }
                                 break;
                             default:
-                                unknownSequence(b);
+                                rejectCsiByte(b);
                         }
                         break;
                     case ESC_CSI_DOUBLE_QUOTE:
@@ -1345,16 +1341,15 @@ public final class TerminalEmulator implements TerminalRendererState {
                                 unknownSequence(b);
                             }
                         } else {
-                            unknownSequence(b);
+                            rejectCsiByte(b);
                         }
                         break;
                     case ESC_CSI_SINGLE_QUOTE:
                         if (b != '}' && b != '~') {
-                            unknownSequence(b);
+                            rejectCsiByte(b);
                             break;
                         }
-                        if (mCursorRow >= mTopMargin && mCursorRow < mBottomMargin
-                            && mCursorCol >= mLeftMargin && mCursorCol < mRightMargin) {
+                        if (isCursorInsideMargins()) {
                             // DECIC / DECDC: Shift only the part of the scrolling rectangle at or right of the cursor.
                             int rows = mBottomMargin - mTopMargin;
                             int columnsAfterCursor = mRightMargin - mCursorCol;
@@ -1399,7 +1394,7 @@ public final class TerminalEmulator implements TerminalRendererState {
                             }
                             mSession.write(String.format(Locale.US, "\033[?%d;%d$y", mode, value));
                         } else {
-                            unknownSequence(b);
+                            rejectCsiByte(b);
                         }
                         break;
                     case ESC_CSI_ARGS_SPACE:
@@ -1427,7 +1422,7 @@ public final class TerminalEmulator implements TerminalRendererState {
                                 // Set margin-bell volume - ignore.
                                 break;
                             default:
-                                unknownSequence(b);
+                                rejectCsiByte(b);
                         }
                         break;
                     case ESC_CSI_ARGS_ASTERIX:
@@ -1436,7 +1431,7 @@ public final class TerminalEmulator implements TerminalRendererState {
                             // Select attribute change extent (DECSACE - http://www.vt100.net/docs/vt510-rm/DECSACE).
                             setDecsetinternalBit(DECSET_BIT_RECTANGULAR_CHANGEATTRIBUTE, attributeChangeExtent == 2);
                         } else {
-                            unknownSequence(b);
+                            rejectCsiByte(b);
                         }
                         break;
                     default:
@@ -1454,6 +1449,15 @@ public final class TerminalEmulator implements TerminalRendererState {
      * Do {@link #ESC_DCS}. Check its docs for more info.
      */
     private void doDcs(final int b) {
+        if (mDcsEscapePending && b != '\\') {
+            mDcsEscapePending = false;
+            if (!collectTerminalControlArgs(27)) {
+                // Overflow started the sixel drain at ESC; b has already followed it.
+                drainDiscardedControlString(b);
+                return;
+            }
+            if (mDcsPhase == DcsPhase.DETECTING) mDcsPhase = DcsPhase.OTHER;
+        }
         if (
             // End of DCS if string terminator ST `ESC \` received.
             (mDcsEscapePending && b == '\\') ||
@@ -1874,12 +1878,10 @@ public final class TerminalEmulator implements TerminalRendererState {
                     }
 
                     if (isValidDcs && arg == 3) { // If complete spec is received and is valid.
-                        if (args[0] == 2) { // Only RGB is supported.
+                        if (args[0] == 2) {
                             mScreen.sixelSetRGBColor(color, args[1], args[2], args[3]);
-                        } else if (args[0] == 1) { // HLS is not supported.
-                            Logger.logError(mClient, LOG_TAG, "The sixel non-basic color command Pu value " + args[0] + " is not supported at index " + index + " of sixel input");
-                            mScreen.sixelIgnore();
-                            break;
+                        } else if (args[0] == 1) {
+                            mScreen.sixelSetHLSColor(color, args[1], args[2], args[3]);
                         }
                     } else {
                         if (isValidDcs)
@@ -2008,6 +2010,17 @@ public final class TerminalEmulator implements TerminalRendererState {
         return rightBound - 1;
     }
 
+    /** Reject an unsupported CSI byte without printing the rest of the sequence. */
+    private void rejectCsiByte(int b) {
+        if (b >= 0x20 && b <= 0x2F) {
+            continueSequence(ESC_CSI_UNSUPPORTED_INTERMEDIATE_BYTE);
+        } else if (b >= 0x30 && b <= 0x3F) {
+            continueSequence(ESC_CSI_UNSUPPORTED_PARAMETER_BYTE);
+        } else {
+            unknownSequence(b);
+        }
+    }
+
     /**
      * Process byte while in the {@link #ESC_CSI_UNSUPPORTED_PARAMETER_BYTE} or
      * {@link #ESC_CSI_UNSUPPORTED_INTERMEDIATE_BYTE} escape state.
@@ -2023,10 +2036,9 @@ public final class TerminalEmulator implements TerminalRendererState {
      * - https://invisible-island.net/xterm/ecma-48-parameter-format.html#section5.4
      */
     private void doCsiUnsupportedParameterOrIntermediateByte(int b) {
-        if (mEscapeState == ESC_CSI_UNSUPPORTED_PARAMETER_BYTE && b >= 0x30 && b <= 0x3F) {
-            // Supported `0–9:;>?` or unsupported `<=` parameter byte after an
-            // initial unsupported parameter byte in `doCsi()`, or a sequential parameter byte.
-            continueSequence(ESC_CSI_UNSUPPORTED_PARAMETER_BYTE);
+        if (b >= 0x30 && b <= 0x3F) {
+            // Stay in the drain even for malformed parameter bytes after an intermediate.
+            continueSequence(mEscapeState);
         } else if (b >= 0x20 && b <= 0x2F) {
             // Optional intermediate byte `!"#$%&'()*+,-./` after parameter or intermediate byte.
             continueSequence(ESC_CSI_UNSUPPORTED_INTERMEDIATE_BYTE);
@@ -2049,40 +2061,21 @@ public final class TerminalEmulator implements TerminalRendererState {
             case 'J': // Selective erase in display (DECSED) - http://www.vt100.net/docs/vt510-rm/DECSED.
             case 'K': // Selective erase in line (DECSEL) - http://vt100.net/docs/vt510-rm/DECSEL.
                 clearWrapAndCombiningState();
-                int fillChar = ' ';
-                int startCol = -1;
-                int startRow = -1;
-                int endCol = -1;
-                int endRow = -1;
                 boolean justRow = (b == 'K');
-                switch (getArg0(0)) {
-                    case 0: // Erase from the active position to the end, inclusive (default).
-                        startCol = mCursorCol;
-                        startRow = mCursorRow;
-                        endCol = mColumns;
-                        endRow = justRow ? (mCursorRow + 1) : mRows;
-                        break;
-                    case 1: // Erase from start to the active position, inclusive.
-                        startCol = 0;
-                        startRow = justRow ? mCursorRow : 0;
-                        endCol = mCursorCol + 1;
-                        endRow = mCursorRow + 1;
-                        break;
-                    case 2: // Erase all of the display/line.
-                        startCol = 0;
-                        startRow = justRow ? mCursorRow : 0;
-                        endCol = mColumns;
-                        endRow = justRow ? (mCursorRow + 1) : mRows;
-                        break;
-                    default:
-                        unknownSequence(b);
-                        break;
+                int erase = getArg0(0);
+                if (erase > 2) {
+                    unknownSequence(b);
+                    break;
                 }
+                int startRow = justRow || erase == 0 ? mCursorRow : 0;
+                int endRow = justRow || erase == 1 ? mCursorRow + 1 : mRows;
                 long style = getStyle();
                 for (int row = startRow; row < endRow; row++) {
+                    int startCol = row == mCursorRow && erase == 0 ? mCursorCol : 0;
+                    int endCol = row == mCursorRow && erase == 1 ? mCursorCol + 1 : mColumns;
                     for (int col = startCol; col < endCol; col++) {
                         if ((TextStyle.decodeEffect(mScreen.getStyleAt(row, col)) & TextStyle.CHARACTER_ATTRIBUTE_PROTECTED) == 0)
-                            mScreen.setChar(col, row, fillChar, style);
+                            mScreen.setChar(col, row, ' ', style);
                     }
                 }
                 break;
@@ -2094,14 +2087,10 @@ public final class TerminalEmulator implements TerminalRendererState {
                 break;
             case 'n': // Device Status Report (DSR, DEC-specific).
                 switch (getArg0(-1)) {
-                    case 6: {
+                    case 6:
                         // Extended Cursor Position (DECXCPR - http://www.vt100.net/docs/vt510-rm/DECXCPR). Page=1.
-                        boolean originMode = isDecsetInternalBitSet(DECSET_BIT_ORIGIN_MODE);
-                        int row = Math.max(1, mCursorRow + 1 - (originMode ? mTopMargin : 0));
-                        int col = Math.max(1, mCursorCol + 1 - (originMode ? mLeftMargin : 0));
-                        mSession.write(String.format(Locale.US, "\033[?%d;%d;1R", row, col));
+                        reportCursorPosition(true);
                         break;
-                    }
                     case 996:
                         reportTheme();
                         break;
@@ -2209,17 +2198,20 @@ public final class TerminalEmulator implements TerminalRendererState {
             case 47:
             case 1047:
             case 1049: {
-                // Set: Save cursor as in DECSC and use Alternate Screen Buffer, clearing it first.
-                // Reset: Use Normal Screen Buffer and restore cursor as in DECRC.
                 TerminalBuffer newScreen = setting ? mAltBuffer : mMainBuffer;
                 if (newScreen != mScreen) {
                     boolean resized = !(newScreen.mColumns == mColumns && newScreen.mScreenRows == mRows);
-                    if (setting) saveCursor();
+                    if (externalBit == 1049 && setting) {
+                        saveCursor();
+                        clearWrapAndCombiningState();
+                    } else if (externalBit == 1047 && !setting) {
+                        mAltBuffer.blockSet(0, 0, mColumns, mRows, ' ', getStyle());
+                    }
                     kittyKeyboardState().invalidateEvents();
                     mScreen = newScreen;
                     mKittyPending = null;
                     kittyKeyboardState().invalidateEvents();
-                    if (!setting) {
+                    if (externalBit == 1049 && !setting) {
                         int col = mSavedStateMain.mSavedCursorCol;
                         int row = mSavedStateMain.mSavedCursorRow;
                         restoreCursor();
@@ -2231,8 +2223,7 @@ public final class TerminalEmulator implements TerminalRendererState {
                     }
                     // Check if buffer size needs to be updated:
                     if (resized) resizeScreen();
-                    // Clear new screen if alt buffer:
-                    if (newScreen == mAltBuffer)
+                    if (externalBit == 1049 && setting)
                         newScreen.blockSet(0, 0, mColumns, mRows, ' ', getStyle());
                 }
                 break;
@@ -2450,6 +2441,10 @@ public final class TerminalEmulator implements TerminalRendererState {
             case '[':
                 continueSequence(ESC_CSI);
                 break;
+            case 'X': // SOS - Start of String.
+            case '^': // PM - Privacy Message.
+                beginDiscardControlString(DiscardControlString.SOS_OR_PM, false);
+                break;
             case '=': // DECKPAM
                 setDecsetinternalBit(DECSET_BIT_APPLICATION_KEYPAD, true);
                 break;
@@ -2472,9 +2467,13 @@ public final class TerminalEmulator implements TerminalRendererState {
         }
     }
 
+    private SavedScreenState savedScreenState() {
+        return isAlternateBufferActive() ? mSavedStateAlt : mSavedStateMain;
+    }
+
     /** DECSC save cursor - http://www.vt100.net/docs/vt510-rm/DECSC . See {@link #restoreCursor()}. */
     private void saveCursor() {
-        SavedScreenState state = (mScreen == mMainBuffer) ? mSavedStateMain : mSavedStateAlt;
+        SavedScreenState state = savedScreenState();
         state.mSavedCursorRow = mCursorRow;
         state.mSavedCursorCol = mCursorCol;
         state.mSavedEffect = mEffect;
@@ -2484,11 +2483,13 @@ public final class TerminalEmulator implements TerminalRendererState {
         state.mUseLineDrawingG0 = mUseLineDrawingG0;
         state.mUseLineDrawingG1 = mUseLineDrawingG1;
         state.mUseLineDrawingUsesG0 = mUseLineDrawingUsesG0;
+        state.mWrapAfterLastGlyph = mWrapAfterLastGlyph;
+        state.mCursorAtLastPrintedCell = mCursorAtLastPrintedCell;
     }
 
     /** DECRS restore cursor - http://www.vt100.net/docs/vt510-rm/DECRC. See {@link #saveCursor()}. */
     private void restoreCursor() {
-        SavedScreenState state = (mScreen == mMainBuffer) ? mSavedStateMain : mSavedStateAlt;
+        SavedScreenState state = savedScreenState();
         setCursorRowCol(state.mSavedCursorRow, state.mSavedCursorCol);
         mEffect = state.mSavedEffect;
         mForeColor = state.mSavedForeColor;
@@ -2498,6 +2499,20 @@ public final class TerminalEmulator implements TerminalRendererState {
         mUseLineDrawingG0 = state.mUseLineDrawingG0;
         mUseLineDrawingG1 = state.mUseLineDrawingG1;
         mUseLineDrawingUsesG0 = state.mUseLineDrawingUsesG0;
+        mWrapAfterLastGlyph = state.mWrapAfterLastGlyph;
+        mCursorAtLastPrintedCell = state.mCursorAtLastPrintedCell;
+    }
+
+    private boolean isCursorInsideMargins() {
+        return mCursorCol >= mLeftMargin && mCursorCol < mRightMargin
+            && mCursorRow >= mTopMargin && mCursorRow < mBottomMargin;
+    }
+
+    private void reportCursorPosition(boolean extended) {
+        boolean originMode = isDecsetInternalBitSet(DECSET_BIT_ORIGIN_MODE);
+        int row = Math.max(1, mCursorRow + 1 - (originMode ? mTopMargin : 0));
+        int col = Math.max(1, mCursorCol + 1 - (originMode ? mLeftMargin : 0));
+        mSession.write(String.format(Locale.US, extended ? "\033[?%d;%d;1R" : "\033[%d;%dR", row, col));
     }
 
     /** Following a CSI - Control Sequence Introducer, "\033[". {@link #ESC_CSI}. */
@@ -2520,8 +2535,9 @@ public final class TerminalEmulator implements TerminalRendererState {
                 break;
             case '@': {
                 // "CSI{n}@" - Insert ${n} space characters (ICH) - http://www.vt100.net/docs/vt510-rm/ICH.
+                if (!isCursorInsideMargins()) break;
                 clearWrapAndCombiningState();
-                int columnsAfterCursor = mColumns - mCursorCol;
+                int columnsAfterCursor = mRightMargin - mCursorCol;
                 int spacesToInsert = Math.min(getArg0(1), columnsAfterCursor);
                 int charsToMove = columnsAfterCursor - spacesToInsert;
                 mScreen.blockCopy(mCursorCol, mCursorRow, charsToMove, 1, mCursorCol + spacesToInsert, mCursorRow);
@@ -2548,7 +2564,8 @@ public final class TerminalEmulator implements TerminalRendererState {
                 setCursorRowCol(cursorRowUp(getArg0(1)), isDecsetInternalBitSet(DECSET_BIT_ORIGIN_MODE) ? mLeftMargin : 0);
                 break;
             case 'G': // "CSI${n}G" - Cursor horizontal absolute (CHA) to column ${n}.
-                setCursorCol(Math.min(Math.max(1, getArg0(1)), mColumns) - 1);
+            case '`': // Horizontal Position Absolute (HPA).
+                setCursorColRespectingOriginMode(getArg0(1) - 1);
                 break;
             case 'H': // "${CSI}${ROW};${COLUMN}H" - Cursor position (CUP).
             case 'f': // "${CSI}${ROW};${COLUMN}f" - Horizontal and Vertical Position (HVP).
@@ -2600,21 +2617,26 @@ public final class TerminalEmulator implements TerminalRendererState {
                 break;
             case 'L': // "${CSI}{N}L" - insert ${N} lines (IL).
             {
+                if (!isCursorInsideMargins()) break;
+                clearWrapAndCombiningState();
                 int linesAfterCursor = mBottomMargin - mCursorRow;
                 int linesToInsert = Math.min(getArg0(1), linesAfterCursor);
                 int linesToMove = linesAfterCursor - linesToInsert;
-                mScreen.blockCopy(0, mCursorRow, mColumns, linesToMove, 0, mCursorRow + linesToInsert);
-                blockClear(0, mCursorRow, mColumns, linesToInsert);
+                int width = mRightMargin - mLeftMargin;
+                mScreen.blockCopy(mLeftMargin, mCursorRow, width, linesToMove, mLeftMargin, mCursorRow + linesToInsert);
+                blockClear(mLeftMargin, mCursorRow, width, linesToInsert);
             }
             break;
             case 'M': // "${CSI}${N}M" - delete N lines (DL).
             {
+                if (!isCursorInsideMargins()) break;
                 clearWrapAndCombiningState();
                 int linesAfterCursor = mBottomMargin - mCursorRow;
                 int linesToDelete = Math.min(getArg0(1), linesAfterCursor);
                 int linesToMove = linesAfterCursor - linesToDelete;
-                mScreen.blockCopy(0, mCursorRow + linesToDelete, mColumns, linesToMove, 0, mCursorRow);
-                blockClear(0, mCursorRow + linesToMove, mColumns, linesToDelete);
+                int width = mRightMargin - mLeftMargin;
+                mScreen.blockCopy(mLeftMargin, mCursorRow + linesToDelete, width, linesToMove, mLeftMargin, mCursorRow);
+                blockClear(mLeftMargin, mCursorRow + linesToMove, width, linesToDelete);
             }
             break;
             case 'P': // "${CSI}{N}P" - delete ${N} characters (DCH).
@@ -2624,8 +2646,9 @@ public final class TerminalEmulator implements TerminalRendererState {
                 // As characters are deleted, the remaining characters between the cursor and right margin move to the left.
                 // Character attributes move with the characters. The terminal adds blank spaces with no visual character
                 // attributes at the right margin. DCH has no effect outside the scrolling margins."
+                if (!isCursorInsideMargins()) break;
                 clearWrapAndCombiningState();
-                int cellsAfterCursor = mColumns - mCursorCol;
+                int cellsAfterCursor = mRightMargin - mCursorCol;
                 int cellsToDelete = Math.min(getArg0(1), cellsAfterCursor);
                 int cellsToMove = cellsAfterCursor - cellsToDelete;
                 mScreen.blockCopy(mCursorCol + cellsToDelete, mCursorRow, cellsToMove, 1, mCursorCol, mCursorRow);
@@ -2674,18 +2697,21 @@ public final class TerminalEmulator implements TerminalRendererState {
                 if (newCol != mCursorCol) setCursorCol(newCol);
                 break;
             case '?': // Esc [ ? -- start of a private parameter byte
-                continueSequence(ESC_CSI_QUESTIONMARK);
+                if (mArgIndex == 0 && mArgs[0] == -1) continueSequence(ESC_CSI_QUESTIONMARK);
+                else rejectCsiByte(b);
                 break;
             case '>': // "Esc [ >" -- start of a private parameter byte
-                continueSequence(ESC_CSI_BIGGERTHAN);
+                if (mArgIndex == 0 && mArgs[0] == -1) continueSequence(ESC_CSI_BIGGERTHAN);
+                else rejectCsiByte(b);
                 break;
             case '<': // "Esc [ <" -- start of a private parameter byte
             case '=': // "Esc [ =" -- start of a private parameter byte
-                mKittyKeyboardCommand = b;
-                continueSequence(ESC_CSI_KITTY_KEYBOARD);
-                break;
-            case '`': // Horizontal position absolute (HPA - http://www.vt100.net/docs/vt510-rm/HPA).
-                setCursorColRespectingOriginMode(getArg0(1) - 1);
+                if (mArgIndex == 0 && mArgs[0] == -1) {
+                    mKittyKeyboardCommand = b;
+                    continueSequence(ESC_CSI_KITTY_KEYBOARD);
+                } else {
+                    rejectCsiByte(b);
+                }
                 break;
             case 'b': // Repeat the preceding graphic character Ps times (REP).
                 if (mLastEmittedCodePoint == -1) break;
@@ -2738,9 +2764,7 @@ public final class TerminalEmulator implements TerminalRendererState {
                         mSession.write(dsr, 0, dsr.length);
                         break;
                     case 6: // Cursor position report (CPR):
-                        // Answer is ESC [ y ; x R, where x,y is
-                        // the cursor location.
-                        mSession.write(String.format(Locale.US, "\033[%d;%dR", mCursorRow + 1, mCursorCol + 1));
+                        reportCursorPosition(false);
                         break;
                     default:
                         break;
@@ -2754,9 +2778,11 @@ public final class TerminalEmulator implements TerminalRendererState {
                 // The escape sequence numbers bottom 2..24, and so do we (because we use a zero based numbering
                 // scheme, but we store the first line below the bottom-most scrolling line.
                 // As a result, we adjust the top line by -1, but we leave the bottom line alone.
-                // Also require that top + 2 <= bottom.
-                mTopMargin = Math.max(0, Math.min(getArg0(1) - 1, mRows - 2));
-                mBottomMargin = Math.max(mTopMargin + 2, Math.min(getArg1(mRows), mRows));
+                int top = getArg0(1);
+                int bottom = Math.min(getArg1(mRows), mRows);
+                if (top < 1 || top >= bottom) break;
+                mTopMargin = top - 1;
+                mBottomMargin = bottom;
 
                 // DECSTBM moves the cursor to column 1, line 1 of the page respecting origin mode.
                 setCursorPosition(0, 0);
@@ -3222,9 +3248,8 @@ public final class TerminalEmulator implements TerminalRendererState {
                     String colorSpec = textParameter.substring(separator + 1, end);
                     if ("?".equals(colorSpec)) {
                         reportColor("\033]4;" + colorIndex + ";", colorIndex, bellOrStringTerminator);
-                    } else {
-                        mColors.tryParseColor(colorIndex, colorSpec);
-                        mSession.onColorsChanged();
+                    } else if (!colorSpec.isEmpty() && !applyOscColor(colorIndex, colorSpec)) {
+                        break;
                     }
                     start = end + 1;
                 }
@@ -3240,9 +3265,8 @@ public final class TerminalEmulator implements TerminalRendererState {
                     if ("?".equals(colorSpec)) {
                         int osc = 10 + (specialIndex - TextStyle.COLOR_INDEX_FOREGROUND);
                         reportColor("\033]" + osc + ";", specialIndex, bellOrStringTerminator);
-                    } else if (!colorSpec.isEmpty()) {
-                        mColors.tryParseColor(specialIndex, colorSpec);
-                        mSession.onColorsChanged();
+                    } else if (!colorSpec.isEmpty() && !applyOscColor(specialIndex, colorSpec)) {
+                        break;
                     }
                     start = end + 1;
                 }
@@ -3455,6 +3479,13 @@ public final class TerminalEmulator implements TerminalRendererState {
         // cells. Reuse that operation and its accounting; do not count helper scrolls twice.
         mScreen.beginImagePlacement(right, bottom, insideColumns && insideRows ? this::scrollDownOneLine : null);
         return mScreen;
+    }
+
+    private boolean applyOscColor(int index, String spec) {
+        long version = mColors.getPaletteVersion();
+        if (!mColors.tryParseColor(index, spec)) return false;
+        if (mColors.getPaletteVersion() != version) mSession.onColorsChanged();
+        return true;
     }
 
     private void reportColor(String prefix, int index, String terminator) {
@@ -3674,7 +3705,7 @@ public final class TerminalEmulator implements TerminalRendererState {
             }
             continueSequence(mEscapeState);
         } else {
-            unknownSequence(b);
+            rejectCsiByte(b);
         }
     }
 
@@ -4071,43 +4102,54 @@ public final class TerminalEmulator implements TerminalRendererState {
     }
 
 
-    /** Reset terminal state so user can interact with it regardless of present state. */
-    public void reset() {
-        mKittyKeyboardMain.reset();
-        mKittyKeyboardAlt.reset();
-        mHyperlinkId = NO_HYPERLINK;
+    private void resetCursorAndRendition() {
         setCursorStyle();
-        mArgIndex = 0;
-        mContinueSequence = false;
-        mEscapeState = ESC_NONE;
         mInsertMode = false;
         mTopMargin = mLeftMargin = 0;
         mBottomMargin = mRows;
         mRightMargin = mColumns;
         clearWrapAndCombiningState();
-        mForeColor = mSavedStateMain.mSavedForeColor = mSavedStateAlt.mSavedForeColor = TextStyle.COLOR_INDEX_FOREGROUND;
-        mBackColor = mSavedStateMain.mSavedBackColor = mSavedStateAlt.mSavedBackColor = TextStyle.COLOR_INDEX_BACKGROUND;
-        setDefaultTabStops();
-
+        mLastEmittedCodePoint = -1;
+        mForeColor = TextStyle.COLOR_INDEX_FOREGROUND;
+        mBackColor = TextStyle.COLOR_INDEX_BACKGROUND;
+        mEffect = 0;
         mUseLineDrawingG0 = mUseLineDrawingG1 = false;
         mUseLineDrawingUsesG0 = true;
+        mColors.resetPalette();
+        mSession.onColorsChanged();
+    }
 
-        mSavedStateMain.mSavedCursorRow = mSavedStateMain.mSavedCursorCol = mSavedStateMain.mSavedEffect = mSavedStateMain.mSavedDecFlags = 0;
-        mSavedStateAlt.mSavedCursorRow = mSavedStateAlt.mSavedCursorCol = mSavedStateAlt.mSavedEffect = mSavedStateAlt.mSavedDecFlags = 0;
+    /** DECSTR restores terminal defaults without clearing the screen or custom tabs. */
+    private void softReset() {
+        mCurrentDecSetFlags &= ~(DECSET_BIT_ORIGIN_MODE | DECSET_BIT_LEFTRIGHT_MARGIN_MODE
+            | DECSET_BIT_APPLICATION_CURSOR_KEYS | DECSET_BIT_APPLICATION_KEYPAD);
+        setDecsetinternalBit(DECSET_BIT_AUTOWRAP, true);
+        if (!isCursorEnabled()) doDecSetOrReset(true, 25);
+        savedScreenState().reset();
+        resetCursorAndRendition();
+        finishSynchronizedOutput();
+    }
+
+    /** Reset terminal state so user can interact with it regardless of present state. */
+    public void reset() {
+        mKittyKeyboardMain.reset();
+        mKittyKeyboardAlt.reset();
+        mHyperlinkId = NO_HYPERLINK;
+        mArgIndex = 0;
+        mContinueSequence = false;
+        mEscapeState = ESC_NONE;
+        setDefaultTabStops();
         mSynchronizedFrame = null;
         mCompletedFrameGeneration = mFrameGeneration;
         mDeferredPaletteChange = false;
-        mCurrentDecSetFlags = 0;
         // Initial wrap-around is not accurate but makes terminal more useful, especially on a small screen:
-        setDecsetinternalBit(DECSET_BIT_AUTOWRAP, true);
-        setDecsetinternalBit(DECSET_BIT_CURSOR_ENABLED, true);
-        mSavedDecSetFlags = mSavedStateMain.mSavedDecFlags = mSavedStateAlt.mSavedDecFlags = mCurrentDecSetFlags;
+        mCurrentDecSetFlags = mSavedDecSetFlags = DECSET_BIT_AUTOWRAP | DECSET_BIT_CURSOR_ENABLED;
+        mSavedStateMain.reset();
+        mSavedStateAlt.reset();
+        resetCursorAndRendition();
 
         // XXX: Should we set terminal driver back to IUTF8 with termios?
         mUtf8Decoder.reset();
-
-        mColors.reset();
-        mSession.onColorsChanged();
 
         clearTerminalControlArgs();
         clearOscTypeVariables();
@@ -4243,6 +4285,17 @@ public final class TerminalEmulator implements TerminalRendererState {
         int mSavedEffect, mSavedForeColor, mSavedBackColor;
         int mSavedDecFlags;
         boolean mUseLineDrawingG0, mUseLineDrawingG1, mUseLineDrawingUsesG0 = true;
+        boolean mWrapAfterLastGlyph, mCursorAtLastPrintedCell;
+
+        void reset() {
+            mSavedCursorRow = mSavedCursorCol = mSavedEffect = 0;
+            mSavedForeColor = TextStyle.COLOR_INDEX_FOREGROUND;
+            mSavedBackColor = TextStyle.COLOR_INDEX_BACKGROUND;
+            mSavedDecFlags = DECSET_BIT_AUTOWRAP;
+            mUseLineDrawingG0 = mUseLineDrawingG1 = false;
+            mUseLineDrawingUsesG0 = true;
+            mWrapAfterLastGlyph = mCursorAtLastPrintedCell = false;
+        }
     }
 
     @Override

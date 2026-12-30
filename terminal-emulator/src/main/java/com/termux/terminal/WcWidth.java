@@ -16,6 +16,8 @@ public final class WcWidth {
     // From https://github.com/jquast/wcwidth/blob/master/wcwidth/table_zero.py
     // from https://github.com/jquast/wcwidth/pull/64
     // at commit 1b9b6585b0080ea5cb88dc9815796505724793fe (2022-12-16):
+    // Keep soft hyphen (U+00AD) and Prepended_Concatenation_Mark characters spacing.
+    // Hangul choseong filler (U+115F) stays wide; only medial and final Jamo are zero-width.
     private static final int[][] ZERO_WIDTH = {
         {0x00300, 0x0036f},  // Combining Grave Accent  ..Combining Latin Small Le
         {0x00483, 0x00489},  // Combining Cyrillic Titlo..Combining Cyrillic Milli
@@ -25,6 +27,7 @@ public final class WcWidth {
         {0x005c4, 0x005c5},  // Hebrew Mark Upper Dot   ..Hebrew Mark Lower Dot
         {0x005c7, 0x005c7},  // Hebrew Point Qamats Qata..Hebrew Point Qamats Qata
         {0x00610, 0x0061a},  // Arabic Sign Sallallahou ..Arabic Small Kasra
+        {0x0061c, 0x0061c},  // Arabic Letter Mark
         {0x0064b, 0x0065f},  // Arabic Fathatan         ..Arabic Wavy Hamza Below
         {0x00670, 0x00670},  // Arabic Letter Superscrip..Arabic Letter Superscrip
         {0x006d6, 0x006dc},  // Arabic Small High Ligatu..Arabic Small High Seen
@@ -131,6 +134,7 @@ public final class WcWidth {
         {0x01085, 0x01086},  // Myanmar Vowel Sign Shan ..Myanmar Vowel Sign Shan
         {0x0108d, 0x0108d},  // Myanmar Sign Shan Counci..Myanmar Sign Shan Counci
         {0x0109d, 0x0109d},  // Myanmar Vowel Sign Aiton..Myanmar Vowel Sign Aiton
+        {0x01160, 0x011ff},  // Hangul medial and final Jamo
         {0x0135d, 0x0135f},  // Ethiopic Combining Gemin..Ethiopic Combining Gemin
         {0x01712, 0x01714},  // Tagalog Vowel Sign I    ..Tagalog Sign Virama
         {0x01732, 0x01733},  // Hanunoo Vowel Sign I    ..Hanunoo Vowel Sign U
@@ -224,6 +228,7 @@ public final class WcWidth {
         {0x0abe5, 0x0abe5},  // Meetei Mayek Vowel Sign ..Meetei Mayek Vowel Sign
         {0x0abe8, 0x0abe8},  // Meetei Mayek Vowel Sign ..Meetei Mayek Vowel Sign
         {0x0abed, 0x0abed},  // Meetei Mayek Apun Iyek  ..Meetei Mayek Apun Iyek
+        {0x0d7b0, 0x0d7ff},  // Hangul Jamo Extended-B
         {0x0fb1e, 0x0fb1e},  // Hebrew Point Judeo-spani..Hebrew Point Judeo-spani
         {0x0fe00, 0x0fe0f},  // Variation Selector-1    ..Variation Selector-16
         {0x0fe20, 0x0fe2f},  // Combining Ligature Left ..Combining Cyrillic Titlo
@@ -337,6 +342,7 @@ public final class WcWidth {
         {0x11f40, 0x11f40},  // (nil)                   ..(nil)
         {0x11f42, 0x11f42},  // (nil)                   ..(nil)
         {0x11f5a, 0x11f5a},  // Kawi Sign Nukta         ..Kawi Sign Nukta
+        {0x13430, 0x1343f},  // Egyptian Hieroglyph Format Controls
         {0x13440, 0x13440},  // (nil)                   ..(nil)
         {0x13447, 0x13455},  // (nil)                   ..(nil)
         {0x1611e, 0x16129},  // Gurung Khema Vowel Sign ..Gurung Khema Vowel Lengt
@@ -347,9 +353,11 @@ public final class WcWidth {
         {0x16f8f, 0x16f92},  // Miao Tone Right         ..Miao Tone Below
         {0x16fe4, 0x16fe4},  // Khitan Small Script Fill..Khitan Small Script Fill
         {0x1bc9d, 0x1bc9e},  // Duployan Thick Letter Se..Duployan Double Mark
+        {0x1bca0, 0x1bca3},  // Shorthand Format Controls
         {0x1cf00, 0x1cf2d},  // Znamenny Combining Mark ..Znamenny Combining Mark
         {0x1cf30, 0x1cf46},  // Znamenny Combining Tonal..Znamenny Priznak Modifie
         {0x1d167, 0x1d169},  // Musical Symbol Combining..Musical Symbol Combining
+        {0x1d173, 0x1d17a},  // Musical Symbol Beam, Tie, Slur, and Phrase Controls
         {0x1d17b, 0x1d182},  // Musical Symbol Combining..Musical Symbol Combining
         {0x1d185, 0x1d18b},  // Musical Symbol Combining..Musical Symbol Combining
         {0x1d1aa, 0x1d1ad},  // Musical Symbol Combining..Musical Symbol Combining
@@ -377,6 +385,8 @@ public final class WcWidth {
         {0x1e6f5, 0x1e6f5},  // Tai Yo Sign Om          ..Tai Yo Sign Om
         {0x1e8d0, 0x1e8d6},  // Mende Kikakui Combining ..Mende Kikakui Combining
         {0x1e944, 0x1e94a},  // Adlam Alif Lengthener   ..Adlam Nukta
+        {0xe0001, 0xe0001},  // Language Tag
+        {0xe0020, 0xe007f},  // Tag Space               ..Cancel Tag
         {0xe0100, 0xe01ef},  // Variation Selector-17   ..Variation Selector-256
     };
 

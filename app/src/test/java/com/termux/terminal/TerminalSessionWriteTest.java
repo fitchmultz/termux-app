@@ -182,4 +182,22 @@ public class TerminalSessionWriteTest extends TerminalSessionWriteFixture {
         assertEquals(-1, session.mTerminalToProcessIOQueue.read(new byte[1], false));
         assertEquals(Collections.singletonList(TerminalSession.InputRejectionReason.CLOSED), client.rejected);
     }
+
+    @Test public void negativeSurrogateAndOutOfRangeCodePointsThrowWithoutWriting() {
+        for (int bad : new int[]{-1, Integer.MIN_VALUE, 0xD800, 0xDFFF, 1114112}) {
+            try {
+                session.tryWriteCodePoint(false, bad);
+                fail("Expected IllegalArgumentException for code point " + bad);
+            } catch (IllegalArgumentException expected) {
+                // Expected.
+            }
+            try {
+                session.tryWriteCodePointAndReserveRelease(true, bad, 4);
+                fail("Expected IllegalArgumentException for reserved code point " + bad);
+            } catch (IllegalArgumentException expected) {
+                // Expected.
+            }
+        }
+        assertEquals(0, drain(session).length);
+    }
 }

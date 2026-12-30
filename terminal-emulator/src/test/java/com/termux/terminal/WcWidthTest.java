@@ -6,7 +6,7 @@ public class WcWidthTest extends TestCase {
 
 	private static void assertWidthIs(int expectedWidth, int codePoint) {
 		int wcWidth = WcWidth.width(codePoint);
-		assertEquals(expectedWidth, wcWidth);
+		assertEquals("U+" + Integer.toHexString(codePoint), expectedWidth, wcWidth);
 	}
 
 	public void testAllUnicodeWidthsMatchIntervalsAndBoundedVariationLookahead() {
@@ -59,7 +59,7 @@ public class WcWidthTest extends TestCase {
 		assertWidthIs(0, 0x2060);
 		// U+00AD SOFT HYPHEN is spacing graphical width 1 in terminals.
 		assertWidthIs(1, 0x00AD);
-		assertWidthIs(1, 0x11A3);
+		assertWidthIs(0, 0x11A3); // Hangul jungseong (medial Jamo).
 
 		assertWidthIs(2, 0x1F428); // KOALA.
 		assertWidthIs(2, 0x231a);  // WATCH.

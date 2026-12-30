@@ -1,5 +1,6 @@
 package com.termux.terminal;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 
 /**
@@ -9,14 +10,17 @@ import java.util.Arrays;
  * Pixels and placements use TerminalBitmap/TerminalBuffer, not a second renderer.
  */
 final class KittyImage {
+    static final int MAX_PNG_CHUNK_SIZE = 4 * 1024 * 1024;
     char action = 't', delete = 'a';
-    int format = 32, quiet, columns, rows, pixelWidth, pixelHeight;
-    int sourceX, sourceY, sourceWidth, sourceHeight;
+    int format = 32, quiet, columns, rows;
+    long pixelWidth, pixelHeight;
+    long sourceX, sourceY, sourceWidth, sourceHeight;
     long imageId, placementId;
     boolean more, noMove, hasQuiet, continuation = true;
     String error;
     private byte[] data;
-    private int length, bits, accumulator, padding, base64Length, expectedLength;
+    private ArrayList<byte[]> chunks;
+    private int chunkOffset, length, bits, accumulator, padding, base64Length, expectedLength;
 
     KittyImage(StringBuilder header) {
         // Continue reading after an error so a later i/q still identifies/silences the reply.
@@ -29,41 +33,44 @@ final class KittyImage {
                 fail("EINVAL");
             } else {
                 char key = header.charAt(start);
-                if (key != 'm' && key != 'q') continuation = false;
                 String value = header.substring(start + 2, end);
                 try {
                     switch (key) {
                         case 'a':
+                            continuation = false;
                             action = character(value);
                             if ("tTpqd".indexOf(action) < 0) fail("ENOTSUP");
                             break;
                         case 'd':
+                            continuation = false;
                             delete = character(value);
                             if ("aAiI".indexOf(delete) < 0) fail("ENOTSUP");
                             break;
-                        case 't': if (character(value) != 'd') fail("ENOTSUP"); break;
-                        case 'o': case 'e': fail("ENOTSUP"); break;
+                        case 't': continuation = false; if (character(value) != 'd') fail("ENOTSUP"); break;
+                        case 'o': case 'e': continuation = false; fail("ENOTSUP"); break;
                         case 'f':
+                            continuation = false;
                             format = (int) number(value, 100);
                             if (format != 24 && format != 32 && format != 100) fail("ENOTSUP");
                             break;
-                        case 'i': imageId = number(value, 0xffffffffL); break;
-                        case 'p': placementId = number(value, 0xffffffffL); break;
+                        case 'i': continuation = false; imageId = number(value, 0xffffffffL); break;
+                        case 'p': continuation = false; placementId = number(value, 0xffffffffL); break;
                         case 'm': more = number(value, 1) == 1; hasMore = true; break;
                         case 'q': quiet = (int) number(value, 2); hasQuiet = true; break;
-                        case 'C': noMove = number(value, 1) == 1; break;
-                        case 'c': columns = (int) number(value, TerminalBitmap.MAX_BITMAP_CELLS); break;
-                        case 'r': rows = (int) number(value, TerminalBitmap.MAX_BITMAP_CELLS); break;
-                        case 's': pixelWidth = (int) number(value, TerminalBitmap.MAX_BITMAP_DIMENSION); break;
-                        case 'v': pixelHeight = (int) number(value, TerminalBitmap.MAX_BITMAP_DIMENSION); break;
-                        case 'x': sourceX = (int) number(value, Integer.MAX_VALUE); break;
-                        case 'y': sourceY = (int) number(value, Integer.MAX_VALUE); break;
-                        case 'w': sourceWidth = (int) number(value, Integer.MAX_VALUE); break;
-                        case 'h': sourceHeight = (int) number(value, Integer.MAX_VALUE); break;
+                        case 'C': continuation = false; noMove = number(value, 1) == 1; break;
+                        case 'c': continuation = false; columns = (int) number(value, TerminalBitmap.MAX_BITMAP_CELLS); break;
+                        case 'r': continuation = false; rows = (int) number(value, TerminalBitmap.MAX_BITMAP_CELLS); break;
+                        case 's': continuation = false; pixelWidth = number(value, 0xffffffffL); break;
+                        case 'v': continuation = false; pixelHeight = number(value, 0xffffffffL); break;
+                        case 'x': continuation = false; sourceX = number(value, 0xffffffffL); break;
+                        case 'y': continuation = false; sourceY = number(value, 0xffffffffL); break;
+                        case 'w': continuation = false; sourceWidth = number(value, 0xffffffffL); break;
+                        case 'h': continuation = false; sourceHeight = number(value, 0xffffffffL); break;
                         // Do not silently turn virtual/relative/offset/stacked placements into
                         // ordinary cell images. Zero/default values require no extra capability.
                         case 'I': case 'U': case 'P': case 'Q': case 'X': case 'Y':
                         case 'H': case 'V': case 'z': case 'S': case 'O':
+                            continuation = false;
                             if (!value.equals("0")) fail("ENOTSUP");
                             break;
                         default: break; // Unknown extension keys are ignored by the protocol.
@@ -98,6 +105,8 @@ final class KittyImage {
     void fail(String code) {
         if (error == null) error = code;
         data = null; // Failed/cancelled transfers never retain their large partial payload.
+        chunks = null;
+        chunkOffset = 0;
     }
 
     void continueWith(KittyImage next) {
@@ -107,13 +116,13 @@ final class KittyImage {
     }
 
     void start() {
-        if (error != null || action == 'p' || action == 'd' || data != null) return;
+        if (error != null || action == 'p' || action == 'd' || data != null || chunks != null) return;
         if (format != 100) {
             if (!TerminalBitmap.isBitmapSizeValid(pixelWidth, pixelHeight)) {
                 fail("EINVAL");
                 return;
             }
-            expectedLength = (int) ((long) pixelWidth * pixelHeight * (format / 8));
+            expectedLength = (int) (pixelWidth * pixelHeight * (format / 8));
         }
     }
 
@@ -121,6 +130,7 @@ final class KittyImage {
     void read(int c) {
         if (error != null) return;
         if (action == 'p' || action == 'd') { fail("EINVAL"); return; }
+        if (c == ' ' || c == '\t' || c == '\r' || c == '\n') return;
         if (c == '=') {
             if (++padding > 2) { fail("EBADDATA"); return; }
             base64Length++;
@@ -135,33 +145,90 @@ final class KittyImage {
         bits += 6;
         if (bits >= 8) {
             bits -= 8;
-            int limit = expectedLength > 0 ? expectedLength : TerminalBitmap.MAX_IMAGE_DATA_SIZE;
-            if (length >= limit) {
+            if (expectedLength > 0) {
+                if (length >= expectedLength) {
+                    fail("EINVAL");
+                    return;
+                }
+            } else if (length >= TerminalBitmap.MAX_IMAGE_DATA_SIZE) {
                 fail("ENOSPC");
                 return;
             }
-            if (data == null || length == data.length) {
-                int capacity = (int) Math.min(limit, Math.max(4096L, length * 2L));
-                // Keep the first allocation small, then skip a near-full buffer for raw uploads.
-                if (data != null && expectedLength > 0 && capacity >= expectedLength - (expectedLength >>> 2)) {
-                    capacity = expectedLength;
-                }
-                try { data = data == null ? new byte[capacity] : Arrays.copyOf(data, capacity); }
-                catch (OutOfMemoryError allocation) { fail("ENOSPC"); return; }
+            if (data == null || chunkOffset == data.length) {
+                if (!growBuffer()) return;
             }
-            data[length++] = (byte) (accumulator >>> bits);
+            data[chunkOffset++] = (byte) (accumulator >>> bits);
+            length++;
         }
+    }
+
+    private boolean growBuffer() {
+        try {
+            if (expectedLength > 0) {
+                int capacity = nextRawCapacity(length, expectedLength, data != null);
+                data = data == null ? new byte[capacity] : Arrays.copyOf(data, capacity);
+                return true;
+            }
+            int remaining = TerminalBitmap.MAX_IMAGE_DATA_SIZE - length;
+            if (data == null) {
+                data = new byte[Math.min(remaining, 4096)];
+                return true;
+            }
+            if (data.length < MAX_PNG_CHUNK_SIZE) {
+                int cap = Math.min(TerminalBitmap.MAX_IMAGE_DATA_SIZE, MAX_PNG_CHUNK_SIZE);
+                int capacity = (int) Math.min(cap, Math.max(4096L, data.length * 2L));
+                data = Arrays.copyOf(data, capacity);
+                return true;
+            }
+            if (chunks == null) chunks = new ArrayList<>();
+            chunks.add(data);
+            data = new byte[Math.min(MAX_PNG_CHUNK_SIZE, remaining)];
+            chunkOffset = 0;
+            return true;
+        } catch (OutOfMemoryError allocation) {
+            fail("ENOSPC");
+            return false;
+        }
+    }
+
+    static int nextRawCapacity(int currentLength, int expectedLength, boolean hasBuffer) {
+        int capacity = (int) Math.min(expectedLength, Math.max(4096L, currentLength * 2L));
+        // Keep the first allocation small, then skip a near-full buffer for raw uploads.
+        if (hasBuffer && capacity >= expectedLength - (expectedLength >>> 2)) {
+            capacity = expectedLength;
+        }
+        return capacity;
     }
 
     byte[] finish() {
         if (error != null) return null;
-        if (length == 0 || bits == 6 || (padding != 0 &&
-            (base64Length % 4 != 0 || (padding == 1 ? bits != 2 : bits != 4)))) {
+        if (length == 0 || bits == 6 ||
+            (bits != 0 && (accumulator & ((1 << bits) - 1)) != 0) ||
+            (padding != 0 && (base64Length % 4 != 0 || (padding == 1 ? bits != 2 : bits != 4)))) {
             fail("EBADDATA");
             return null;
         }
         if (format != 100 && length != expectedLength) { fail("EINVAL"); return null; }
-        try { return data.length == length ? data : Arrays.copyOf(data, length); }
-        catch (OutOfMemoryError allocation) { fail("ENOSPC"); return null; }
+        if (chunks == null) {
+            try { return data.length == length ? data : Arrays.copyOf(data, length); }
+            catch (OutOfMemoryError allocation) { fail("ENOSPC"); return null; }
+        }
+        try {
+            byte[] result = new byte[length];
+            int offset = 0;
+            for (int i = 0; i < chunks.size(); i++) {
+                byte[] chunk = chunks.set(i, null);
+                System.arraycopy(chunk, 0, result, offset, chunk.length);
+                offset += chunk.length;
+            }
+            System.arraycopy(data, 0, result, offset, chunkOffset);
+            chunks = null;
+            data = null;
+            chunkOffset = 0;
+            return result;
+        } catch (OutOfMemoryError allocation) {
+            fail("ENOSPC");
+            return null;
+        }
     }
 }

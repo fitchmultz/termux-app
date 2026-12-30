@@ -13,8 +13,10 @@ import org.robolectric.shadows.ShadowParcelFileDescriptor;
 import org.robolectric.util.ReflectionHelpers;
 
 import java.io.File;
+import java.io.FileInputStream;
 import java.util.Collections;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.Assert.*;
 public class TerminalSessionLifecycleTest extends TerminalSessionWriteFixture {
@@ -166,5 +168,169 @@ public class TerminalSessionLifecycleTest extends TerminalSessionWriteFixture {
         NoPty.waiter.join(5000);
         assertFalse(NoPty.waiter.isAlive());
         assertEquals(Collections.singletonList(445), NoPty.waitedPids);
+    }
+
+    @Config(shadows = OpenFileAdoption.class)
+    @Test public void activeReaderDefersMasterCloseUntilReleaseAndStopsPollingOnClose() throws Exception {
+        File file = File.createTempFile("terminal-pty-reader", ".test");
+        try (ParcelFileDescriptor owner = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_WRITE)) {
+            OpenFileAdoption.owner = owner;
+            int descriptor = owner.getFd();
+            TerminalPty pty = new TerminalPty(descriptor);
+            pty.prepareReader();
+            pty.markReaderStarted();
+            java.io.FileDescriptor borrowed = pty.getFileDescriptor();
+            assertTrue(borrowed.valid());
+
+            // R06-2: setWindowSize works while open.
+            pty.setWindowSize(24, 80, 8, 16);
+            assertEquals(Collections.singletonList(descriptor), NoPty.resizedFds);
+
+            // R06-1: close() while readerStarted keeps master open until releaseReader(),
+            // stops setWindowSize(), and makes read() return -1 without blocking in Os.poll(-1).
+            pty.close();
+            assertTrue("Master FD must stay valid until releaseReader()", borrowed.valid());
+            pty.setWindowSize(30, 100, 8, 16);
+            assertEquals(1, NoPty.resizedFds.size());
+            FileInputStream in = new FileInputStream(borrowed);
+            try {
+                assertEquals(-1, pty.read(in, new byte[64]));
+                assertTrue("Master FD must remain valid right before releaseReader()", borrowed.valid());
+                pty.releaseReader();
+                assertFalse("releaseReader() must close master once close() was called", borrowed.valid());
+            } finally {
+                in.close();
+            }
+            // Idempotent repeat calls.
+            pty.close();
+            pty.releaseReader();
+        } finally {
+            OpenFileAdoption.owner = null;
+            file.delete();
+        }
+    }
+
+    @Config(shadows = OpenFileAdoption.class)
+    @Test public void updateSizeOnlyUpdatesPtyWhileStartingOrRunning() throws Exception {
+        File file = File.createTempFile("terminal-pty-resize", ".test");
+        try (ParcelFileDescriptor owner = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_WRITE)) {
+            OpenFileAdoption.owner = owner;
+            int descriptor = owner.getFd();
+            TerminalPty pty = new TerminalPty(descriptor);
+            ReflectionHelpers.setField(session, "mPty", pty);
+            ReflectionHelpers.setField(session, "mTerminalFileDescriptor", descriptor);
+
+            session.updateSize(90, 30, 8, 16);
+            assertEquals(Collections.singletonList(descriptor), NoPty.resizedFds);
+            assertEquals(90, session.getEmulator().mColumns);
+            assertEquals(30, session.getEmulator().mRows);
+
+            for (TerminalSession.ShellState state : new TerminalSession.ShellState[]{
+                TerminalSession.ShellState.DRAINING,
+                TerminalSession.ShellState.EXITED,
+                TerminalSession.ShellState.FAILED,
+                TerminalSession.ShellState.CANCELLED
+            }) {
+                ReflectionHelpers.setField(session, "mShellState", state);
+                session.updateSize(70, 20, 8, 16);
+            }
+            assertEquals("Exited/draining/failed/cancelled sessions must not resize PTY",
+                1, NoPty.resizedFds.size());
+            assertEquals(70, session.getEmulator().mColumns);
+            assertEquals(20, session.getEmulator().mRows);
+            pty.close();
+        } finally {
+            OpenFileAdoption.owner = null;
+            file.delete();
+        }
+    }
+
+    @Test public void initializeEmulatorIsNoopOutsideCreatedState() {
+        for (TerminalSession.ShellState state : new TerminalSession.ShellState[]{
+            TerminalSession.ShellState.STARTING,
+            TerminalSession.ShellState.RUNNING,
+            TerminalSession.ShellState.DRAINING,
+            TerminalSession.ShellState.EXITED,
+            TerminalSession.ShellState.FAILED,
+            TerminalSession.ShellState.CANCELLED
+        }) {
+            TerminalSession s = fresh(client);
+            ReflectionHelpers.setField(s, "mShellState", state);
+            s.initializeEmulator(80, 24, 8, 16);
+        }
+        assertEquals(0, NoPty.createCalls);
+    }
+
+    @Test public void finishIfRunningDuringStartingCancelsKillsCleansUpAndNotifiesOnce() throws Exception {
+        NoPty.createFailure = null;
+        NoPty.returnedDescriptor = 24;
+        NoPty.returnedPid = 555;
+        TerminalSession starting = fresh(client);
+        NoPty.onCreateSubprocess = () -> {
+            // Arrives while mShellState == STARTING and mShellPid == 0.
+            starting.finishIfRunning();
+            assertTrue("Must not signal pid 0 before subprocess returns", NoSignals.killedPids.isEmpty());
+            assertEquals(0, client.finished);
+        };
+
+        starting.initializeEmulator(80, 24, 8, 16);
+
+        assertFalse(starting.isRunning());
+        assertEquals(128 + OsConstants.SIGKILL, starting.getExitStatus());
+        assertEquals(Collections.singletonList(555), NoSignals.killedPids);
+        assertEquals(Collections.singletonList(OsConstants.SIGKILL), NoSignals.signals);
+        assertEquals(Collections.singletonList(24), NoPty.closed);
+        assertEquals(1, client.finished);
+        assertTrue(NoPty.waited.await(5, TimeUnit.SECONDS));
+        NoPty.waiter.join(5000);
+        assertFalse(NoPty.waiter.isAlive());
+        assertEquals(Collections.singletonList(555), NoPty.waitedPids);
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+        assertEquals("Waiter exit after STARTING cancellation must not fire a second onSessionFinished",
+            1, client.finished);
+    }
+
+    @Test public void nullClientAndDetachedClientNeverThrowNpe() {
+        TerminalSession nullClientSession = fresh(null);
+        nullClientSession.mEmulator = new TerminalEmulator(nullClientSession, 80, 24, 8, 16, 100, null);
+        nullClientSession.notifyScreenUpdate();
+        nullClientSession.titleChanged("old", "new");
+        nullClientSession.onBell();
+        nullClientSession.onColorsChanged();
+        nullClientSession.onCopyTextToClipboard("text");
+        nullClientSession.onPasteTextFromClipboard();
+        assertFalse(nullClientSession.tryWrite("closed"));
+        nullClientSession.finishIfRunning();
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+
+        Client first = new Client();
+        Client second = new Client();
+        TerminalSession swapped = fresh(first);
+        swapped.updateTerminalSessionClient(null);
+        swapped.onBell();
+        swapped.finishIfRunning();
+        assertEquals(0, first.finished);
+        swapped.updateTerminalSessionClient(second);
+        swapped.titleChanged("a", "b");
+    }
+
+    @Test public void constructingSessionOnWorkerThreadBindsHandlerToMainLooper() throws Exception {
+        AtomicReference<TerminalSession> created = new AtomicReference<>();
+        AtomicReference<Throwable> failure = new AtomicReference<>();
+        Thread worker = new Thread(() -> {
+            try {
+                assertNull(Looper.myLooper());
+                created.set(new TerminalSession("/unused", "/", new String[0], new String[0], 100, client));
+            } catch (Throwable t) {
+                failure.set(t);
+            }
+        }, "session-constructor-worker");
+        worker.start();
+        worker.join(5000);
+        assertNull(failure.get());
+        assertNotNull(created.get());
+        assertSame(Looper.getMainLooper(), created.get().mMainThreadHandler.getLooper());
+        assertNull(created.get().getCwd());
+        created.get().cleanupResources(0);
     }
 }

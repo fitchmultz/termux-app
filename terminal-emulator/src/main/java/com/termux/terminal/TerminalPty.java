@@ -25,6 +25,9 @@ final class TerminalPty implements Closeable {
     private final ParcelFileDescriptor master;
     private ParcelFileDescriptor[] processExitPipe;
     private boolean processHasExited;
+    private boolean readerStarted;
+    private boolean closed;
+    private boolean resourcesClosed;
     private final StructPollfd terminal = new StructPollfd();
     private final StructPollfd exit = new StructPollfd();
     private final StructPollfd[] pollDescriptors = { terminal, exit };
@@ -33,7 +36,8 @@ final class TerminalPty implements Closeable {
         master = ParcelFileDescriptor.adoptFd(descriptor);
     }
 
-    void prepareReader() throws IOException {
+    synchronized void prepareReader() throws IOException {
+        if (closed) throw new IOException("Terminal PTY already closed");
         processExitPipe = ParcelFileDescriptor.createPipe();
         terminal.fd = getFileDescriptor();
         terminal.events = (short) OsConstants.POLLIN;
@@ -41,13 +45,27 @@ final class TerminalPty implements Closeable {
         exit.events = (short) OsConstants.POLLIN;
     }
 
+    synchronized void markReaderStarted() throws IOException {
+        if (closed) throw new IOException("Terminal PTY already closed");
+        readerStarted = true;
+    }
+
     FileDescriptor getFileDescriptor() {
         return master.getFileDescriptor();
     }
 
+    synchronized void setWindowSize(int rows, int cols, int cellWidth, int cellHeight) {
+        if (closed) return;
+        JNI.setPtyWindowSize(master.getFd(), rows, cols, cellWidth, cellHeight);
+    }
+
     /** The waiter closes only the wakeup writer, never the PTY being read. */
     synchronized void processExited() throws IOException {
-        if (processExitPipe != null) processExitPipe[1].close();
+        if (processExitPipe != null && !resourcesClosed) processExitPipe[1].close();
+    }
+
+    private synchronized boolean isClosed() {
+        return closed;
     }
 
     /**
@@ -59,26 +77,45 @@ final class TerminalPty implements Closeable {
      * https://github.com/torvalds/linux/blob/v6.18/drivers/tty/n_tty.c#L2500-L2511
      */
     int read(FileInputStream input, byte[] buffer) throws IOException {
+        if (isClosed()) return -1;
         try {
             if (!processHasExited) {
                 Os.poll(pollDescriptors, -1);
                 processHasExited = exit.revents != 0;
             }
+            if (isClosed()) return -1;
             // The first poll may have inspected the PTY before the exit pipe became ready.
             if (processHasExited) Os.poll(pollDescriptors, 0);
         } catch (ErrnoException e) {
             throw e.rethrowAsIOException();
         }
+        if (isClosed()) return -1;
         if ((terminal.revents & OsConstants.POLLIN) == 0) return -1;
         return input.read(buffer);
     }
 
-    @Override
-    public synchronized void close() throws IOException {
+    private void closeOwnedResources() throws IOException {
+        if (resourcesClosed) return;
+        resourcesClosed = true;
         try (ParcelFileDescriptor ignoredMaster = master;
              ParcelFileDescriptor ignoredRead = processExitPipe == null ? null : processExitPipe[0];
              ParcelFileDescriptor ignoredWrite = processExitPipe == null ? null : processExitPipe[1]) {
             // Closing all three resources also covers partially initialized setup.
         }
+    }
+
+    @Override
+    public synchronized void close() throws IOException {
+        closed = true;
+        if (readerStarted) {
+            if (processExitPipe != null && !resourcesClosed) processExitPipe[1].close();
+            return;
+        }
+        closeOwnedResources();
+    }
+
+    synchronized void releaseReader() throws IOException {
+        readerStarted = false;
+        if (closed) closeOwnedResources();
     }
 }

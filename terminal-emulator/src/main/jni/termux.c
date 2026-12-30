@@ -54,6 +54,129 @@ static void free_string_array(char** array)
     free(array);
 }
 
+static int open_retry(const char* path, int flags)
+{
+    int fd;
+    do {
+        fd = open(path, flags);
+    } while (fd == -1 && errno == EINTR);
+    return fd;
+}
+
+static int dup2_retry(int oldfd, int newfd)
+{
+    int ret;
+    do {
+        ret = dup2(oldfd, newfd);
+    } while (ret == -1 && errno == EINTR);
+    return ret;
+}
+
+static int tcsetattr_retry(int fd, int optional_actions, const struct termios* termios_p)
+{
+    int ret;
+    do {
+        ret = tcsetattr(fd, optional_actions, termios_p);
+    } while (ret == -1 && errno == EINTR);
+    return ret;
+}
+
+static int ioctl_winsize_retry(int fd, struct winsize* sz)
+{
+    int ret;
+    do {
+        ret = ioctl(fd, TIOCSWINSZ, sz);
+    } while (ret == -1 && errno == EINTR);
+    return ret;
+}
+
+static char* jstring_to_utf8(JNIEnv* env, jstring str, char const** error_message)
+{
+    jsize raw_len = (*env)->GetStringLength(env, str);
+    if ((*env)->ExceptionCheck(env)) return NULL;
+    if (raw_len < 0) {
+        *error_message = "Invalid JNI string length";
+        return NULL;
+    }
+
+    size_t len = (size_t) raw_len;
+    const jchar* chars = (*env)->GetStringChars(env, str, NULL);
+    if (!chars) return NULL;
+
+    size_t utf8_len = 0;
+    for (size_t i = 0; i < len; ++i) {
+        uint32_t cp = chars[i];
+        if (cp == 0u) {
+            (*env)->ReleaseStringChars(env, str, chars);
+            *error_message = "String contains embedded NUL";
+            return NULL;
+        }
+        size_t add = 0;
+        if (cp <= 0x7Fu) {
+            add = 1u;
+        } else if (cp <= 0x7FFu) {
+            add = 2u;
+        } else if (cp >= 0xD800u && cp <= 0xDBFFu) {
+            if (i + 1u < len && chars[i + 1u] >= 0xDC00u && chars[i + 1u] <= 0xDFFFu) {
+                ++i;
+                add = 4u;
+            } else {
+                add = 3u;
+            }
+        } else {
+            add = 3u;
+        }
+        if (utf8_len > SIZE_MAX - 1u - add) {
+            (*env)->ReleaseStringChars(env, str, chars);
+            *error_message = "UTF-8 string length overflow";
+            return NULL;
+        }
+        utf8_len += add;
+    }
+
+    char* out = (char*) malloc(utf8_len + 1u);
+    if (!out) {
+        (*env)->ReleaseStringChars(env, str, chars);
+        *error_message = "malloc() failed for UTF-8 string";
+        return NULL;
+    }
+
+    size_t pos = 0;
+    for (size_t i = 0; i < len; ++i) {
+        uint32_t cp = chars[i];
+        if (cp >= 0xD800u && cp <= 0xDBFFu) {
+            if (i + 1u < len && chars[i + 1u] >= 0xDC00u && chars[i + 1u] <= 0xDFFFu) {
+                uint32_t low = chars[++i];
+                cp = 0x10000u + (((cp - 0xD800u) << 10u) | (low - 0xDC00u));
+            } else {
+                cp = 0xFFFDu;
+            }
+        } else if (cp >= 0xDC00u && cp <= 0xDFFFu) {
+            cp = 0xFFFDu;
+        }
+
+        if (cp <= 0x7Fu) {
+            out[pos++] = (char) cp;
+        } else if (cp <= 0x7FFu) {
+            out[pos++] = (char) (0xC0u | (cp >> 6u));
+            out[pos++] = (char) (0x80u | (cp & 0x3Fu));
+        } else if (cp <= 0xFFFFu) {
+            out[pos++] = (char) (0xE0u | (cp >> 12u));
+            out[pos++] = (char) (0x80u | ((cp >> 6u) & 0x3Fu));
+            out[pos++] = (char) (0x80u | (cp & 0x3Fu));
+        } else {
+            out[pos++] = (char) (0xF0u | (cp >> 18u));
+            out[pos++] = (char) (0x80u | ((cp >> 12u) & 0x3Fu));
+            out[pos++] = (char) (0x80u | ((cp >> 6u) & 0x3Fu));
+            out[pos++] = (char) (0x80u | (cp & 0x3Fu));
+        }
+    }
+    out[pos] = '\0';
+
+    (*env)->ReleaseStringChars(env, str, chars);
+    return out;
+}
+
 static unsigned short clamp_u16_dim(jint value)
 {
     if (value <= 0) return 0;
@@ -207,7 +330,7 @@ static void close_inherited_fds_async_safe(long max_fd)
     if (syscall(SYS_close_range, 3U, ~0U, 0U) == 0) return;
 #endif
 #if defined(__linux__) && defined(SYS_getdents64)
-    int dir_fd = open("/proc/self/fd", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    int dir_fd = open_retry("/proc/self/fd", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (dir_fd >= 0) {
         uint64_t aligned_buf[128];
         char* buf = (char*) aligned_buf;
@@ -349,7 +472,7 @@ static int create_subprocess(JNIEnv* env,
         jint cell_width,
         jint cell_height)
 {
-    int ptm = open("/dev/ptmx", O_RDWR | O_CLOEXEC);
+    int ptm = open_retry("/dev/ptmx", O_RDWR | O_CLOEXEC);
     if (ptm < 0) return throw_runtime_exception(env, "Cannot open /dev/ptmx");
 
 #ifdef LACKS_PTSNAME_R
@@ -373,12 +496,12 @@ static int create_subprocess(JNIEnv* env,
     if (tcgetattr(ptm, &tios) == 0) {
         tios.c_iflag |= IUTF8;
         tios.c_iflag &= ~(tcflag_t) (IXON | IXOFF);
-        tcsetattr(ptm, TCSANOW, &tios);
+        tcsetattr_retry(ptm, TCSANOW, &tios);
     }
 
     /** Set initial winsize. */
     struct winsize sz = make_winsize(rows, columns, cell_width, cell_height);
-    ioctl(ptm, TIOCSWINSZ, &sz);
+    ioctl_winsize_retry(ptm, &sz);
 
     // Prepare non-null exec vectors (with a reserved leading slot for ENOEXEC _PATH_BSHELL fallback)
     // and fd-limit fallback before fork() so the child runs strictly async-signal-safe code.
@@ -401,15 +524,27 @@ static int create_subprocess(JNIEnv* env,
         // Child executes strictly async-signal-safe POSIX/Linux syscalls only.
         sigset_t signals_to_unblock;
         sigfillset(&signals_to_unblock);
-        sigprocmask(SIG_UNBLOCK, &signals_to_unblock, 0);
+        sigprocmask(SIG_UNBLOCK, &signals_to_unblock, NULL);
+
+        static const int signals_to_reset[] = {
+            SIGHUP, SIGINT, SIGQUIT, SIGPIPE, SIGALRM, SIGTERM,
+            SIGUSR1, SIGUSR2, SIGCHLD, SIGTSTP, SIGTTIN, SIGTTOU,
+        };
+        struct sigaction default_action;
+        memset(&default_action, 0, sizeof(default_action));
+        default_action.sa_handler = SIG_DFL;
+        sigemptyset(&default_action.sa_mask);
+        for (size_t i = 0; i < sizeof(signals_to_reset) / sizeof(signals_to_reset[0]); ++i) {
+            sigaction(signals_to_reset[i], &default_action, NULL);
+        }
 
         close(ptm);
         setsid();
 
-        int pts = open(devname, O_RDWR);
+        int pts = open_retry(devname, O_RDWR);
         if (pts < 0) _exit(127);
 
-        if (dup2(pts, 0) < 0 || dup2(pts, 1) < 0 || dup2(pts, 2) < 0) _exit(127);
+        if (dup2_retry(pts, 0) < 0 || dup2_retry(pts, 1) < 0 || dup2_retry(pts, 2) < 0) _exit(127);
 
         close_inherited_fds_async_safe(max_fd);
 
@@ -445,8 +580,8 @@ JNIEXPORT jint JNICALL Java_com_termux_terminal_JNI_createSubprocess(
     if (process_id_size < 1) return throw_runtime_exception(env, "processIdArray must have at least one element");
 
     char const* error_message = NULL;
-    char const* cmd_cwd = NULL;
-    char const* cmd_utf8 = NULL;
+    char* cmd_cwd = NULL;
+    char* cmd_utf8 = NULL;
     char** argv_storage = NULL;
     char** envp = NULL;
     int procId = 0;
@@ -458,24 +593,15 @@ JNIEXPORT jint JNICALL Java_com_termux_terminal_JNI_createSubprocess(
         // Reserve slot 0 for async-signal-safe ENOEXEC _PATH_BSHELL fallback; argv[0..] lives at argv_storage[1..].
         argv_storage = (char**) calloc((size_t) size + 2, sizeof(char*));
         if (!argv_storage) return throw_runtime_exception(env, "Couldn't allocate argv array");
-        for (int i = 0; i < size; ++i) {
+        for (jsize i = 0; i < size; ++i) {
             jstring arg_java_string = (jstring) (*env)->GetObjectArrayElement(env, args, i);
             if (!arg_java_string) {
                 if (!(*env)->ExceptionCheck(env)) error_message = "Null string in argv";
                 goto cleanup;
             }
-            char const* arg_utf8 = (*env)->GetStringUTFChars(env, arg_java_string, NULL);
-            if (!arg_utf8) {
-                (*env)->DeleteLocalRef(env, arg_java_string);
-                goto cleanup;
-            }
-            argv_storage[i + 1] = strdup(arg_utf8);
-            (*env)->ReleaseStringUTFChars(env, arg_java_string, arg_utf8);
+            argv_storage[i + 1] = jstring_to_utf8(env, arg_java_string, &error_message);
             (*env)->DeleteLocalRef(env, arg_java_string);
-            if (!argv_storage[i + 1]) {
-                error_message = "strdup() failed for argv";
-                goto cleanup;
-            }
+            if (!argv_storage[i + 1]) goto cleanup;
         }
     }
 
@@ -487,39 +613,30 @@ JNIEXPORT jint JNICALL Java_com_termux_terminal_JNI_createSubprocess(
             error_message = "calloc() for envp array failed";
             goto cleanup;
         }
-        for (int i = 0; i < size; ++i) {
+        for (jsize i = 0; i < size; ++i) {
             jstring env_java_string = (jstring) (*env)->GetObjectArrayElement(env, envVars, i);
             if (!env_java_string) {
                 if (!(*env)->ExceptionCheck(env)) error_message = "Null string in envp";
                 goto cleanup;
             }
-            char const* env_utf8 = (*env)->GetStringUTFChars(env, env_java_string, 0);
-            if (!env_utf8) {
-                (*env)->DeleteLocalRef(env, env_java_string);
-                goto cleanup;
-            }
-            envp[i] = strdup(env_utf8);
-            (*env)->ReleaseStringUTFChars(env, env_java_string, env_utf8);
+            envp[i] = jstring_to_utf8(env, env_java_string, &error_message);
             (*env)->DeleteLocalRef(env, env_java_string);
-            if (!envp[i]) {
-                error_message = "strdup() failed for envp";
-                goto cleanup;
-            }
+            if (!envp[i]) goto cleanup;
         }
         deduplicate_envp_last_wins(envp, size);
     }
 
-    cmd_cwd = (*env)->GetStringUTFChars(env, cwd, NULL);
+    cmd_cwd = jstring_to_utf8(env, cwd, &error_message);
     if (!cmd_cwd) goto cleanup;
 
-    cmd_utf8 = (*env)->GetStringUTFChars(env, cmd, NULL);
+    cmd_utf8 = jstring_to_utf8(env, cmd, &error_message);
     if (!cmd_utf8) goto cleanup;
 
     ptm = create_subprocess(env, cmd_utf8, cmd_cwd, argv_storage, envp, &procId, rows, columns, cell_width, cell_height);
 
 cleanup:
-    if (cmd_utf8) (*env)->ReleaseStringUTFChars(env, cmd, cmd_utf8);
-    if (cmd_cwd) (*env)->ReleaseStringUTFChars(env, cwd, cmd_cwd);
+    free(cmd_utf8);
+    free(cmd_cwd);
     if (argv_storage) {
         for (char** item = argv_storage + 1; *item; ++item) free(*item);
         free(argv_storage);
@@ -550,16 +667,18 @@ cleanup:
 
 JNIEXPORT void JNICALL Java_com_termux_terminal_JNI_setPtyWindowSize(JNIEnv* TERMUX_UNUSED(env), jclass TERMUX_UNUSED(clazz), jint fd, jint rows, jint cols, jint cell_width, jint cell_height)
 {
+    if (fd < 0) return;
     struct winsize sz = make_winsize(rows, cols, cell_width, cell_height);
-    ioctl(fd, TIOCSWINSZ, &sz);
+    ioctl_winsize_retry((int) fd, &sz);
 }
 
 JNIEXPORT jint JNICALL Java_com_termux_terminal_JNI_waitFor(JNIEnv* TERMUX_UNUSED(env), jclass TERMUX_UNUSED(clazz), jint pid)
 {
+    if (pid <= 0) return 1;
     int status = 0;
     pid_t ret;
     do {
-        ret = waitpid(pid, &status, 0);
+        ret = waitpid((pid_t) pid, &status, 0);
     } while (ret == -1 && errno == EINTR);
     if (ret < 0) {
         // Negative values encode POSIX signals (-WTERMSIG); return generic non-zero exit code instead.
@@ -577,5 +696,6 @@ JNIEXPORT jint JNICALL Java_com_termux_terminal_JNI_waitFor(JNIEnv* TERMUX_UNUSE
 
 JNIEXPORT void JNICALL Java_com_termux_terminal_JNI_close(JNIEnv* TERMUX_UNUSED(env), jclass TERMUX_UNUSED(clazz), jint fileDescriptor)
 {
-    close(fileDescriptor);
+    if (fileDescriptor < 0) return;
+    close((int) fileDescriptor);
 }

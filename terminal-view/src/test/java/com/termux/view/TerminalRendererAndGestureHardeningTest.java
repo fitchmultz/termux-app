@@ -35,7 +35,7 @@ import java.util.List;
 import static com.termux.view.TerminalRendererTest.append;
 import static com.termux.view.TerminalRendererTest.newTerminal;
 import static com.termux.view.TerminalTextInputDetector.RegionKind.BORDERED_EDITOR;
-import static com.termux.view.TerminalTextInputDetector.RegionKind.BOXED_INPUT;
+import static com.termux.view.TerminalTextInputDetector.RegionKind.BOXED_INPUT;import static com.termux.view.TerminalTextInputDetector.RegionKind.EMBEDDED_PROMPT;
 import static com.termux.view.TerminalTextInputDetector.detectActiveTextInputRegion;
 import static com.termux.view.TerminalTextInputDetector.isReplyActionTap;
 import static com.termux.view.TerminalTextInputDetector.shouldInterceptMouseTrackedTap;
@@ -521,6 +521,89 @@ public class TerminalRendererAndGestureHardeningTest {
         RectF cursorBar = rects.get(1);
         assertEquals("Pre-edit cursor bar X must match scaled prefix advance",
             expectedCursorX, cursorBar.left, 0.25f);
+    }
+
+    // R21-12: Mixed light/heavy/double box-drawing junction characters bound tmux panes.
+    @Test
+    public void mixedWeightBoxDrawingJunctionsScopeBorderedEditorToItsPane() {
+        TerminalEmulator mixedHeavy = screen(16, 6, 1,
+            "foo┝━━━━━━━━┥bar",
+            "   │x " + CARET + "     │   ",
+            "   ┿━━━━━━━━╂   ");
+        assertEquals(new TextInputRegion(BORDERED_EDITOR, 0, 2, 4, 11), detectActiveTextInputRegion(mixedHeavy));
+        assertFalse(shouldInterceptMouseTrackedTap(true, mixedHeavy, 5, 1));
+        assertTrue(shouldInterceptMouseTrackedTap(true, mixedHeavy, 2, 1));
+        assertTrue(shouldInterceptMouseTrackedTap(true, mixedHeavy, 13, 1));
+
+        TerminalEmulator mixedDouble = screen(16, 6, 1,
+            "foo╞════════╡bar",
+            "   ╟x " + CARET + "     ╢   ",
+            "   ╪════════╫   ");
+        assertEquals(new TextInputRegion(BORDERED_EDITOR, 0, 2, 4, 11), detectActiveTextInputRegion(mixedDouble));
+        assertFalse(shouldInterceptMouseTrackedTap(true, mixedDouble, 5, 1));
+        assertTrue(shouldInterceptMouseTrackedTap(true, mixedDouble, 2, 1));
+        assertTrue(shouldInterceptMouseTrackedTap(true, mixedDouble, 13, 1));
+    }
+
+    // R21-13: Embedded prompt recognizes 2..4-space indented action rows and framed-dialog immediate actions
+    // while keeping Markdown blockquotes in bordered editors classified as BORDERED_EDITOR.
+    @Test
+    public void embeddedPromptRecognizesIndentedAndImmediateActionRowsWhilePreservingMarkdownBlockquotes() {
+        TerminalEmulator indented = screen(16, 2, 1, RULE, "> " + CARET, "", "  → model", RULE);
+        assertEquals(new TextInputRegion(EMBEDDED_PROMPT, 1, 1, 0, 15), detectActiveTextInputRegion(indented));
+
+        TerminalEmulator indentedSecondRow = screen(16, 2, 1, RULE, "> " + CARET, "", "  other", "    › pick", RULE);
+        assertEquals(new TextInputRegion(EMBEDDED_PROMPT, 1, 1, 0, 15), detectActiveTextInputRegion(indentedSecondRow));
+
+        TerminalEmulator framedImmediateAllow = screen(16, 2, 4, RULE, "", "Allow tool?", "", "> " + CARET,
+            "  → Allow", "    Deny", RULE);
+        assertEquals(new TextInputRegion(EMBEDDED_PROMPT, 4, 4, 0, 15), detectActiveTextInputRegion(framedImmediateAllow));
+
+        TerminalEmulator framedImmediateYes = screen(16, 2, 4, RULE, "", "Confirm", "", "> " + CARET,
+            "  › Yes", RULE);
+        assertEquals(new TextInputRegion(EMBEDDED_PROMPT, 4, 4, 0, 15), detectActiveTextInputRegion(framedImmediateYes));
+
+        // Markdown blockquote inside a bordered editor followed immediately by an arrow-prefixed line stays BORDERED_EDITOR.
+        TerminalEmulator blockquoteArrow = screen(16, 2, 1, RULE, "> " + CARET, "  → item", RULE);
+        assertEquals(new TextInputRegion(BORDERED_EDITOR, 0, 3, 0, 15), detectActiveTextInputRegion(blockquoteArrow));
+
+        TerminalEmulator paddedBlockquoteArrow = screen(16, 2, 2, RULE, "", "> " + CARET, "  → item", RULE);
+        assertEquals(new TextInputRegion(BORDERED_EDITOR, 0, 4, 0, 15), detectActiveTextInputRegion(paddedBlockquoteArrow));
+
+        TerminalEmulator blockquoteImmediate = screen(16, 2, 1, RULE, "> " + CARET, "  continuation", "  - item", "→text", RULE);
+        assertEquals(new TextInputRegion(BORDERED_EDITOR, 0, 5, 0, 15), detectActiveTextInputRegion(blockquoteImmediate));
+
+        TerminalEmulator overIndented = screen(16, 2, 1, RULE, "> " + CARET, "", "     → deep", RULE);
+        assertEquals(new TextInputRegion(BORDERED_EDITOR, 0, 4, 0, 15), detectActiveTextInputRegion(overIndented));
+    }
+
+    // R21-14: Composing pre-edit cursor bar applies 2/3 RGB dimming when CHARACTER_ATTRIBUTE_DIM is set.
+    @Test
+    public void composingPreeditCursorBarAppliesDimColorWhenCellIsDim() {
+        TerminalRenderer renderer = new TerminalRenderer(18, Typeface.MONOSPACE);
+        TerminalEmulator terminal = newTerminal();
+        // Truecolor RGB(240, 180, 120) with SGR 2 (DIM) -> dimmed RGB(160, 120, 80) = 0xffa07850.
+        append(terminal, "\033[38;2;240;180;120;2m \033[1;1H");
+        char[] chars = "ab".toCharArray();
+
+        List<Integer> rectColors = new ArrayList<>();
+        Canvas spy = new Canvas(Bitmap.createBitmap(WIDTH, HEIGHT, Bitmap.Config.ARGB_8888)) {
+            @Override
+            public void drawRect(float l, float t, float r, float b, Paint p) {
+                rectColors.add(p.getColor());
+                super.drawRect(l, t, r, b, p);
+            }
+        };
+        renderer.renderComposingText(terminal.getRendererState(), spy, 0, chars, 0, chars.length, 1);
+        assertEquals("Expected background mask and pre-edit cursor bar", 2, rectColors.size());
+        assertEquals("Pre-edit cursor bar must use dimmed RGB foreground", 0xffa07850, (int) rectColors.get(1));
+
+        // Without DIM, pre-edit cursor bar uses the full undimmed foreground.
+        rectColors.clear();
+        append(terminal, "\033[0;38;2;240;180;120m \033[1;1H");
+        renderer.renderComposingText(terminal.getRendererState(), spy, 0, chars, 0, chars.length, 1);
+        assertEquals(2, rectColors.size());
+        assertEquals(0xfff0b478, (int) rectColors.get(1));
     }
 
     // S13-11: DECSCUSR cursor style change must not invalidate non-cursor rows.

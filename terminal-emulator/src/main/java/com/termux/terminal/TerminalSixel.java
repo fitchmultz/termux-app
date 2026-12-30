@@ -58,6 +58,7 @@ public class TerminalSixel {
         mCurY = 0;
 
         mColorMap = new int[256];
+        Arrays.fill(mColorMap, 0xFF000000);
         System.arraycopy(SIXEL__INITIAL_COLOR_MAP, 0, mColorMap, 0, 16);
         mColor = mColorMap[0];
     }
@@ -132,19 +133,25 @@ public class TerminalSixel {
 
     public boolean readData(int codePoint, int repeat) {
         if (mBitmap == null || mBitmap.isRecycled()) return false;
-        if (repeat < 1 || repeat > SIXEL__MAX_REPEAT) {
+        return readDataChecked(codePoint, repeat);
+    }
+
+    boolean readDataChecked(int codePoint, int repeat) {
+        if (repeat < 0 || repeat > SIXEL__MAX_REPEAT) {
             Logger.logError(mClient, LOG_TAG, "Invalid sixel repeat count");
             return false;
         }
 
         // Graphics Carriage Return: overprint the same sixel line from the left margin.
         if (codePoint == '$') {
+            if (repeat == 0) return true;
             mCurX = 0;
             return true;
         }
 
         // Graphics New Line: bound even a stream of newlines which paints no pixels.
         if (codePoint == '-') {
+            if (repeat == 0) return true;
             long newY = (long) mCurY + SIXEL__LINE_LEN;
             if (newY > TerminalBitmap.MAX_BITMAP_DIMENSION) return false;
             try {
@@ -160,6 +167,8 @@ public class TerminalSixel {
 
         // Validate BEFORE growing the bitmap. Only '?' through '~' encode sixel pixels.
         if (codePoint < '?' || codePoint > '~') return false;
+        if (repeat == 0) return true;
+        if (mBitmap == null || mBitmap.isRecycled()) return false;
         long requiredWidth = (long) mCurX + repeat;
         long requiredHeight = (long) mCurY + SIXEL__LINE_LEN;
         long width = Math.max(mWidth, requiredWidth), height = Math.max(mHeight, requiredHeight);
@@ -256,6 +265,7 @@ public class TerminalSixel {
 
     private boolean replaceBitmap(int width, int height) {
         flushBand();
+        if (width == mBitmap.getWidth() && height == mBitmap.getHeight()) return true;
         Bitmap resized = TerminalBitmap.resizeBitmap(LOG_TAG, "sixel", mClient, mBitmap, width, height);
         if (resized == null) return false;
         if (resized != mBitmap) {
@@ -304,9 +314,57 @@ public class TerminalSixel {
             r >= 0 && r <= 100 && g >= 0 && g <= 100 && b >= 0 && b <= 100) {
             // Validate before multiplying: negative or overflowing components must not alter
             // adjacent ARGB components if a caller passes malformed color parameters.
-            mColor = 0xff000000 | ((r * 255 / 100) << 16) | ((g * 255 / 100) << 8) | (b * 255 / 100);
+            mColor = 0xff000000
+                | (((r * 255 + 50) / 100) << 16)
+                | (((g * 255 + 50) / 100) << 8)
+                | ((b * 255 + 50) / 100);
             mColorMap[color] = mColor;
         }
+    }
+
+    /**
+     * Define a color register using DEC VT3xx HLS coordinates:
+     * hue 0..360 (0°=blue, 120°=red, 240°=green), lightness 0..100, saturation 0..100.
+     */
+    public void setHLSColor(int color, int h, int l, int s) {
+        if (color >= 0 && color < mColorMap.length &&
+            h >= 0 && h <= 360 && l >= 0 && l <= 100 && s >= 0 && s <= 100) {
+            mColor = hlsToArgb(h, l, s);
+            mColorMap[color] = mColor;
+        }
+    }
+
+    static int hlsToArgb(int h, int l, int s) {
+        if (s == 0) {
+            int gray = (l * 255 + 50) / 100;
+            return 0xff000000 | (gray << 16) | (gray << 8) | gray;
+        }
+        double lf = l / 100.0;
+        double sf = s / 100.0;
+        double max = lf <= 0.5 ? lf * (1.0 + sf) : lf + sf - lf * sf;
+        double min = 2.0 * lf - max;
+        double range = max - min;
+        // DEC hue wheel: 0°=blue, 120°=red, 240°=green -> rotate by +240° to standard 0°=red.
+        int standardHue = (h + 240) % 360;
+        double hp = standardHue / 60.0;
+        double r, g, b;
+        if (hp < 1.0) {
+            r = max; g = min + range * hp; b = min;
+        } else if (hp < 2.0) {
+            r = min + range * (2.0 - hp); g = max; b = min;
+        } else if (hp < 3.0) {
+            r = min; g = max; b = min + range * (hp - 2.0);
+        } else if (hp < 4.0) {
+            r = min; g = min + range * (4.0 - hp); b = max;
+        } else if (hp < 5.0) {
+            r = min + range * (hp - 4.0); g = min; b = max;
+        } else {
+            r = max; g = min; b = min + range * (6.0 - hp);
+        }
+        int ri = Math.max(0, Math.min(255, (int) Math.round(r * 255.0)));
+        int gi = Math.max(0, Math.min(255, (int) Math.round(g * 255.0)));
+        int bi = Math.max(0, Math.min(255, (int) Math.round(b * 255.0)));
+        return 0xff000000 | (ri << 16) | (gi << 8) | bi;
     }
 
 }

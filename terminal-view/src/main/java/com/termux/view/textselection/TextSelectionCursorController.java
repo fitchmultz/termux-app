@@ -316,8 +316,9 @@ public class TextSelectionCursorController implements CursorController {
 
     private void performSelectionAction(TerminalSelectionSnapshot.Action action) {
         TerminalSelectionSnapshot snapshot = new TerminalSelectionSnapshot(action, terminalView.mTermSession,
-            terminalView.mEmulator.getRendererState(), terminalView.getPresentedTopRow(),
-            terminalView.mEmulator.isMouseTrackingActive(), mSelX1, mSelY1, mSelX2, mSelY2);
+            terminalView.mEmulator.getRendererState(), terminalView.mEmulator.getScreen(),
+            terminalView.getPresentedTopRow(), terminalView.mEmulator.isMouseTrackingActive(),
+            mSelX1, mSelY1, mSelX2, mSelY2);
         terminalView.stopTextSelectionMode();
         if (!terminalView.mClient.onSelectionAction(terminalView, snapshot)) {
             terminalView.completeSelectionAction(snapshot, snapshot.rawFallbackText);
@@ -330,7 +331,10 @@ public class TextSelectionCursorController implements CursorController {
 
     /** Get the currently selected text. */
     public String getSelectedText() {
-        return terminalView.mEmulator.getRendererState().getScreen().getSelectedText(mSelX1, mSelY1, mSelX2, mSelY2);
+        return TerminalSelectionSnapshot.extractSelectedText(
+            terminalView.mEmulator.getRendererState().getScreen(),
+            terminalView.mEmulator.getScreen(),
+            mSelX1, mSelY1, mSelX2, mSelY2);
     }
 
     /** Get the selected text stored before "MORE" button was pressed on the context menu. */

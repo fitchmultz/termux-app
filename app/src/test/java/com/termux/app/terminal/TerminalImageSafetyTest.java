@@ -292,7 +292,7 @@ public class TerminalImageSafetyTest {
         assertFalse(sixel.resize(65536, 65536));
         assertFalse(sixel.resize(-1, 6));
         assertFalse(sixel.readData('~', -1));
-        assertFalse(sixel.readData('~', 0));
+        assertTrue(sixel.readData('~', 0));
         assertFalse(sixel.readData('~', Integer.MAX_VALUE));
         assertFalse(sixel.readData('!', 1));
         assertEquals(1, sixel.getBitmap().getWidth());

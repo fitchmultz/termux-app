@@ -254,14 +254,35 @@ public class TerminalSixelDcsBoundaryTest {
     }
 
     @Test public void embeddedEscapeAndSplitStKeepExistingSixelRecovery() {
+        // Split ST (ESC followed by '\' across chunks) still renders the sixel cleanly.
+        Output splitOutput = new Output();
+        TerminalEmulator splitTerminal = terminal(splitOutput);
+        appendChunks(splitTerminal, ESC + "Pq" + "$q" + RED + ESC, 1);
+        assertEquals(0, bitmapCells(splitTerminal));
+        assertEquals("", splitOutput.text());
+        appendChunks(splitTerminal, "\\" + ESC + "[32mSAFE" + DECRQSS, 1);
+        assertQThenRed(assertImageAndSafe(splitTerminal, 3));
+        assertEquals(DECRQSS_REPLY, splitOutput.text());
+
+        // An embedded non-ST ESC inside a sixel payload rejects the payload and drains safely to ST.
+        Output embeddedOutput = new Output();
+        TerminalEmulator embeddedTerminal = terminal(embeddedOutput);
+        appendChunks(embeddedTerminal, ESC + "Pq" + ESC + "$q" + RED + ESC, 1);
+        assertEquals(0, bitmapCells(embeddedTerminal));
+        assertEquals("", embeddedOutput.text());
+        appendChunks(embeddedTerminal, "\\" + ESC + "[32mSAFE" + DECRQSS, 1);
+        assertEquals(0, bitmapCells(embeddedTerminal));
+        assertPlainSafe(embeddedTerminal);
+        assertEquals(DECRQSS_REPLY, embeddedOutput.text());
+    }
+
+    @Test public void hlsColorCommandRendersExpectedPixelsEndToEnd() {
         Output output = new Output();
         TerminalEmulator terminal = terminal(output);
-        // Existing DCS behavior ignores a non-ST ESC, rather than printing or ending the payload.
-        appendChunks(terminal, ESC + "Pq" + ESC + "$q" + RED + ESC, 1);
-        assertEquals(0, bitmapCells(terminal));
-        assertEquals("", output.text());
-        appendChunks(terminal, "\\" + ESC + "[32mSAFE" + DECRQSS, 1);
-        assertQThenRed(assertImageAndSafe(terminal, 3));
+        // DEC HLS hue 120° = red, lightness 50%, saturation 100% -> 0xFFFF0000.
+        appendChunks(terminal, ESC + "Pq#1;1;120;50;100~" + ST + ESC + "[32mSAFE" + DECRQSS, 5);
+        Bitmap image = assertImageAndSafe(terminal, 1);
+        assertEquals(0xFFFF0000, image.getPixel(0, 0));
         assertEquals(DECRQSS_REPLY, output.text());
     }
 

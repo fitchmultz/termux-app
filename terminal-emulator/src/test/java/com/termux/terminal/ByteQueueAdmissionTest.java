@@ -261,4 +261,127 @@ public class ByteQueueAdmissionTest extends TestCase {
         }
     }
 
+    public void testBlockingReadAndWritePreserveThreadInterruptStatus() throws Exception {
+        ByteQueue empty = new ByteQueue(4);
+        ByteQueue full = new ByteQueue(1);
+        assertTrue(full.write(new byte[]{1}, 0, 1));
+        ExecutorService workers = Executors.newFixedThreadPool(2);
+        try {
+            CompletableFuture<Thread> readerThread = new CompletableFuture<>();
+            Future<Boolean> readerInterrupted = workers.submit(() -> {
+                readerThread.complete(Thread.currentThread());
+                byte[] out = new byte[4];
+                int n = empty.read(out, true);
+                boolean flag = Thread.interrupted();
+                assertEquals(1, n);
+                assertEquals(42, out[0]);
+                return flag;
+            });
+            Thread rt = readerThread.get(5, TimeUnit.SECONDS);
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (rt.getState() != Thread.State.WAITING) {
+                if (System.nanoTime() - deadline >= 0) fail("Reader did not wait");
+                Thread.yield();
+            }
+            rt.interrupt();
+            assertTrue(empty.write(new byte[]{42}, 0, 1));
+            assertTrue("read() must preserve interrupt status", readerInterrupted.get(5, TimeUnit.SECONDS));
+
+            CompletableFuture<Thread> writerThread = new CompletableFuture<>();
+            Future<Boolean> writerInterrupted = workers.submit(() -> {
+                writerThread.complete(Thread.currentThread());
+                boolean ok = full.write(new byte[]{2}, 0, 1);
+                boolean flag = Thread.interrupted();
+                assertTrue(ok);
+                return flag;
+            });
+            Thread wt = writerThread.get(5, TimeUnit.SECONDS);
+            deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (wt.getState() != Thread.State.WAITING) {
+                if (System.nanoTime() - deadline >= 0) fail("Writer did not wait");
+                Thread.yield();
+            }
+            wt.interrupt();
+            assertEquals(1, full.read(new byte[1], false));
+            assertTrue("write() must preserve interrupt status", writerInterrupted.get(5, TimeUnit.SECONDS));
+        } finally {
+            empty.close();
+            full.close();
+            workers.shutdownNow();
+            assertTrue(workers.awaitTermination(5, TimeUnit.SECONDS));
+        }
+    }
+
+    public void testBufferShrinksToInitialCapacityWhenEmptyAndUnreserved() throws Exception {
+        ByteQueue q = new ByteQueue(16, 1024);
+        var storage = ByteQueue.class.getDeclaredField("mBuffer");
+        storage.setAccessible(true);
+        assertEquals(16, ((byte[]) storage.get(q)).length);
+
+        ByteQueue.Reservation res = new ByteQueue.Reservation(q, 4);
+        assertEquals(ByteQueue.WriteResult.ACCEPTED, q.tryWriteAndReserve(new byte[64], 0, 64, res));
+        assertTrue(((byte[]) storage.get(q)).length >= 68);
+
+        // Draining stored bytes while reservation is held must not shrink below reserved backing.
+        assertEquals(64, q.read(new byte[64], false));
+        assertTrue(((byte[]) storage.get(q)).length >= 68);
+
+        // Cancelling the last reservation while empty shrinks back to mInitialCapacity.
+        q.cancel(res);
+        assertEquals(16, ((byte[]) storage.get(q)).length);
+
+        // Growing again and draining with no reservations also shrinks back and preserves wraparound.
+        assertTrue(q.write(new byte[100], 0, 100));
+        assertTrue(((byte[]) storage.get(q)).length >= 100);
+        assertEquals(100, q.read(new byte[100], false));
+        assertEquals(16, ((byte[]) storage.get(q)).length);
+
+        assertTrue(q.write(new byte[]{1, 2, 3, 4}, 0, 4));
+        byte[] out = new byte[4];
+        assertEquals(4, q.read(out, false));
+        assertArrayEquals(new byte[]{1, 2, 3, 4}, out);
+    }
+
+    public void testZeroByteReadOnFullQueueDoesNotWakeBlockedWriter() throws Exception {
+        ByteQueue q = new ByteQueue(1);
+        assertTrue(q.write(new byte[]{7}, 0, 1));
+        ExecutorService workers = Executors.newSingleThreadExecutor();
+        CountDownLatch woken = new CountDownLatch(1);
+        try {
+            CompletableFuture<Thread> waiterThread = new CompletableFuture<>();
+            Future<Void> monitor = workers.submit(() -> {
+                synchronized (q) {
+                    waiterThread.complete(Thread.currentThread());
+                    q.wait();
+                }
+                woken.countDown();
+                return null;
+            });
+            Thread wt = waiterThread.get(5, TimeUnit.SECONDS);
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (wt.getState() != Thread.State.WAITING) {
+                if (System.nanoTime() - deadline >= 0) fail("Monitor did not enter ByteQueue.wait");
+                Thread.yield();
+            }
+
+            // A 0-byte read on a full queue frees no space and must not call notifyAll().
+            assertEquals(0, q.read(new byte[0], false));
+            assertFalse("Zero-byte read must not notify waiters on a full queue",
+                woken.await(100, TimeUnit.MILLISECONDS));
+            assertEquals(Thread.State.WAITING, wt.getState());
+
+            // Reading an actual byte from the full queue must wake the waiter immediately.
+            byte[] first = new byte[1];
+            assertEquals(1, q.read(first, false));
+            assertEquals(7, first[0]);
+            assertTrue("Non-empty read on full queue must notify waiters",
+                woken.await(5, TimeUnit.SECONDS));
+            monitor.get(5, TimeUnit.SECONDS);
+        } finally {
+            q.close();
+            workers.shutdownNow();
+            assertTrue(workers.awaitTermination(5, TimeUnit.SECONDS));
+        }
+    }
+
 }
