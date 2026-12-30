@@ -1629,7 +1629,7 @@ public final class TerminalView extends View {
         if ((result & KeyCharacterMap.COMBINING_ACCENT) != 0) {
             // If entered combining accent previously, write it out:
             if (hasPendingCombiningAccent())
-                inputCodePoint(event.getDeviceId(), mCombiningAccent, controlDown, leftAltDown, null, keyMod, null, false);
+                inputCodePoint(event.getDeviceId(), mCombiningAccent, controlDown, leftAltDown, null, 0, null, false);
             mCombiningAccent = result & KeyCharacterMap.COMBINING_ACCENT_MASK;
         } else {
             if (hasPendingCombiningAccent()) {

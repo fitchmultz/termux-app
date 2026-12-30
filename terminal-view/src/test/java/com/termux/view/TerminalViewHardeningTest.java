@@ -338,6 +338,14 @@ public class TerminalViewHardeningTest {
         view.inputCodePoint(TerminalView.KEY_EVENT_SOURCE_VIRTUAL_KEYBOARD, 'e', true, false);
         assertTrue(key(KeyEvent.KEYCODE_E, 0, 'e'));
         assertEquals("\u0005e", input(session));
+
+        append(view.mEmulator, "\033[>1u");
+        assertTrue(key(KeyEvent.KEYCODE_APOSTROPHE, 0, dead));
+        assertTrue(key(KeyEvent.KEYCODE_GRAVE, KeyEvent.META_ALT_ON | KeyEvent.META_ALT_RIGHT_ON,
+            KeyCharacterMap.COMBINING_ACCENT | '^'));
+        assertEquals("´", input(session));
+        assertTrue(key(KeyEvent.KEYCODE_E, 0, 'e'));
+        assertEquals("ê", input(session));
     }
 
     @Test public void selectionOffscreenIsClearedWhenItsStartIsEvicted() {
