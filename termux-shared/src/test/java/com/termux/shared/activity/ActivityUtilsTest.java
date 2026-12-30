@@ -33,7 +33,7 @@ import static org.junit.Assert.assertSame;
 import static org.robolectric.Shadows.shadowOf;
 
 @RunWith(RobolectricTestRunner.class)
-@Config(sdk = 37, manifest = Config.NONE)
+@Config(sdk = 37)
 public class ActivityUtilsTest {
     @Test public void startingFromApplicationAddsNewTaskWithoutMutatingTheRequest() {
         var application = RuntimeEnvironment.getApplication();

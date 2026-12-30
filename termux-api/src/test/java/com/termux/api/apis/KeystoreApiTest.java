@@ -1,6 +1,8 @@
 package com.termux.api.apis;
 
 import android.app.Application;
+import android.content.BroadcastReceiver;
+import android.content.Context;
 import android.content.Intent;
 
 import com.termux.api.util.ResultReturner;
@@ -12,6 +14,7 @@ import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
+import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
 import org.robolectric.annotation.Implementation;
 import org.robolectric.annotation.Implements;
@@ -161,7 +164,7 @@ public class KeystoreApiTest {
 
     private static String call(Intent intent) {
         CliResult.output = null;
-        KeystoreAPI.onReceive(null, intent);
+        KeystoreAPI.onReceive(null, RuntimeEnvironment.getApplication(), intent);
         assertNotNull("The CLI never received a response", CliResult.output);
         return CliResult.output.stripTrailing();
     }
@@ -194,7 +197,8 @@ public class KeystoreApiTest {
         static InputStream input = InputStream.nullInputStream();
         static String output;
 
-        @Implementation protected static void returnData(Object context, Intent intent, ResultReturner.ResultWriter writer)
+        @Implementation protected static void returnData(BroadcastReceiver receiver, Context context, Intent intent,
+                ResultReturner.ResultWriter writer, Runnable onFinished)
                 throws Exception {
             if (writer instanceof ResultReturner.WithInput withInput) {
                 withInput.setInput(input);
@@ -202,10 +206,12 @@ public class KeystoreApiTest {
             StringWriter stdout = new StringWriter();
             writer.writeResult(new PrintWriter(stdout));
             output = stdout.toString();
+            if (onFinished != null) onFinished.run();
         }
     }
 
     private static class TestProvider extends Provider {
+        private static final long serialVersionUID = 1L;
         TestProvider() {
             super("AndroidKeyStore", 1.0, "In-memory keystore for CLI tests");
             put("KeyStore.AndroidKeyStore", TestKeyStore.class.getName());
@@ -227,7 +233,11 @@ public class KeystoreApiTest {
             throw new ProviderException("verification provider unavailable");
         }
 
+        // Required abstract overrides on java.security.SignatureSpi.
+        @SuppressWarnings("deprecation")
         @Override protected void engineSetParameter(String parameter, Object value) { throw new UnsupportedOperationException(); }
+        // Required abstract override on java.security.SignatureSpi.
+        @SuppressWarnings("deprecation")
         @Override protected Object engineGetParameter(String parameter) { throw new UnsupportedOperationException(); }
     }
 

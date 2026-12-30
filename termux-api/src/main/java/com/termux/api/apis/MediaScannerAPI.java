@@ -31,7 +31,7 @@ public class MediaScannerAPI {
         final Integer[] totalScanned = {0};
         final boolean verbose = intent.getBooleanExtra("verbose", false);
 
-        ResultReturner.returnData(apiReceiver, intent, out -> {
+        ResultReturner.returnData(apiReceiver, context, intent, out -> {
             if (filePaths == null || filePaths.length == 0) {
                 out.println("ERROR: No paths to scan");
                 return;

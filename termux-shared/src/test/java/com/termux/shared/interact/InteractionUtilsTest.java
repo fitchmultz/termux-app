@@ -23,7 +23,7 @@ import java.util.ArrayList;
 import static org.junit.Assert.*;
 
 @RunWith(RobolectricTestRunner.class)
-@Config(sdk = 37, manifest = Config.NONE)
+@Config(sdk = 37)
 public class InteractionUtilsTest {
     @Test public void emptyClipboardAndRevokedUriAreSafeWithoutAffectingPlainText() {
         Context context = RuntimeEnvironment.getApplication();

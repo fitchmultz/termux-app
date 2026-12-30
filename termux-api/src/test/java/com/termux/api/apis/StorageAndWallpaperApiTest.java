@@ -3,6 +3,8 @@ package com.termux.api.apis;
 import android.app.Activity;
 import android.app.Application;
 import android.app.WallpaperManager;
+import android.content.BroadcastReceiver;
+import android.content.Context;
 import android.content.Intent;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
@@ -82,13 +84,7 @@ public class StorageAndWallpaperApiTest {
         }
 
         @Implementation
-        protected static void returnData(Object context, Intent intent, ResultReturner.ResultWriter writer)
-                throws Exception {
-            returnData(context, intent, writer, null);
-        }
-
-        @Implementation
-        protected static void returnData(Object context, Intent intent,
+        protected static void returnData(BroadcastReceiver receiver, Context context, Intent intent,
                                          ResultReturner.ResultWriter writer, Runnable onFinished) throws Exception {
             try {
                 StringWriter output = new StringWriter();
@@ -118,6 +114,7 @@ public class StorageAndWallpaperApiTest {
             lastHeight = -1;
         }
 
+        // Generic type-erasure sneakyThrow lets the shadow throw checked IOException from WallpaperManager.setBitmap().
         @SuppressWarnings("unchecked")
         private static <E extends Throwable> void sneakyThrow(Throwable t) throws E {
             throw (E) t;
@@ -413,7 +410,6 @@ public class StorageAndWallpaperApiTest {
         ShadowActivity.IntentForResult firstLaunch = shadowOf(activity).getNextStartedActivityForResult();
         assertNotNull("StorageActivity must launch ACTION_OPEN_DOCUMENT in onCreate", firstLaunch);
         assertEquals(Intent.ACTION_OPEN_DOCUMENT, firstLaunch.intent.getAction());
-        assertEquals(42, firstLaunch.requestCode);
         assertNull("onResume() must NOT relaunch ACTION_OPEN_DOCUMENT",
             shadowOf(activity).getNextStartedActivityForResult());
 
@@ -487,7 +483,7 @@ public class StorageAndWallpaperApiTest {
         Intent launch = new Intent().putExtra(STORAGE_FILE_EXTRA, target.getAbsolutePath());
         TestableStorageActivity activity = Robolectric.buildActivity(TestableStorageActivity.class, launch)
             .create().get();
-        activity.onActivityResult(42, Activity.RESULT_OK, new Intent().setData(pickedUri));
+        activity.handleDocumentResult(Activity.RESULT_OK, new Intent().setData(pickedUri));
 
         assertTrue("Background copy task must enter executor", copyEntered.await(3, TimeUnit.SECONDS));
         assertFalse("Activity must stay alive until background copy completes so temporary URI grant is not revoked",
@@ -541,7 +537,7 @@ public class StorageAndWallpaperApiTest {
         Intent launch = new Intent().putExtra(STORAGE_FILE_EXTRA, target.getAbsolutePath());
         TestableStorageActivity activity = Robolectric.buildActivity(TestableStorageActivity.class, launch)
             .create().get();
-        activity.onActivityResult(42, Activity.RESULT_OK, new Intent().setData(failingUri));
+        activity.handleDocumentResult(Activity.RESULT_OK, new Intent().setData(failingUri));
 
         assertTrue(copyDone.await(3, TimeUnit.SECONDS));
         shadowOf(Looper.getMainLooper()).idle();
@@ -560,22 +556,22 @@ public class StorageAndWallpaperApiTest {
         Files.writeString(target.toPath(), "keep-me");
         Intent launch = new Intent().putExtra(STORAGE_FILE_EXTRA, target.getAbsolutePath());
 
-        // Wrong requestCode -> ignored without crashing or finishing
+        // Unregistered ActivityResultRegistry requestCode -> ignored without crashing or finishing
         TestableStorageActivity wrongReq = Robolectric.buildActivity(TestableStorageActivity.class, launch)
             .create().get();
-        wrongReq.onActivityResult(99, Activity.RESULT_OK, null);
+        wrongReq.getActivityResultRegistry().dispatchResult(99_999, Activity.RESULT_OK, null);
         assertFalse("Unrelated requestCode must be ignored", wrongReq.isFinishing());
 
         // RESULT_OK with null resultData -> must not throw NPE
         TestableStorageActivity nullIntent = Robolectric.buildActivity(TestableStorageActivity.class, launch)
             .create().get();
-        nullIntent.onActivityResult(42, Activity.RESULT_OK, null);
+        nullIntent.handleDocumentResult(Activity.RESULT_OK, null);
         assertTrue(nullIntent.isFinishing());
 
         // RESULT_OK with null URI -> must not throw NPE
         TestableStorageActivity nullUri = Robolectric.buildActivity(TestableStorageActivity.class, launch)
             .create().get();
-        nullUri.onActivityResult(42, Activity.RESULT_OK, new Intent());
+        nullUri.handleDocumentResult(Activity.RESULT_OK, new Intent());
         assertTrue(nullUri.isFinishing());
 
         assertEquals("keep-me", Files.readString(target.toPath()));
@@ -603,7 +599,7 @@ public class StorageAndWallpaperApiTest {
         TestableStorageActivity original = controller.setup().get();
         assertNotNull("Original activity must launch picker once",
             shadowOf(original).getNextStartedActivityForResult());
-        original.onActivityResult(42, Activity.RESULT_OK, new Intent().setData(uriMidCopy));
+        original.handleDocumentResult(Activity.RESULT_OK, new Intent().setData(uriMidCopy));
 
         assertTrue("Copy must enter background executor", copyEntered.await(3, TimeUnit.SECONDS));
         assertFalse(original.isFinishing());
@@ -646,7 +642,7 @@ public class StorageAndWallpaperApiTest {
         TestableStorageActivity original2 = controller2.setup().get();
         assertNotNull("Original activity must launch picker once",
             shadowOf(original2).getNextStartedActivityForResult());
-        original2.onActivityResult(42, Activity.RESULT_OK, new Intent().setData(uriAfterCopy));
+        original2.handleDocumentResult(Activity.RESULT_OK, new Intent().setData(uriAfterCopy));
 
         assertTrue(copyEntered2.await(3, TimeUnit.SECONDS));
         // Let the background copy complete before configurationChange runs (without draining main looper yet).
@@ -685,7 +681,7 @@ public class StorageAndWallpaperApiTest {
         TestableStorageActivity original3 = controller3.create().resume().get();
         assertNotNull("Original activity must launch picker once",
             shadowOf(original3).getNextStartedActivityForResult());
-        original3.onActivityResult(42, Activity.RESULT_OK, new Intent().setData(uriProcessDeath));
+        original3.handleDocumentResult(Activity.RESULT_OK, new Intent().setData(uriProcessDeath));
 
         assertTrue(copyEntered3.await(3, TimeUnit.SECONDS));
         Bundle savedState3 = new Bundle();

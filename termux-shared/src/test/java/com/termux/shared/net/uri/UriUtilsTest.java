@@ -10,7 +10,7 @@ import org.robolectric.annotation.Config;
 import static org.junit.Assert.*;
 
 @RunWith(RobolectricTestRunner.class)
-@Config(sdk = 37, manifest = Config.NONE)
+@Config(sdk = 37)
 public class UriUtilsTest {
 
     // --- R07-16: Preserve trailing '#' when fragment is non-null empty string ---

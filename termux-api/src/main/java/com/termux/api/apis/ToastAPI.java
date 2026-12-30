@@ -3,12 +3,9 @@ package com.termux.api.apis;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Color;
-import android.graphics.drawable.Drawable;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.Gravity;
-import android.view.View;
-import android.widget.TextView;
 import android.widget.Toast;
 
 import com.termux.api.TermuxApiReceiver;
@@ -29,28 +26,15 @@ public class ToastAPI {
         Logger.logDebug(LOG_TAG, "onReceive");
 
         final int durationExtra = intent.getBooleanExtra("short", false) ? Toast.LENGTH_SHORT : Toast.LENGTH_LONG;
-        final int backgroundColor = getColorExtra(intent, "background", Color.GRAY);
-        final int textColor = getColorExtra(intent, "text_color", Color.WHITE);
-        final int gravity = getGravityExtra(intent);
 
         final Handler handler = new Handler(Looper.getMainLooper());
 
-        ResultReturner.returnData(apiReceiver != null ? apiReceiver : context, intent, new ResultReturner.WithStringInput() {
+        ResultReturner.returnData(apiReceiver, context, intent, new ResultReturner.WithStringInput() {
             @Override
             public void writeResult(PrintWriter out) {
                 handler.post(() -> {
-                    Toast toast = Toast.makeText(context, inputString, durationExtra);
-                    View toastView = toast.getView();
-
-                    // System-rendered text toasts have no app-owned view to style.
-                    if (toastView != null) {
-                        Drawable background = toastView.getBackground();
-                        if (background != null) background.setTint(backgroundColor);
-                        TextView textView = toastView.findViewById(android.R.id.message);
-                        if (textView != null) textView.setTextColor(textColor);
-                        toast.setGravity(gravity, 0, 0);
-                    }
-                    toast.show();
+                    // Android 11+ system-rendered text toasts do not expose an app-owned View.
+                    Toast.makeText(context, inputString, durationExtra).show();
                 });
             }
         });

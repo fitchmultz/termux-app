@@ -6,6 +6,7 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.RemoteInput;
+import android.content.BroadcastReceiver;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
@@ -77,8 +78,8 @@ public class NotificationAndClipboardHardeningTest {
         static Runnable beforeWrite;
 
         @Implementation
-        protected static void returnData(Object context, Intent intent,
-                ResultReturner.ResultWriter writer) throws Exception {
+        protected static void returnData(BroadcastReceiver receiver, Context context, Intent intent,
+                ResultReturner.ResultWriter writer, Runnable onFinished) throws Exception {
             if (writer instanceof ResultReturner.WithInput input) {
                 input.setInput(new ByteArrayInputStream(stdin.getBytes(StandardCharsets.UTF_8)));
             }
@@ -88,6 +89,7 @@ public class NotificationAndClipboardHardeningTest {
                 writer.writeResult(new PrintWriter(output));
             }
             stdout = output.toString();
+            if (onFinished != null) onFinished.run();
         }
     }
 
@@ -479,6 +481,8 @@ public class NotificationAndClipboardHardeningTest {
         }
     }
 
+    // StatusBarNotification has no non-deprecated public constructor for unit tests.
+    @SuppressWarnings("deprecation")
     @Test
     public void notificationListSurvivesAbsentExtrasAndNullLineEntries() throws Exception {
         Notification bare = new Notification();

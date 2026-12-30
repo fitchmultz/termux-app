@@ -159,8 +159,7 @@ public class TerminalImagesPass2Test {
 
     // R20-5: Bounded chunked growth for f=100 PNG uploads avoids doubling spikes past chunk size.
     @Test
-    @SuppressWarnings("unchecked")
-    public void r20_5_kittyPngUsesBoundedChunkedGrowthAndReleasesChunks() throws Exception {
+    public void r20_5_kittyPngUsesBoundedChunkedGrowthAndReleasesChunks() {
         int payloadSize = KittyImage.MAX_PNG_CHUNK_SIZE + (1024 * 1024) + 13;
         byte[] payload = new byte[payloadSize];
         new Random(42).nextBytes(payload);
@@ -173,8 +172,8 @@ public class TerminalImagesPass2Test {
         }
         assertNull(png.error);
 
-        List<byte[]> chunks = (List<byte[]>) field(png, "chunks");
-        byte[] current = (byte[]) field(png, "data");
+        List<byte[]> chunks = png.chunks;
+        byte[] current = png.data;
         assertNotNull(chunks);
         assertEquals(1, chunks.size());
         assertEquals(KittyImage.MAX_PNG_CHUNK_SIZE, chunks.get(0).length);
@@ -182,18 +181,18 @@ public class TerminalImagesPass2Test {
 
         byte[] finished = png.finish();
         assertArrayEquals(payload, finished);
-        assertNull(field(png, "chunks"));
-        assertNull(field(png, "data"));
+        assertNull(png.chunks);
+        assertNull(png.data);
 
         KittyImage failed = kitty("f=100");
         failed.start();
         for (int i = 0; i < encoded.length(); i++) {
             failed.read(encoded.charAt(i));
         }
-        assertNotNull(field(failed, "chunks"));
+        assertNotNull(failed.chunks);
         failed.fail("EINVAL");
-        assertNull(field(failed, "chunks"));
-        assertNull(field(failed, "data"));
+        assertNull(failed.chunks);
+        assertNull(failed.data);
     }
 
     // R20-6: Reject non-zero trailing base64 pad bits (RFC 4648 §3.5) while allowing valid unpadded icat tails.

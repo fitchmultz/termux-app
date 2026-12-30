@@ -1,12 +1,12 @@
 package com.termux.app.terminal;
 
-import android.os.Bundle;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.ViewGroup;
+import android.view.accessibility.AccessibilityNodeInfo;
 import android.graphics.drawable.ColorDrawable;
 import android.widget.LinearLayout;
 import android.widget.PopupWindow;
@@ -14,12 +14,11 @@ import android.widget.TextView;
 
 import androidx.core.content.ContextCompat;
 import androidx.core.graphics.ColorUtils;
-import androidx.core.view.ViewCompat;
-import androidx.core.view.accessibility.AccessibilityNodeInfoCompat;
 
 import com.google.android.material.button.MaterialButton;
 import com.termux.R;
 import com.termux.app.TermuxActivity;
+import com.termux.app.TermuxActivityTestBridge;
 import com.termux.app.TestApplication;
 import com.termux.shared.termux.extrakeys.ExtraKeysView;
 import com.termux.shared.termux.extrakeys.ExtraKeyButton;
@@ -40,7 +39,6 @@ import org.robolectric.annotation.Config;
 import org.robolectric.annotation.GraphicsMode;
 import org.robolectric.annotation.LooperMode;
 import org.robolectric.util.ReflectionHelpers;
-import org.robolectric.util.ReflectionHelpers.ClassParameter;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -63,7 +61,7 @@ public class FoldControlsTest {
         ReflectionHelpers.setField(activity, "mPreferences", TermuxAppSharedPreferences.build(activity));
         ReflectionHelpers.setField(activity, "mProperties", TermuxAppSharedProperties.init(activity));
         ReflectionHelpers.callInstanceMethod(activity, "setTermuxTerminalViewAndClients");
-        ReflectionHelpers.callInstanceMethod(activity, "setTerminalToolbarView", ClassParameter.from(Bundle.class, null));
+        TermuxActivityTestBridge.initializeToolbar(activity);
         activity.getTerminalToolbarContainer().setVisibility(View.VISIBLE);
         View drawer = activity.findViewById(R.id.terminal_sessions_drawer);
         ((androidx.drawerlayout.widget.DrawerLayout.LayoutParams) drawer.getLayoutParams()).gravity = activity.getTerminalSessionDrawerGravity();
@@ -540,14 +538,13 @@ public class FoldControlsTest {
 
         // Popup alternate is also exposed as a TalkBack accessibility action.
         clicks.clear();
-        AccessibilityNodeInfoCompat node = AccessibilityNodeInfoCompat.obtain();
-        ViewCompat.onInitializeAccessibilityNodeInfo(up, node);
-        AccessibilityNodeInfoCompat.AccessibilityActionCompat popupAction = null;
-        for (AccessibilityNodeInfoCompat.AccessibilityActionCompat action : node.getActionList()) {
+        AccessibilityNodeInfo node = up.createAccessibilityNodeInfo();
+        AccessibilityNodeInfo.AccessibilityAction popupAction = null;
+        for (AccessibilityNodeInfo.AccessibilityAction action : node.getActionList()) {
             if ("PGUP".equals(String.valueOf(action.getLabel()))) { popupAction = action; break; }
         }
         assertNotNull("Swipe-up popup must expose an accessibility action", popupAction);
-        assertTrue(ViewCompat.performAccessibilityAction(up, popupAction.getId(), null));
+        assertTrue(up.performAccessibilityAction(popupAction.getId(), null));
         assertEquals(java.util.Collections.singletonList("PGUP"), clicks);
     }
 }

@@ -1,17 +1,12 @@
 package com.termux.terminal;
 
-import android.util.Base64;
-
-import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
-import java.util.HashMap;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.Stack;
 
 /**
- * Renders text into a screen. Contains all the terminal-specific knowledge and state. Emulates a subset of the X Window
- * System xterm terminal, which in turn is an emulator for a subset of the Digital Equipment Corporation vt100 terminal.
+ * Owns the terminal screen, cursor, and session state. Supports VT100 controls and xterm extensions.
  * <p>
  * See also 7-bit Code Table defined at https://vt100.net/docs/vt220-rm/chapter2.html#S2.3.1
  * <p>
@@ -31,15 +26,10 @@ import java.util.Stack;
  */
 public final class TerminalEmulator implements TerminalRendererState {
 
-    /** Log unknown or unimplemented escape sequences received from the shell process. */
-    private static final boolean LOG_ESCAPE_SEQUENCES = false;
-
-    private static final int ESC_CSI_KITTY_KEYBOARD = 24;
-    private int mKittyKeyboardCommand;
     private final KittyKeyboardState mKittyKeyboardMain = new KittyKeyboardState();
     private final KittyKeyboardState mKittyKeyboardAlt = new KittyKeyboardState();
 
-    private KittyKeyboardState kittyKeyboardState() {
+    KittyKeyboardState kittyKeyboardState() {
         return mScreen == mAltBuffer ? mKittyKeyboardAlt : mKittyKeyboardMain;
     }
 
@@ -69,133 +59,6 @@ public final class TerminalEmulator implements TerminalRendererState {
     /** Used for invalid data - http://en.wikipedia.org/wiki/Replacement_character#Replacement_character */
     public static final int UNICODE_REPLACEMENT_CHAR = 0xFFFD;
 
-    /*
-     * Escape sequences starting with an ESC character.
-     *
-     * - https://vt100.net/docs/vt220-rm/chapter2.html#S2.5.1
-     * - https://invisible-island.net/xterm/ctlseqs/ctlseqs.html#h3-Controls-beginning-with-ESC
-     * - https://invisible-island.net/xterm/ctlseqs/ctlseqs.html#h3-C1-lparen-8-Bit-rparen-Control-Characters
-     * - https://en.wikipedia.org/wiki/C0_and_C1_control_codes
-     */
-
-    /** Escape processing: Not currently in an escape sequence. */
-    private static final int ESC_NONE = 0;
-    /** Escape processing: Have seen an ESC character - proceed to {@link #doEsc(int)} */
-    private static final int ESC = 1;
-    /** Escape processing: Have seen ESC POUND */
-    private static final int ESC_POUND = 2;
-    /** Escape processing: Have seen ESC and a character-set-select ( char */
-    private static final int ESC_SELECT_LEFT_PAREN = 3;
-    /** Escape processing: Have seen ESC and a character-set-select ) char */
-    private static final int ESC_SELECT_RIGHT_PAREN = 4;
-    /** Escape processing: "ESC [" or CSI (Control Sequence Introducer). */
-    private static final int ESC_CSI = 6;
-    /** Escape processing: ESC [ ? */
-    private static final int ESC_CSI_QUESTIONMARK = 7;
-    /** Escape processing: ESC [ $ */
-    private static final int ESC_CSI_DOLLAR = 8;
-    /** Escape processing: ESC % */
-    private static final int ESC_PERCENT = 9;
-    /**
-     * Escape processing: `ESC ]` for Operating System Command (OSC)
-     * <p>
-     * `OSC` commands may be in one of the following formats:
-     * - `OSC Ps ; Pt BEL` where `BEL` is the bell control passed as `\a`.
-     * - `OSC Ps ; Pt ST` where `ST` is the string terminator passed as `ESC \`.
-     * `ST` is the preferred standard for modern terminals.
-     * <p>
-     * If an `OSC` escape sequence is received, then {@link #mEscapeState} is set to {@link #ESC_OSC}
-     * and {@link #receiveOsc(int)} is called by {@link #processCodePoint(int)}.
-     * - By default it will add bytes received after `OSC` escape sequence to {@link #mTerminalControlArgs}.
-     * - If a `BEL` is received, then {@link #doOsc(String)} is called to process
-     *   the OSC command.
-     * - If an `ESC` is received, then {@link #mEscapeState} is set to {@link #ESC_OSC__ESC} and
-     *   {@link #receiveOscEsc(int)} is called for the next code point.
-     *   - If the next code point is a `\` for `ST`, then {@link #doOsc(String)} is
-     *     called to process the OSC command.
-     *   - If the next code point is not a `\`, then {@link #mEscapeState} is set back to
-     *     {@link #ESC_OSC} as `ESC` may be part of command data as so it is added to
-     *     {@link #mTerminalControlArgs}, and for later code points {@link #receiveOsc(int)} is called
-     *     instead.
-     * <p>
-     * While an `OSC` is being received, {@link #mOscPhase} and {@link #mOscType} describe the
-     * command once its `type;` prefix has been received by {@link #setOscTypeVariables()}. The
-     * iTerm2 image phase also enables the byte fast path and suppresses printed CR/LF.
-     * <p>
-     * - https://invisible-island.net/xterm/ctlseqs/ctlseqs.html#h3-Operating-System-Commands
-     */
-    private static final int ESC_OSC = 10;
-    /** Escape processing: `ESC` received while receiving a {@link #ESC_OSC} command.  */
-    private static final int ESC_OSC__ESC = 11;
-    /** Escape processing: ESC [ > */
-    private static final int ESC_CSI_BIGGERTHAN = 12;
-    /**
-     * Escape procession: `ESC P` for Device Control String (DCS)
-     * <p>
-     * `DCS` commands are in the format `DCS data ST` where `ST` is the string terminator passed as `ESC \`.
-     * `data` is application defined raw data without any specific standards.
-     * <p>
-     * If an `DCS` escape sequence is received, then {@link #mEscapeState} is set to {@link #ESC_DCS}
-     * and {@link #doDcs(int)} is called by {@link #processCodePoint(int)}.
-     * - By default it will add bytes received after `DCS` escape sequence to {@link #mTerminalControlArgs}.
-     * - If an `ESC` is received by {@link #processCodePoint(int)}, then {@link #mDcsEscapePending}
-     *   is set to `true`.
-     * - If the next code point is a `\` for `ST`, then {@link #doDcs(int)} processes the DCS command.
-     * - If the next code point does not complete ST, the pending `ESC` is added to
-     *   {@link #mTerminalControlArgs} as part of the payload.
-     *  - For certain commands like sixel commands, {@link #doDcs(int)} alters the default behaviour.
-     * <p>
-     * See also {@link #mDcsPhase} for the sixel fast path.
-     * <p>
-     * <p>
-     * - https://vt100.net/docs/vt220-rm/chapter2.html#S2.5.3
-     */
-    private static final int ESC_DCS = 13;
-    /** Escape processing: CSI > */
-    private static final int ESC_CSI_QUESTIONMARK_ARG_DOLLAR = 14;
-    /** Escape processing: CSI $ARGS ' ' */
-    private static final int ESC_CSI_ARGS_SPACE = 15;
-    /** Escape processing: CSI $ARGS '*' */
-    private static final int ESC_CSI_ARGS_ASTERIX = 16;
-    /** Escape processing: CSI " */
-    private static final int ESC_CSI_DOUBLE_QUOTE = 17;
-    /** Escape processing: CSI ' */
-    private static final int ESC_CSI_SINGLE_QUOTE = 18;
-    /** Escape processing: CSI ! */
-    private static final int ESC_CSI_EXCLAMATION = 19;
-    /**
-     * Escape processing: `ESC _` for Application Program Command (APC).
-     * <p>
-     * `APC` commands are in the format `APC data ST` where `ST` is the string terminator passed as `ESC \`.
-     * `data` is application defined raw data without any specific standards.
-     * <p>
-     * If an `APC` escape sequence is received, then {@link #mEscapeState} is set to {@link #ESC_APC}
-     * and {@link #receiveApc(int)} is called by {@link #processCodePoint(int)}.
-     * - By default it will add bytes received after `APC` escape sequence to {@link #mTerminalControlArgs}.
-     * - If an `ESC` is received, then {@link #mEscapeState} is set to {@link #ESC_APC__ESC} and
-     *   {@link #receiveApcEsc(int)} is called for the next code point.
-     *   - If the next code point is a `\` for `ST`, then {@link #doApc()} is called to
-     *     process the APC command.
-     *   - If the next code point is not a `\`, then {@link #mEscapeState} is set back to
-     *     {@link #ESC_APC} as `ESC` may be part of command data as so it is added to
-     *     {@link #mTerminalControlArgs}, and for later code points {@link #receiveApc(int)} is called
-     *     instead.
-     * <p>
-     * Kitty direct-data graphics is supported; other APC types remain discard-only.
-     * <p>
-     * - https://invisible-island.net/xterm/ctlseqs/ctlseqs.html#h3-Application-Program-Command-functions
-     */
-    private static final int ESC_APC = 20;
-    /** Escape processing: `ESC` received while receiving a {@link #ESC_APC} command.  */
-    private static final int ESC_APC__ESC = 21;
-    /** Escape processing: ESC [ <parameter bytes> */
-    private static final int ESC_CSI_UNSUPPORTED_PARAMETER_BYTE = 22;
-    /** Escape processing: ESC [ <parameter bytes> <intermediate bytes> */
-    private static final int ESC_CSI_UNSUPPORTED_INTERMEDIATE_BYTE = 23;
-
-    /** The number of parameter arguments including colon separated sub-parameters. */
-    private static final int MAX_ESCAPE_PARAMETERS = 32;
-
     /** DECSET 1 - application cursor keys. */
     private static final int DECSET_BIT_APPLICATION_CURSOR_KEYS = 1;
     private static final int DECSET_BIT_REVERSE_VIDEO = 1 << 1;
@@ -206,17 +69,17 @@ public final class TerminalEmulator implements TerminalRendererState {
      * upper-left corner of the screen. The starting point for line numbers is independent of the margins. The cursor
      * can move outside of the margins."
      */
-    private static final int DECSET_BIT_ORIGIN_MODE = 1 << 2;
+    static final int DECSET_BIT_ORIGIN_MODE = 1 << 2;
     /**
      * http://www.vt100.net/docs/vt510-rm/DECAWM: "If the DECAWM function is set, then graphic characters received when
      * the cursor is at the right border of the page appear at the beginning of the next line. Any text on the page
      * scrolls up if the cursor is at the end of the scrolling region. If the DECAWM function is reset, then graphic
      * characters received when the cursor is at the right border of the page replace characters already on the page."
      */
-    private static final int DECSET_BIT_AUTOWRAP = 1 << 3;
+    static final int DECSET_BIT_AUTOWRAP = 1 << 3;
     /** DECSET 25 - if the cursor should be enabled, {@link #isCursorEnabled()}. */
     private static final int DECSET_BIT_CURSOR_ENABLED = 1 << 4;
-    private static final int DECSET_BIT_APPLICATION_KEYPAD = 1 << 5;
+    static final int DECSET_BIT_APPLICATION_KEYPAD = 1 << 5;
     /** DECSET 1000 - if to report mouse press&release events. */
     private static final int DECSET_BIT_MOUSE_TRACKING_PRESS_RELEASE = 1 << 6;
     /** DECSET 1002 - like 1000, but report moving mouse while pressed. */
@@ -228,9 +91,9 @@ public final class TerminalEmulator implements TerminalRendererState {
     /** DECSET 2004 - see {@link #paste(String)} */
     private static final int DECSET_BIT_BRACKETED_PASTE_MODE = 1 << 10;
     /** Toggled with DECLRMM - http://www.vt100.net/docs/vt510-rm/DECLRMM */
-    private static final int DECSET_BIT_LEFTRIGHT_MARGIN_MODE = 1 << 11;
+    static final int DECSET_BIT_LEFTRIGHT_MARGIN_MODE = 1 << 11;
     /** Not really DECSET bit... - http://www.vt100.net/docs/vt510-rm/DECSACE */
-    private static final int DECSET_BIT_RECTANGULAR_CHANGEATTRIBUTE = 1 << 12;
+    static final int DECSET_BIT_RECTANGULAR_CHANGEATTRIBUTE = 1 << 12;
     /**
      * DECSET 2026 - defer rendering until a synchronized output frame is complete.
      * @see <a href="https://contour-terminal.org/vt-extensions/synchronized-output/">Synchronized output protocol</a>
@@ -246,7 +109,7 @@ public final class TerminalEmulator implements TerminalRendererState {
     private final Stack<String> mTitleStack = new Stack<>();
 
     /** The cursor position. Between (0,0) and (mRows-1, mColumns-1). */
-    private int mCursorRow, mCursorCol;
+    int mCursorRow, mCursorCol;
 
     /** The number of character rows and columns in the terminal screen. */
     public int mRows, mColumns;
@@ -269,7 +132,7 @@ public final class TerminalEmulator implements TerminalRendererState {
     public static final Integer[] TERMINAL_CURSOR_STYLES_LIST = new Integer[]{TERMINAL_CURSOR_STYLE_BLOCK, TERMINAL_CURSOR_STYLE_UNDERLINE, TERMINAL_CURSOR_STYLE_BAR};
 
     /** The terminal cursor styles. */
-    private int mCursorStyle = DEFAULT_TERMINAL_CURSOR_STYLE;
+    int mCursorStyle = DEFAULT_TERMINAL_CURSOR_STYLE;
 
 
     /** The normal screen buffer. Stores the characters that appear on the screen of the emulated terminal. */
@@ -286,114 +149,17 @@ public final class TerminalEmulator implements TerminalRendererState {
     private TerminalBuffer mScreen;
 
     /** The terminal session this emulator is bound to. */
-    private final TerminalOutput mSession;
+    final TerminalOutput mSession;
 
-    private final TerminalSessionClientHandle mClient;
+    final TerminalSessionClientHandle mClient;
 
-    /** Keeps track of the current argument of the current escape sequence. Ranges from 0 to MAX_ESCAPE_PARAMETERS-1. */
-    private int mArgIndex;
-    /** Holds the arguments of the current escape sequence. */
-    private final int[] mArgs = new int[MAX_ESCAPE_PARAMETERS];
-    /** Holds the bit flags which arguments are sub parameters (after a colon) - bit N is set if <code>mArgs[N]</code> is a sub parameter. */
-    private int mArgsSubParamsBitSet = 0;
-
-
-
-    /**
-     * The initial capacity for {@link #mTerminalControlArgs}.
-     */
-    private static final int TERMINAL_CONTROL_ARGS__INITIAL_CAPACITY = 16;
-
-    /**
-     * The default max length for {@link #mTerminalControlArgs}.
-     * Needs to be large enough to contain reasonable OSC 52 pastes, sixel and iterm images data.
-     */
-    private static final int TERMINAL_CONTROL_ARGS__DEFAULT_MAX_LENGTH = 8192;
-    private int mTerminalControlArgsMaxLength = TERMINAL_CONTROL_ARGS__DEFAULT_MAX_LENGTH;
-    /** Existing Fold clipboard allowance, independent of other control strings. */
-    private static final int MAX_OSC_52_STRING_LENGTH = 512 * 1024;
-
-    /** The terminal control arguments string buffer, like for OSC, DCS, APC commands. */
-    private StringBuilder mTerminalControlArgs = new StringBuilder(TERMINAL_CONTROL_ARGS__INITIAL_CAPACITY);
-
-
-
-    /**
-     * Recognition of the Operating System Command being received. The numeric type is known once
-     * `type;` has arrived; {@link #ITERM_IMAGE} is the large-payload command that takes the byte
-     * fast path and does not print CR/LF.
-     */
-    private enum OscPhase { AWAITING_TYPE, UNKNOWN, TYPED, ITERM_IMAGE }
-    private OscPhase mOscPhase = OscPhase.AWAITING_TYPE;
-    /** The integer type of a recognized command (`ESC ] type ;`); meaningful only once typed. */
-    private int mOscType = -1;
-
-    private boolean isItermImageOsc() { return mOscPhase == OscPhase.ITERM_IMAGE; }
-
-
-    /** Whether an `ESC` inside a DCS is waiting for the `\` that completes the string terminator. */
-    private boolean mDcsEscapePending = false;
-
-
-    /**
-     * Interpretation of the current DCS string: still deciding whether it is a sixel, streaming a
-     * sixel payload, or another DCS command. The sixel phase is the fast path.
-     */
-    private enum DcsPhase { DETECTING, SIXEL, OTHER }
-    private DcsPhase mDcsPhase = DcsPhase.DETECTING;
-
-    private boolean isSixelDcs() { return mDcsPhase == DcsPhase.SIXEL; }
-
-    /** The command part number in case a long sixel command was broken into parts for processing. */
-    private int mSixelCommandPartNum;
-
-    /**
-     * The capacity to set for {@link #mTerminalControlArgs} used to store sixel commands before processing.
-     *
-     * See also {@link #ensureTerminalControlArgsCapacity(int)}.
-     */
-    private Integer mSixelArgsCapacity;
-
-    /**
-     * The initial capacity for sixel args stored in {@link #mTerminalControlArgs}.
-     */
-    private static final int SIXEL_ARGS__INITIAL_CAPACITY = 256;
-
-
-
-    /** The {@link ITermImage} if an iTerm image command is being processed. */
-    private ITermImage mITermImage;
-    private KittyImage mKittyImage, mKittyPending;
-    /**
-     * Phase of the APC string being received: reading its type, ignoring it, reading a Kitty
-     * graphics header into {@link #mTerminalControlArgs}, or streaming its payload.
-     */
-    private enum ApcPhase { TYPE, IGNORED, HEADER, PAYLOAD }
-    private ApcPhase mApcPhase = ApcPhase.TYPE;
-    /**
-     * An ignored or rejected control string whose remaining bytes are drained through its terminator and never
-     * printed. The escaped flag remembers an ESC, so the following {@code '\\'} completes the ST.
-     */
-    private enum DiscardControlString { NONE, OSC, DCS, APC, SOS_OR_PM }
-    private DiscardControlString mDiscardControlString = DiscardControlString.NONE;
-    private boolean mDiscardControlStringEscape;
-
-
-
-    /**
-     * True if the current escape sequence should continue, false if the current escape sequence should be terminated.
-     * Used when parsing a single character.
-     */
-    private boolean mContinueSequence;
-
-    /** The current state of the escape sequence state machine. One of the ESC_* constants. */
-    private int mEscapeState;
+    private final TerminalEscapeParser mEscapeParser;
 
     private final SavedScreenState mSavedStateMain = new SavedScreenState();
     private final SavedScreenState mSavedStateAlt = new SavedScreenState();
 
     /** http://www.vt100.net/docs/vt102-ug/table5-15.html */
-    private boolean mUseLineDrawingG0, mUseLineDrawingG1, mUseLineDrawingUsesG0 = true;
+    boolean mUseLineDrawingG0, mUseLineDrawingG1, mUseLineDrawingUsesG0 = true;
 
     /**
      * @see TerminalEmulator#mapDecSetBitToInternalBit(int)
@@ -410,12 +176,12 @@ public final class TerminalEmulator implements TerminalRendererState {
 
     /** One deferral state per open frame. */
     private static final class SynchronizedOutputFrame {
-        final CompletedScreenSnapshot rendererState;
+        final TerminalScreenSnapshot rendererState;
         boolean cursorStateChanged;
         boolean paletteChanged;
 
         SynchronizedOutputFrame(TerminalEmulator emulator) {
-            rendererState = new CompletedScreenSnapshot(emulator);
+            rendererState = new TerminalScreenSnapshot(emulator, emulator.mHyperlinks.snapshotUris());
         }
     }
 
@@ -426,28 +192,17 @@ public final class TerminalEmulator implements TerminalRendererState {
      * If insert mode (as opposed to replace mode) is active. In insert mode new characters are inserted, pushing
      * existing text to the right. Characters moved past the right margin are lost.
      */
-    private boolean mInsertMode;
+    boolean mInsertMode;
 
     /** An array of tab stops. mTabStop[i] is true if there is a tab stop set for column i. */
-    private boolean[] mTabStop;
+    boolean[] mTabStop;
 
     /**
      * Top margin of screen for scrolling ranges from 0 to mRows-2. Bottom margin ranges from mTopMargin + 2 to mRows
      * (Defines the first row after the scrolling region). Left/right margin in [0, mColumns].
      */
-    private int mTopMargin, mBottomMargin, mLeftMargin, mRightMargin;
+    int mTopMargin, mBottomMargin, mLeftMargin, mRightMargin;
 
-    /**
-     * A pending wrap anchors the insertion point after the last printed glyph. Reflow can
-     * temporarily give it room to advance; wrap only while still clamped to the glyph.
-     */
-    private boolean mWrapAfterLastGlyph;
-    /**
-     * True when the last printed spacing glyph clamped at {@code mRightMargin - 1} (whether
-     * {@link #DECSET_BIT_AUTOWRAP} is enabled or disabled), so a subsequent combining character
-     * targets {@code mCursorCol} rather than {@code mCursorCol - 1}.
-     */
-    private boolean mCursorAtLastPrintedCell;
 
     /**
      * Whether the view's blinker drives the cursor. Orthogonal to {@link #mCursorBlinkState}: the
@@ -490,100 +245,34 @@ public final class TerminalEmulator implements TerminalRendererState {
     // a new link. The table is bounded: an id is only ever reused once no cell of either buffer holds it, so a cell
     // can never resolve to another link's address, and while every slot is live a new open prints with no link.
     static final int MAX_HYPERLINKS = 1024;
-    private String[] mHyperlinkUris = new String[MAX_HYPERLINKS + 1];
-    private boolean mHyperlinkUrisShared;
-    private final String[] mHyperlinkKeys = new String[MAX_HYPERLINKS + 1];
-    private final HashMap<String, Integer> mHyperlinkIds = new HashMap<>();
-    /** The link cells are printed under now, 0 for none. Not part of the pen SGR resets or DECSC saves. */
-    /** The open OSC 8 hyperlink, or {@link #NO_HYPERLINK} when none is open. */
-    private static final int NO_HYPERLINK = 0;
-    private int mHyperlinkId = NO_HYPERLINK;
-    private int mNextHyperlink = 1;
-    /** Opens since the table was last swept. */
-    private int mHyperlinkOpensSinceSweep = 0;
+    private final TerminalHyperlinks mHyperlinks;
+    private final TerminalTextWriter mTextWriter;
 
     /** The URI of an OSC 8 hyperlink id a live cell carries, or null. */
     public String getHyperlinkUri(int id) {
-        return id > 0 && id <= MAX_HYPERLINKS ? mHyperlinkUris[id] : null;
+        return mHyperlinks.uri(id);
     }
 
     /** Resolve a hyperlink from the same completed cells the terminal presents. */
     public String getHyperlinkAt(int column, int row) {
-        CompletedScreenSnapshot snapshot = mSynchronizedFrame == null ? null : mSynchronizedFrame.rendererState;
-        TerminalBuffer screen = snapshot == null ? mScreen : snapshot.mScreen;
+        TerminalScreenSnapshot snapshot = mSynchronizedFrame == null ? null : mSynchronizedFrame.rendererState;
+        TerminalBuffer screen = snapshot == null ? mScreen : snapshot.getScreen();
         if (column < 0 || column >= screen.mColumns || row < -screen.getActiveTranscriptRows() || row >= screen.mScreenRows)
             return null;
         TerminalRow line = screen.mLines[screen.externalToInternalRow(row)];
         if (line == null) return null;
         int link = line.getHyperlink(column);
-        return (snapshot == null ? mHyperlinkUris : snapshot.mHyperlinkUris)[link];
+        return snapshot == null ? mHyperlinks.uri(link) : snapshot.mHyperlinkUris[link];
     }
 
-    private final Utf8Decoder mUtf8Decoder = new Utf8Decoder();
-    private int mLastEmittedCodePoint = -1;
-    private int mVariationSelectorWideningCandidateCodePoint = -1;
-    private int mVariationSelectorWideningCandidateRow = -1;
-    private int mVariationSelectorWideningCandidateColumn = -1;
-
-    /**
-     * Incremental UTF-8 decoder for PTY bytes. It is idle, or collecting exactly one 2-4 byte
-     * sequence; bytes are never accepted partially. Invalid input is reported, not guessed.
-     */
-    private static final class Utf8Decoder {
-        /** The byte was stored; a later byte completes the sequence. */
-        static final int NEED_MORE = -1;
-        /** The byte does not continue the held sequence; the caller reports it and retries the byte. */
-        static final int REPROCESS = -2;
-
-        private final byte[] mBytes = new byte[4];
-        private int mLength;
-        private int mExpectedLength;
-
-        boolean isIdle() { return mExpectedLength == 0; }
-
-        int feed(byte b) {
-            if (mExpectedLength == 0) {
-                if ((b & 0b10000000) == 0) return b; // 7-bit ASCII
-                else if ((b & 0b11100000) == 0b11000000) mExpectedLength = 2; // 110xxxxx
-                else if ((b & 0b11110000) == 0b11100000) mExpectedLength = 3; // 1110xxxx
-                else if ((b & 0b11111000) == 0b11110000) mExpectedLength = 4; // 11110xxx
-                else return UNICODE_REPLACEMENT_CHAR; // Not a valid sequence start.
-                mBytes[mLength++] = b;
-                return NEED_MORE;
-            }
-
-            if ((b & 0b11000000) != 0b10000000) { // 10xxxxxx is the only continuation byte.
-                reset();
-                return REPROCESS;
-            }
-
-            mBytes[mLength++] = b;
-            if (mLength < mExpectedLength) return NEED_MORE;
-
-            byte firstByteMask = (byte) (mLength == 2 ? 0b00011111 : (mLength == 3 ? 0b00001111 : 0b00000111));
-            int codePoint = mBytes[0] & firstByteMask;
-            for (int i = 1; i < mLength; i++) codePoint = (codePoint << 6) | (mBytes[i] & 0b00111111);
-            int minimumCodePoint = mLength == 2 ? 0x80 : mLength == 3 ? 0x800 : 0x10000;
-            if (codePoint < minimumCodePoint || codePoint > Character.MAX_CODE_POINT
-                || (codePoint >= Character.MIN_SURROGATE && codePoint <= Character.MAX_SURROGATE)) {
-                codePoint = UNICODE_REPLACEMENT_CHAR;
-            }
-            reset();
-            return codePoint;
-        }
-
-        void reset() { mLength = mExpectedLength = 0; }
-    }
 
     public final TerminalColors mColors = new TerminalColors();
 
-    private static final String LOG_TAG = "TerminalEmulator";
-
-    private boolean isDecsetInternalBitSet(int bit) {
+    boolean isDecsetInternalBitSet(int bit) {
         return (mCurrentDecSetFlags & bit) != 0;
     }
 
-    private void setDecsetinternalBit(int internalBit, boolean set) {
+    void setDecsetinternalBit(int internalBit, boolean set) {
         if (set) {
             // The mouse modes are mutually exclusive.
             int mouseModes = DECSET_BIT_MOUSE_TRACKING_PRESS_RELEASE | DECSET_BIT_MOUSE_TRACKING_BUTTON_EVENT
@@ -648,6 +337,9 @@ public final class TerminalEmulator implements TerminalRendererState {
         mCellWidthPixels = Math.max(1, cellWidthPixels);
         mCellHeightPixels = Math.max(1, cellHeightPixels);
         mTabStop = new boolean[mColumns];
+        mHyperlinks = new TerminalHyperlinks(mMainBuffer, mAltBuffer);
+        mTextWriter = new TerminalTextWriter(this, mHyperlinks);
+        mEscapeParser = new TerminalEscapeParser(this, mTextWriter, mHyperlinks);
         reset();
     }
 
@@ -748,6 +440,10 @@ public final class TerminalEmulator implements TerminalRendererState {
         return mScreen == mAltBuffer;
     }
 
+    void clearMainTranscript() {
+        mMainBuffer.clearTranscript();
+    }
+
     private int getTerminalTranscriptRows(Integer transcriptRows) {
         if (transcriptRows == null || transcriptRows < TERMINAL_TRANSCRIPT_ROWS_MIN || transcriptRows > TERMINAL_TRANSCRIPT_ROWS_MAX)
             return DEFAULT_TERMINAL_TRANSCRIPT_ROWS;
@@ -794,20 +490,7 @@ public final class TerminalEmulator implements TerminalRendererState {
             // or font change. An in-progress synchronized snapshot keeps its completed pixels.
             mMainBuffer.discardTerminalBitmapPlacements();
             mAltBuffer.discardTerminalBitmapPlacements();
-            if (isSixelDcs()) {
-                beginDiscardControlString(DiscardControlString.DCS, mDcsEscapePending);
-                clearTerminalControlArgs();
-                clearDcsTypeVariables();
-                finishSequence();
-            }
-            mITermImage = null;
-            if (mEscapeState == ESC_APC || mEscapeState == ESC_APC__ESC) {
-                beginDiscardControlString(DiscardControlString.APC, mEscapeState == ESC_APC__ESC);
-                finishSequence();
-                // The args buffer also belongs to OSC/DCS; abort only the active APC here.
-                clearApcTypeVariables();
-            }
-            mKittyPending = null;
+            mEscapeParser.onCellGeometryChanged();
         }
         this.mCellWidthPixels = cellWidthPixels;
         this.mCellHeightPixels = cellHeightPixels;
@@ -838,7 +521,7 @@ public final class TerminalEmulator implements TerminalRendererState {
 
     private void resizeScreen() {
         boolean reflow = mScreen.mColumns != mColumns;
-        int anchor = reflow && mWrapAfterLastGlyph && !mCursorAtLastPrintedCell ? mCursorCol - 1 : mCursorCol;
+        int anchor = reflow && mTextWriter.mWrapAfterLastGlyph && !mTextWriter.mCursorAtLastPrintedCell ? mCursorCol - 1 : mCursorCol;
         final int[] cursor = {anchor, mCursorRow};
         int newTotalRows = (mScreen == mAltBuffer) ? mRows : mTranscriptRows;
         mScreen.resize(mColumns, mRows, newTotalRows, cursor, getStyle(), isAlternateBufferActive());
@@ -846,11 +529,11 @@ public final class TerminalEmulator implements TerminalRendererState {
         mCursorRow = cursor[1];
         // A pending wrap points at the last printed cell, including the trail of a wide glyph.
         // If it moved off the right edge, the next character belongs just after that glyph.
-        if (reflow && (mCursorAtLastPrintedCell || mWrapAfterLastGlyph)) {
-            mCursorAtLastPrintedCell = mCursorCol == mColumns - 1;
-            if (mWrapAfterLastGlyph && !mCursorAtLastPrintedCell) mCursorCol++;
+        if (reflow && (mTextWriter.mCursorAtLastPrintedCell || mTextWriter.mWrapAfterLastGlyph)) {
+            mTextWriter.mCursorAtLastPrintedCell = mCursorCol == mColumns - 1;
+            if (mTextWriter.mWrapAfterLastGlyph && !mTextWriter.mCursorAtLastPrintedCell) mCursorCol++;
         }
-        mVariationSelectorWideningCandidateCodePoint = -1;
+        mTextWriter.breakCombiningRun();
     }
 
     @Override
@@ -926,7 +609,7 @@ public final class TerminalEmulator implements TerminalRendererState {
             || isDecsetInternalBitSet(DECSET_BIT_MOUSE_TRACKING_ANY_EVENT);
     }
 
-    private void setDefaultTabStops() {
+    void setDefaultTabStops() {
         for (int i = 0; i < mColumns; i++)
             mTabStop[i] = (i & 7) == 0 && i != 0;
     }
@@ -939,1189 +622,30 @@ public final class TerminalEmulator implements TerminalRendererState {
      */
     public void append(byte[] buffer, int length) {
         for (int i = 0; i < length; ) {
-            if (buffer[i] >= 32 && buffer[i] < 127 && mEscapeState == ESC_NONE && mDiscardControlString == DiscardControlString.NONE && mUtf8Decoder.isIdle()
-                && !(mWrapAfterLastGlyph && mCursorAtLastPrintedCell) && !mInsertMode && mCursorCol >= 0 && mCursorCol < mRightMargin
-                && !(mUseLineDrawingUsesG0 ? mUseLineDrawingG0 : mUseLineDrawingG1)) {
-                int end = i + 1;
-                int limit = i + Math.min(length - i, mRightMargin - mCursorCol);
-                while (end < limit && buffer[end] >= 32 && buffer[end] < 127) end++;
-
-                TerminalRow row = mScreen.ensureRowWritable(mScreen.externalToInternalRow(mCursorRow));
-                row.setAscii(mCursorCol, buffer, i, end - i, getStyle(), mHyperlinkId);
-                int lastAscii = buffer[end - 1];
-                mLastEmittedCodePoint = lastAscii;
-                int columnAfterRun = mCursorCol + end - i;
-                if (WcWidth.isEmojiVariationSequenceBase(lastAscii)) {
-                    mVariationSelectorWideningCandidateCodePoint = lastAscii;
-                    mVariationSelectorWideningCandidateRow = mCursorRow;
-                    mVariationSelectorWideningCandidateColumn = columnAfterRun - 1;
-                } else {
-                    mVariationSelectorWideningCandidateCodePoint = -1;
-                }
-                mCursorAtLastPrintedCell = columnAfterRun == mRightMargin;
-                mWrapAfterLastGlyph = isDecsetInternalBitSet(DECSET_BIT_AUTOWRAP) && mCursorAtLastPrintedCell;
-                mCursorCol = Math.min(columnAfterRun, mRightMargin - 1);
-                i = end;
-            } else {
-                processByte(buffer[i++]);
-            }
-        }
-    }
-
-    private void processByte(byte byteToProcess) {
-        if (byteToProcess >= 0 && mUtf8Decoder.isIdle()) {
-            processCodePoint(byteToProcess);
-            return;
-        }
-        final int decoded = mUtf8Decoder.feed(byteToProcess);
-        if (decoded == Utf8Decoder.NEED_MORE) return;
-        if (decoded == Utf8Decoder.REPROCESS) {
-            // Replace the truncated sequence, then retry this byte unchanged. The Unicode Standard
-            // 6.2, Table 3-7: successor bytes that form a valid sequence are not consumed as part of
-            // the ill-formed one.
-            processCodePoint(UNICODE_REPLACEMENT_CHAR);
-            processByte(byteToProcess);
-            return;
-        }
-
-        int codePoint = decoded;
-        if (codePoint >= 0x80 && codePoint <= 0x9F) {
-            // A C1 control decoded from UTF-8 is ignored. They are not used nowadays and increase
-            // the risk of messing up the terminal state on binary input. XTerm does not allow them
-            // in utf-8: "It is not possible to use a C1 control obtained from decoding the UTF-8
-            // text" - http://invisible-island.net/xterm/ctlseqs/ctlseqs.html
-            return;
-        }
-        if (Character.getType(codePoint) == Character.UNASSIGNED) {
-            codePoint = UNICODE_REPLACEMENT_CHAR;
-        }
-        if (mEscapeState == ESC_NONE && mDiscardControlString == DiscardControlString.NONE && codePoint >= 0xA0) {
-            emitCodePoint(codePoint);
-            return;
-        }
-        processCodePoint(codePoint);
-    }
-
-    /** Start draining an ignored control string or the remainder of a rejected one. */
-    private void beginDiscardControlString(DiscardControlString kind, boolean afterEscape) {
-        mDiscardControlString = kind;
-        mDiscardControlStringEscape = afterEscape;
-    }
-
-    private void clearDiscardControlString() {
-        mDiscardControlString = DiscardControlString.NONE;
-        mDiscardControlStringEscape = false;
-    }
-
-    /**
-     * Consume a code point while an ignored or rejected control string is being drained.
-     *
-     * @return {@code true} when the code point belonged to the drain and must not be interpreted.
-     */
-    private boolean drainDiscardedControlString(int b) {
-        if (mDiscardControlString == DiscardControlString.NONE) return false;
-        if (b == 24 || b == 26 || (mDiscardControlString == DiscardControlString.OSC && b == 7)
-            || (mDiscardControlStringEscape && b == '\\')) {
-            clearDiscardControlString();
-        } else {
-            mDiscardControlStringEscape = b == 27;
-        }
-        return true;
-    }
-
-    public void processCodePoint(int b) {
-        if (mEscapeState != ESC_NONE || mDiscardControlString != DiscardControlString.NONE || b < 32 || b == 127) {
-            mVariationSelectorWideningCandidateCodePoint = -1;
-        }
-        if (drainDiscardedControlString(b)) return;
-        // Cancellation must take precedence over image fast paths and release partial payloads.
-        if ((b == 24 || b == 26) && (mEscapeState == ESC_DCS || mEscapeState == ESC_OSC
-            || mEscapeState == ESC_OSC__ESC || mEscapeState == ESC_APC || mEscapeState == ESC_APC__ESC)) {
-            clearTerminalControlArgs();
-            clearOscTypeVariables();
-            clearDcsTypeVariables();
-            mITermImage = null;
-            clearApcTypeVariables();
-            mKittyPending = null;
-            finishSequence();
-            return;
-        }
-        if (mEscapeState == ESC_OSC && isItermImageOsc()) {
-            mContinueSequence = false;
-            receiveOsc(b);
-            if (!mContinueSequence) mEscapeState = ESC_NONE;
-            return;
-        }
-
-        if (mEscapeState == ESC_DCS && (b == 27 || mDcsEscapePending || isSixelDcs())) {
-            if (b == 27) { // ESC
-                // Only the most recent ESC can start ST; a preceding one is payload.
-                if (mDcsEscapePending && !collectTerminalControlArgs(b)) return;
-                mDcsEscapePending = true;
-                return;
-            }
-            mContinueSequence = false;
-            doDcs(b);
-            if (!mContinueSequence) mEscapeState = ESC_NONE;
-            return;
-        }
-
-        // The Application Program-Control (APC) string might be arbitrary non-printable characters, so handle that early.
-        if (mEscapeState == ESC_APC) {
-            mContinueSequence = false;
-            receiveApc(b);
-            if (!mContinueSequence) mEscapeState = ESC_NONE;
-            return;
-        } else if (mEscapeState == ESC_APC__ESC) {
-            mContinueSequence = false;
-            receiveApcEsc(b);
-            if (!mContinueSequence) mEscapeState = ESC_NONE;
-            return;
-        }
-
-        switch (b) {
-            case 0: // Null character (NUL, ^@). Do nothing.
-                break;
-            case 7: // Bell (BEL, ^G, \a). If in an OSC sequence, BEL may terminate a string; otherwise signal bell.
-                if (mEscapeState == ESC_OSC)
-                    receiveOsc(b);
-                else
-                    mSession.onBell();
-                break;
-            case 8: // Backspace (BS, ^H).
-                if (mLeftMargin == mCursorCol) {
-                    // Jump to previous line if it was auto-wrapped.
-                    int previousRow = mCursorRow - 1;
-                    if (previousRow >= 0 && mScreen.getLineWrap(previousRow)) {
-                        mScreen.clearLineWrap(previousRow);
-                        setCursorRowCol(previousRow, mRightMargin - 1);
-                    }
-                } else {
-                    setCursorCol(Math.max(0, mCursorCol - 1));
-                }
-                break;
-            case 9: // Horizontal tab (HT, \t) - move to next tab stop, but not past edge of screen
-                // XXX: Should perhaps use color if writing to new cells. Try with
-                //       printf "\033[41m\tXX\033[0m\n"
-                // The OSX Terminal.app colors the spaces from the tab red, but xterm does not.
-                // Note that Terminal.app only colors on new cells, in e.g.
-                //       printf "\033[41m\t\r\033[42m\tXX\033[0m\n"
-                // the first cells are created with a red background, but when tabbing over
-                // them again with a green background they are not overwritten.
-                int nextTabStop = nextTabStop(1);
-                if (nextTabStop != mCursorCol) setCursorCol(nextTabStop);
-                break;
-            case 10: // Line feed (LF, \n).
-            case 11: // Vertical tab (VT, \v).
-            case 12: // Form feed (FF, \f).
-                // Ignore CR/LF inside DCS by default (including sixel) or OSC if requested (like for iTerm).
-                if (!
-                    (mEscapeState == ESC_DCS ||
-                    ((mEscapeState == ESC_OSC || mEscapeState == ESC_OSC__ESC) && isItermImageOsc()))) {
-                    doLinefeed();
-                }
-                break;
-            case 13: // Carriage return (CR, \r).
-                if (!
-                    (mEscapeState == ESC_DCS ||
-                    ((mEscapeState == ESC_OSC || mEscapeState == ESC_OSC__ESC) && isItermImageOsc()))) {
-                    setCursorCol(mCursorCol < mLeftMargin && !isDecsetInternalBitSet(DECSET_BIT_ORIGIN_MODE)
-                        ? 0 : mLeftMargin);
-                }
-                break;
-            case 14: // Shift Out (Ctrl-N, SO) → Switch to Alternate Character Set. This invokes the G1 character set.
-                mUseLineDrawingUsesG0 = false;
-                break;
-            case 15: // Shift In (Ctrl-O, SI) → Switch to Standard Character Set. This invokes the G0 character set.
-                mUseLineDrawingUsesG0 = true;
-                break;
-            case 24: // CAN.
-            case 26: // SUB.
-                // Cancel any escape sequence in progress. Nothing is printed, as in xterm.
-                if (mEscapeState != ESC_NONE) {
-                    mEscapeState = ESC_NONE;
-                }
-                break;
-            case 27: // ESC
-                // Starts an escape sequence unless we're parsing a string
-                if (mEscapeState != ESC_OSC) {
-                    startEscapeSequence();
-                } else {
-                    receiveOsc(b);
-                }
-                break;
-            default:
-                mContinueSequence = false;
-                switch (mEscapeState) {
-                    case ESC_NONE:
-                        // DEL (127) is not a graphic character and is ignored, as in xterm.
-                        if (b >= 32 && b != 127) emitCodePoint(b);
-                        break;
-                    case ESC:
-                        doEsc(b);
-                        break;
-                    case ESC_POUND:
-                        doEscPound(b);
-                        break;
-                    case ESC_SELECT_LEFT_PAREN: // Designate G0 Character Set (ISO 2022, VT100).
-                        mUseLineDrawingG0 = (b == '0');
-                        break;
-                    case ESC_SELECT_RIGHT_PAREN: // Designate G1 Character Set (ISO 2022, VT100).
-                        mUseLineDrawingG1 = (b == '0');
-                        break;
-                    case ESC_CSI:
-                        doCsi(b);
-                        break;
-                    case ESC_CSI_UNSUPPORTED_PARAMETER_BYTE:
-                    case ESC_CSI_UNSUPPORTED_INTERMEDIATE_BYTE:
-                        doCsiUnsupportedParameterOrIntermediateByte(b);
-                        break;
-                    case ESC_CSI_EXCLAMATION:
-                        if (b == 'p') { // Soft terminal reset (DECSTR, http://vt100.net/docs/vt510-rm/DECSTR).
-                            softReset();
-                        } else {
-                            rejectCsiByte(b);
-                        }
-                        break;
-                    case ESC_CSI_QUESTIONMARK:
-                        doCsiQuestionMark(b);
-                        break;
-                    case ESC_CSI_BIGGERTHAN:
-                        doCsiBiggerThan(b);
-                        break;
-                    case ESC_CSI_KITTY_KEYBOARD:
-                        if (b == 'u') {
-                            // Reject subparameters and excess parameters rather than changing modes.
-                            if (mArgsSubParamsBitSet == 0 && mArgIndex <= (mKittyKeyboardCommand == '=' ? 1 : 0)) {
-                                if (mKittyKeyboardCommand == '<')
-                                    kittyKeyboardState().pop(getArg0(1));
-                                else
-                                    kittyKeyboardState().set(getArg0(0), getArg1(1));
-                            }
-                        } else if ((b >= '0' && b <= '9') || b == ';' || b == ':') {
-                            parseArg(b);
-                        } else {
-                            rejectCsiByte(b);
-                        }
-                        break;
-                    case ESC_CSI_DOLLAR:
-                        boolean originMode = isDecsetInternalBitSet(DECSET_BIT_ORIGIN_MODE);
-                        int effectiveTopMargin = originMode ? mTopMargin : 0;
-                        int effectiveBottomMargin = originMode ? mBottomMargin : mRows;
-                        int effectiveLeftMargin = originMode ? mLeftMargin : 0;
-                        int effectiveRightMargin = originMode ? mRightMargin : mColumns;
-                        switch (b) {
-                            case 'v': // ${CSI}${SRC_TOP}${SRC_LEFT}${SRC_BOTTOM}${SRC_RIGHT}${SRC_PAGE}${DST_TOP}${DST_LEFT}${DST_PAGE}$v"
-                                // Copy rectangular area (DECCRA - http://vt100.net/docs/vt510-rm/DECCRA):
-                                // "If Pbs is greater than Pts, or Pls is greater than Prs, the terminal ignores DECCRA.
-                                // The coordinates of the rectangular area are affected by the setting of origin mode (DECOM).
-                                // DECCRA is not affected by the page margins.
-                                // The copied text takes on the line attributes of the destination area.
-                                // If the value of Pt, Pl, Pb, or Pr exceeds the width or height of the active page, then the value
-                                // is treated as the width or height of that page.
-                                // If the destination area is partially off the page, then DECCRA clips the off-page data.
-                                // DECCRA does not change the active cursor position."
-                                int topSource = Math.min(getArg(0, 1, true) - 1 + effectiveTopMargin, mRows);
-                                int leftSource = Math.min(getArg(1, 1, true) - 1 + effectiveLeftMargin, mColumns);
-                                // Inclusive, so do not subtract one:
-                                int bottomSource = Math.min(Math.max(getArg(2, mRows, true) + effectiveTopMargin, topSource), mRows);
-                                int rightSource = Math.min(Math.max(getArg(3, mColumns, true) + effectiveLeftMargin, leftSource), mColumns);
-                                // int sourcePage = getArg(4, 1, true);
-                                int destionationTop = Math.min(getArg(5, 1, true) - 1 + effectiveTopMargin, mRows);
-                                int destinationLeft = Math.min(getArg(6, 1, true) - 1 + effectiveLeftMargin, mColumns);
-                                // int destinationPage = getArg(7, 1, true);
-                                int heightToCopy = Math.min(mRows - destionationTop, bottomSource - topSource);
-                                int widthToCopy = Math.min(mColumns - destinationLeft, rightSource - leftSource);
-                                mScreen.blockCopy(leftSource, topSource, widthToCopy, heightToCopy, destinationLeft, destionationTop);
-                                break;
-                            case '{': // ${CSI}${TOP}${LEFT}${BOTTOM}${RIGHT}${"
-                                // Selective erase rectangular area (DECSERA - http://www.vt100.net/docs/vt510-rm/DECSERA).
-                            case 'x': // ${CSI}${CHAR};${TOP}${LEFT}${BOTTOM}${RIGHT}$x"
-                                // Fill rectangular area (DECFRA - http://www.vt100.net/docs/vt510-rm/DECFRA).
-                            case 'z': // ${CSI}$${TOP}${LEFT}${BOTTOM}${RIGHT}$z"
-                                // Erase rectangular area (DECERA - http://www.vt100.net/docs/vt510-rm/DECERA).
-                                boolean erase = b != 'x';
-                                boolean selective = b == '{';
-                                // Only DECSERA keeps visual attributes, DECERA does not:
-                                boolean keepVisualAttributes = erase && selective;
-                                int argIndex = 0;
-                                int fillChar = erase ? ' ' : getArg(argIndex++, -1, true);
-                                // "Pch can be any value from 32 to 126 or from 160 to 255. If Pch is not in this range, then the
-                                // terminal ignores the DECFRA command":
-                                if ((fillChar >= 32 && fillChar <= 126) || (fillChar >= 160 && fillChar <= 255)) {
-                                    // "If the value of Pt, Pl, Pb, or Pr exceeds the width or height of the active page, the value
-                                    // is treated as the width or height of that page."
-                                    int top = Math.min(getArg(argIndex++, 1, true) + effectiveTopMargin, effectiveBottomMargin + 1);
-                                    int left = Math.min(getArg(argIndex++, 1, true) + effectiveLeftMargin, effectiveRightMargin + 1);
-                                    int bottom = Math.min(getArg(argIndex++, mRows, true) + effectiveTopMargin, effectiveBottomMargin);
-                                    int right = Math.min(getArg(argIndex, mColumns, true) + effectiveLeftMargin, effectiveRightMargin);
-                                    long style = getStyle();
-                                    for (int row = top - 1; row < bottom; row++)
-                                        for (int col = left - 1; col < right; col++)
-                                            if (!selective || (TextStyle.decodeEffect(mScreen.getStyleAt(row, col)) & TextStyle.CHARACTER_ATTRIBUTE_PROTECTED) == 0)
-                                                mScreen.setChar(col, row, fillChar, keepVisualAttributes ? mScreen.getStyleAt(row, col) : style);
-                                }
-                                break;
-                            case 'r': // "${CSI}${TOP}${LEFT}${BOTTOM}${RIGHT}${ATTRIBUTES}$r"
-                                // Change attributes in rectangular area (DECCARA - http://vt100.net/docs/vt510-rm/DECCARA).
-                            case 't': // "${CSI}${TOP}${LEFT}${BOTTOM}${RIGHT}${ATTRIBUTES}$t"
-                                // Reverse attributes in rectangular area (DECRARA - http://www.vt100.net/docs/vt510-rm/DECRARA).
-                                boolean reverse = b == 't';
-                                // FIXME: "coordinates of the rectangular area are affected by the setting of origin mode (DECOM)".
-                                int top = Math.min(getArg(0, 1, true) - 1 + effectiveTopMargin, effectiveBottomMargin);
-                                int left = Math.min(getArg(1, 1, true) - 1 + effectiveLeftMargin, effectiveRightMargin);
-                                int bottom = Math.min(getArg(2, mRows, true) + effectiveTopMargin, effectiveBottomMargin);
-                                int right = Math.min(getArg(3, mColumns, true) + effectiveLeftMargin, effectiveRightMargin);
-                                if (mArgIndex >= 4) {
-                                    if (mArgIndex >= mArgs.length) mArgIndex = mArgs.length - 1;
-                                    for (int i = 4; i <= mArgIndex; i++) {
-                                        int bits = 0;
-                                        boolean setOrClear = true; // True if setting, false if clearing.
-                                        switch (getArg(i, 0, false)) {
-                                            case 0: // Attributes off (no bold, no underline, no blink, positive image).
-                                                bits = (TextStyle.CHARACTER_ATTRIBUTE_BOLD | TextStyle.CHARACTER_ATTRIBUTE_UNDERLINE | TextStyle.CHARACTER_ATTRIBUTE_BLINK
-                                                    | TextStyle.CHARACTER_ATTRIBUTE_INVERSE);
-                                                if (!reverse) setOrClear = false;
-                                                break;
-                                            case 1: // Bold.
-                                                bits = TextStyle.CHARACTER_ATTRIBUTE_BOLD;
-                                                break;
-                                            case 4: // Underline.
-                                                bits = TextStyle.CHARACTER_ATTRIBUTE_UNDERLINE;
-                                                break;
-                                            case 5: // Blink.
-                                                bits = TextStyle.CHARACTER_ATTRIBUTE_BLINK;
-                                                break;
-                                            case 7: // Negative image.
-                                                bits = TextStyle.CHARACTER_ATTRIBUTE_INVERSE;
-                                                break;
-                                            case 22: // No bold.
-                                                bits = TextStyle.CHARACTER_ATTRIBUTE_BOLD;
-                                                setOrClear = false;
-                                                break;
-                                            case 24: // No underline.
-                                                bits = TextStyle.CHARACTER_ATTRIBUTE_UNDERLINE;
-                                                setOrClear = false;
-                                                break;
-                                            case 25: // No blink.
-                                                bits = TextStyle.CHARACTER_ATTRIBUTE_BLINK;
-                                                setOrClear = false;
-                                                break;
-                                            case 27: // Positive image.
-                                                bits = TextStyle.CHARACTER_ATTRIBUTE_INVERSE;
-                                                setOrClear = false;
-                                                break;
-                                        }
-                                        if (reverse && !setOrClear) {
-                                            // Reverse attributes in rectangular area ignores non-(1,4,5,7) bits.
-                                        } else {
-                                            mScreen.setOrClearEffect(bits, setOrClear, reverse, isDecsetInternalBitSet(DECSET_BIT_RECTANGULAR_CHANGEATTRIBUTE),
-                                                effectiveLeftMargin, effectiveRightMargin, top, left, bottom, right);
-                                        }
-                                    }
-                                } else {
-                                    // Do nothing.
-                                }
-                                break;
-                            default:
-                                rejectCsiByte(b);
-                        }
-                        break;
-                    case ESC_CSI_DOUBLE_QUOTE:
-                        if (b == 'q') {
-                            // http://www.vt100.net/docs/vt510-rm/DECSCA
-                            int arg = getArg0(0);
-                            if (arg == 0 || arg == 2) {
-                                // DECSED and DECSEL can erase characters.
-                                mEffect &= ~TextStyle.CHARACTER_ATTRIBUTE_PROTECTED;
-                            } else if (arg == 1) {
-                                // DECSED and DECSEL cannot erase characters.
-                                mEffect |= TextStyle.CHARACTER_ATTRIBUTE_PROTECTED;
-                            } else {
-                                unknownSequence(b);
-                            }
-                        } else {
-                            rejectCsiByte(b);
-                        }
-                        break;
-                    case ESC_CSI_SINGLE_QUOTE:
-                        if (b != '}' && b != '~') {
-                            rejectCsiByte(b);
-                            break;
-                        }
-                        if (isCursorInsideMargins()) {
-                            // DECIC / DECDC: Shift only the part of the scrolling rectangle at or right of the cursor.
-                            int rows = mBottomMargin - mTopMargin;
-                            int columnsAfterCursor = mRightMargin - mCursorCol;
-                            int count = Math.min(getArg0(1), columnsAfterCursor);
-                            int columnsToMove = columnsAfterCursor - count;
-                            if (b == '}') {
-                                mScreen.blockCopy(mCursorCol, mTopMargin, columnsToMove, rows, mCursorCol + count, mTopMargin);
-                                blockClear(mCursorCol, mTopMargin, count, rows);
-                            } else {
-                                mScreen.blockCopy(mCursorCol + count, mTopMargin, columnsToMove, rows, mCursorCol, mTopMargin);
-                                blockClear(mRightMargin - count, mTopMargin, count, rows);
-                            }
-                        }
-                        break;
-                    case ESC_PERCENT:
-                        break;
-                    case ESC_OSC:
-                        receiveOsc(b);
-                        break;
-                    case ESC_OSC__ESC:
-                        receiveOscEsc(b);
-                        break;
-                    case ESC_DCS:
-                        doDcs(b);
-                        break;
-                    case ESC_CSI_QUESTIONMARK_ARG_DOLLAR:
-                        if (b == 'p') {
-                            // Request DEC private mode (DECRQM).
-                            int mode = getArg0(0);
-                            int value;
-                            if (mode == 47 || mode == 1047 || mode == 1049) {
-                                // This state is carried by mScreen pointer.
-                                value = (mScreen == mAltBuffer) ? 1 : 2;
-                            } else {
-                                int internalBit = mapDecSetBitToInternalBit(mode);
-                                if (internalBit != -1) {
-                                    value = isDecsetInternalBitSet(internalBit) ? 1 : 2; // 1=set, 2=reset.
-                                } else {
-                                    Logger.logError(mClient, LOG_TAG, "Got DECRQM for unrecognized private DEC mode=" + mode);
-                                    value = 0; // 0=not recognized, 3=permanently set, 4=permanently reset
-                                }
-                            }
-                            mSession.write(String.format(Locale.US, "\033[?%d;%d$y", mode, value));
-                        } else {
-                            rejectCsiByte(b);
-                        }
-                        break;
-                    case ESC_CSI_ARGS_SPACE:
-                        int arg = getArg0(0);
-                        switch (b) {
-                            case 'q': // "${CSI}${STYLE} q" - set cursor style (http://www.vt100.net/docs/vt510-rm/DECSCUSR).
-                                switch (arg) {
-                                    case 0: // Blinking block.
-                                    case 1: // Blinking block.
-                                    case 2: // Steady block.
-                                        mCursorStyle = TERMINAL_CURSOR_STYLE_BLOCK;
-                                        break;
-                                    case 3: // Blinking underline.
-                                    case 4: // Steady underline.
-                                        mCursorStyle = TERMINAL_CURSOR_STYLE_UNDERLINE;
-                                        break;
-                                    case 5: // Blinking bar (xterm addition).
-                                    case 6: // Steady bar (xterm addition).
-                                        mCursorStyle = TERMINAL_CURSOR_STYLE_BAR;
-                                        break;
-                                }
-                                break;
-                            case 't':
-                            case 'u':
-                                // Set margin-bell volume - ignore.
-                                break;
-                            default:
-                                rejectCsiByte(b);
-                        }
-                        break;
-                    case ESC_CSI_ARGS_ASTERIX:
-                        int attributeChangeExtent = getArg0(0);
-                        if (b == 'x' && (attributeChangeExtent >= 0 && attributeChangeExtent <= 2)) {
-                            // Select attribute change extent (DECSACE - http://www.vt100.net/docs/vt510-rm/DECSACE).
-                            setDecsetinternalBit(DECSET_BIT_RECTANGULAR_CHANGEATTRIBUTE, attributeChangeExtent == 2);
-                        } else {
-                            rejectCsiByte(b);
-                        }
-                        break;
-                    default:
-                        unknownSequence(b);
-                        break;
-                }
-                if (!mContinueSequence) mEscapeState = ESC_NONE;
-                break;
-        }
-    }
-
-
-
-    /**
-     * Do {@link #ESC_DCS}. Check its docs for more info.
-     */
-    private void doDcs(final int b) {
-        if (mDcsEscapePending && b != '\\') {
-            mDcsEscapePending = false;
-            if (!collectTerminalControlArgs(27)) {
-                // Overflow started the sixel drain at ESC; b has already followed it.
-                drainDiscardedControlString(b);
-                return;
-            }
-            if (mDcsPhase == DcsPhase.DETECTING) mDcsPhase = DcsPhase.OTHER;
-        }
-        if (
-            // End of DCS if string terminator ST `ESC \` received.
-            (mDcsEscapePending && b == '\\') ||
-            // If sixel continuation after sixel start and a
-            // Color Introducer `#`, Graphics Repeat Introducer `!` or Raster Attributes `"`
-            // command is received, then process any previous commands, or if end of input
-            // with a ST received.
-            // If `b` is a Color Introducer `#`, Graphics Repeat Introducer `!` or Raster Attributes `"`
-            // command, then it is added to buffer in code below and more input is waited for as
-            // further arguments need to be received for its command before it can be processed,
-            // which is not until the next command is received.
-            // We wait till at least `mTerminalControlArgsMaxLength / 2` commands string has
-            // been received. The divide by 2 is done since if near the max length, a new command
-            // starts and it does not end before the max length, then `Terminal control args overflow
-            // error would occur.
-            // If the first command has been fully received, then we run it immediately in case
-            // it is the Raster Attributes command containing the "rough" horizontal and vertical
-            // size of image, which is used to set the capacity of the `mTerminalControlArgs` buffer
-            // and also resize the bitmap, so that memory allocations are avoided if possible.
-            // `mTerminalControlArgs.length() > 1` is done so that loop does not engage on first
-            // character after `q` and only after first command has been fully received.
-            (isSixelDcs() && ((b == '#' || b == '!' || b == '"') &&
-                ((mTerminalControlArgs.length() >= (mTerminalControlArgsMaxLength / 2)) || (mTerminalControlArgs.length() > 1 && mSixelCommandPartNum == 1))))
-        ) {
-                String dcs = mTerminalControlArgs.toString();
-
-                // A recognized sixel header owns every payload chunk, even after the args
-                // buffer was flushed and its next chunk happens to start with a request prefix.
-                // Request Selection or Setting (DECRQSS) `DCS $ q P t ST`.
-                // - https://vt100.net/docs/vt510-rm/DECRQSS.html
-                if (!isSixelDcs() && dcs.startsWith("$q")) {
-                    if (dcs.equals("$q\"p")) {
-                        // DECSCL, conformance level, http://www.vt100.net/docs/vt510-rm/DECSCL:
-                        String csiString = "64;1\"p";
-                        mSession.write("\033P1$r" + csiString + "\033\\");
-                    } else {
-                        finishSequenceAndLogError("Unrecognized DECRQSS string: '" + dcs + "'");
-                    }
-                } else if (!isSixelDcs() && dcs.startsWith("+q")) {
-                    // Request Termcap/Terminfo String. The string following the "q" is a list of names encoded in
-                    // hexadecimal (2 digits per character) separated by ; which correspond to termcap or terminfo key
-                    // names.
-                    // Two special features are also recognized, which are not key names: Co for termcap colors (or colors
-                    // for terminfo colors), and TN for termcap name (or name for terminfo name).
-                    // xterm responds with DCS 1 + r P t ST for valid requests, adding to P t an = , and the value of the
-                    // corresponding string that xterm would send, or DCS 0 + r P t ST for invalid requests. The strings are
-                    // encoded in hexadecimal (2 digits per character).
-                    // Example:
-                    // :kr=\EOC: ks=\E[?1h\E=: ku=\EOA: le=^H:mb=\E[5m:md=\E[1m:\
-                    // where
-                    // kd=down-arrow key
-                    // kl=left-arrow key
-                    // kr=right-arrow key
-                    // ku=up-arrow key
-                    // #2=key_shome, "shifted home"
-                    // #4=key_sleft, "shift arrow left"
-                    // %i=key_sright, "shift arrow right"
-                    // *7=key_send, "shifted end"
-                    // k1=F1 function key
-
-                    // Example: Request for ku is "ESC P + q 6 b 7 5 ESC \", where 6b7d=ku in hexadecimal.
-                    // Xterm response in normal cursor mode:
-                    // "<27> P 1 + r 6 b 7 5 = 1 B 5 B 4 1" where 0x1B 0x5B 0x41 = 27 91 65 = ESC [ A
-                    // Xterm response in application cursor mode:
-                    // "<27> P 1 + r 6 b 7 5 = 1 B 5 B 4 1" where 0x1B 0x4F 0x41 = 27 91 65 = ESC 0 A
-
-                    // #4 is "shift arrow left":
-                    // *** Device Control (DCS) for '#4'- 'ESC P + q 23 34 ESC \'
-                    // Response: <27> P 1 + r 2 3 3 4 = 1 B 5 B 3 1 3 B 3 2 4 4 <27> \
-                    // where 0x1B 0x5B 0x31 0x3B 0x32 0x44 = ESC [ 1 ; 2 D
-                    // which we find in: TermKeyListener.java: KEY_MAP.put(KEYMOD_SHIFT | KEYCODE_DPAD_LEFT, "\033[1;2D");
-
-                    // See http://h30097.www3.hp.com/docs/base_doc/DOCUMENTATION/V40G_HTML/MAN/MAN4/0178____.HTM for what to
-                    // respond, as well as http://www.freebsd.org/cgi/man.cgi?query=termcap&sektion=5#CAPABILITIES for
-                    // the meaning of e.g. "ku", "kd", "kr", "kl"
-
-                    for (String part : dcs.substring(2).split(";")) {
-                        if (part.length() % 2 == 0) {
-                            StringBuilder transBuffer = new StringBuilder();
-                            char c;
-                            for (int i = 0; i < part.length(); i += 2) {
-                                try {
-                                    c = (char) Long.decode("0x" + part.charAt(i) + "" + part.charAt(i + 1)).longValue();
-                                } catch (NumberFormatException e) {
-                                    Logger.logStackTraceWithMessage(mClient, LOG_TAG, "Invalid device termcap/terminfo encoded name \"" + part + "\"", e);
-                                    continue;
-                                }
-                                transBuffer.append(c);
-                            }
-
-                            String trans = transBuffer.toString();
-                            String responseValue;
-                            switch (trans) {
-                                case "Co":
-                                case "colors":
-                                    responseValue = "256"; // Number of colors.
-                                    break;
-                                case "TN":
-                                case "name":
-                                    responseValue = "xterm";
-                                    break;
-                                default:
-                                    responseValue = KeyHandler.getCodeFromTermcap(trans, isDecsetInternalBitSet(DECSET_BIT_APPLICATION_CURSOR_KEYS),
-                                        isDecsetInternalBitSet(DECSET_BIT_APPLICATION_KEYPAD));
-                                    break;
-                            }
-                            if (responseValue == null) {
-                                switch (trans) {
-                                    case "%1": // Help key - ignore
-                                    case "&8": // Undo key - ignore.
-                                        break;
-                                    default:
-                                        Logger.logWarn(mClient, LOG_TAG, "Unhandled termcap/terminfo name: '" + trans + "'");
-                                }
-                                // Respond with invalid request:
-                                mSession.write("\033P0+r" + part + "\033\\");
-                            } else {
-                                StringBuilder hexEncoded = new StringBuilder();
-                                for (int j = 0; j < responseValue.length(); j++) {
-                                    hexEncoded.append(String.format("%02X", (int) responseValue.charAt(j)));
-                                }
-                                mSession.write("\033P1+r" + part + "=" + hexEncoded + "\033\\");
-                            }
-                        } else {
-                            Logger.logError(mClient, LOG_TAG, "Invalid device termcap/terminfo name of odd length: " + part);
-                        }
-                    }
-                }
-                // If `s..s` or `ST` received from Sixel Device Control String `DCS q s..s ST` or `DCS P1; P2; P3; q s..s ST` command.
-                else if (isSixelDcs()) {
-                    mSixelCommandPartNum++;
-
-                    boolean isValidDcs = processSixelDcs(dcs);
-
-                    if (!isValidDcs) {
-                        clearTerminalControlArgs();
-                        mScreen.sixelIgnore();
-                        if (!(mDcsEscapePending && b == '\\')) {
-                            beginDiscardControlString(DiscardControlString.DCS, b == 27);
-                        }
-                        clearDcsTypeVariables();
-                        finishSequence();
-                        return;
-                    }
-
-                    if (mDcsEscapePending && b == '\\') {
-                        TerminalBuffer target = beginImagePlacement();
-                        boolean imageCanScroll = target.canScrollImage();
-                        int n;
-                        try {
-                            n = target.sixelEnd(mCursorCol, mCursorRow, mCellWidthPixels, mCellHeightPixels);
-                        } finally {
-                            target.endImagePlacement();
-                        }
-                        advanceImageRows(n, imageCanScroll);
-
-                        // Clear DCS args buffer and variables and finish sequence.
-                    } else {
-                        mDcsEscapePending = false;
-
-                        mTerminalControlArgs.setLength(0);
-
-                        // Increase capacity to expected capacity if `Raster Attributes` command
-                        // was sent with image width and height, or to default
-                        // `SIXEL_ARGS__INITIAL_CAPACITY` set by `startIfSixelDcs()`.
-                        if (mSixelArgsCapacity != null) {
-                            if (!ensureTerminalControlArgsCapacity(mSixelArgsCapacity)) {
-                                abortControlString(-1);
-                                return;
-                            }
-                        }
-
-                        // If `b` is a Color Introducer `#`, Graphics Repeat Introducer `!` or Raster Attributes `"`
-                        // command, then add to buffer and wait for more input as further arguments
-                        // need to be received for its command before it can be processed, which is
-                        // not until the next command is received.
-                        if (!collectTerminalControlArgs(b)) return;
-
-                        return;
-                    }
-                } else {
-                    if (LOG_ESCAPE_SEQUENCES)
-                        Logger.logError(mClient, LOG_TAG, "Unrecognized device control string: " + dcs);
-                }
-
-                // Clear DCS args buffer and variables and finish sequence.
-                clearTerminalControlArgs();
-                clearDcsTypeVariables();
-                finishSequence();
-        } else {
-                mDcsEscapePending = false;
-
-                if (!collectTerminalControlArgs(b)) return;
-
-                // A data character completes any preceding color/repeat/raster arguments. Flush
-                // here too, so a wide uncompressed image needs no artificial subcommand breaks.
-                if (isSixelDcs() && mTerminalControlArgs.length() >= mTerminalControlArgsMaxLength / 2
-                    && ((b >= '?' && b <= '~') || b == '$' || b == '-')) {
-                    if (!processSixelDcs(mTerminalControlArgs.toString())) {
-                        mScreen.sixelIgnore();
-                        beginDiscardControlString(DiscardControlString.DCS, false);
-                        clearTerminalControlArgs();
-                        clearDcsTypeVariables();
-                        finishSequence();
-                    } else {
-                        mTerminalControlArgs.setLength(0);
-                    }
-                }
-
-                if (mDcsPhase == DcsPhase.DETECTING) {
-                    // Check if `DCS q` or `DCS P1; P2; P3; q` received from Sixel
-                    // Device Control String `DCS q s..s ST` or `DCS P1; P2; P3; q s..s ST` command.
-                    // If received, then wait for more input after `q`.
-                    if (b == 'q') {
-                        startIfSixelDcs();
-                    } else if (b == ';' || (b >= '0' && b <= '9')) {
-                        // Ignore.
-                    } else {
-                        mDcsPhase = DcsPhase.OTHER;
-                    }
-                }
-        }
-    }
-
-    public void clearDcsTypeVariables() {
-        mDcsEscapePending = false;
-        mDcsPhase = DcsPhase.DETECTING;
-        mSixelCommandPartNum = 0;
-        mSixelArgsCapacity = null;
-        mScreen.sixelClear();
-    }
-
-
-
-    private void startIfSixelDcs() {
-        int[] sixelDcsSetupArgs = getSixelDcsSetupArgs(mTerminalControlArgs.toString(), 0);
-        if (sixelDcsSetupArgs != null) {
-            mDcsPhase = DcsPhase.SIXEL;
-            mSixelCommandPartNum = 1;
-
-            // Do not actually increase capacity yet, as it will be increased by `doDcs()` after
-            // first command has been received, which is checked to see if its a `Raster Attributes`
-            // command with image width and height to calculate expected capacity.
-            mSixelArgsCapacity = SIXEL_ARGS__INITIAL_CAPACITY;
-
-            // The `P1; P2; P3;` arguements in `sixelDcsSetupArgs` are ignored as they are not supported currently (if ever).
-            mScreen.sixelStart(100, 100);
-            clearTerminalControlArgs();
-        }
-    }
-
-    private int[] getSixelDcsSetupArgs(String dcs, int index) {
-        int[] args = {/* `P1=0`/`2:1` */ 0, /* `P2=0` */ 0, /* `P3=0` */ 0};
-
-        if (dcs.charAt(index) == 'q') return args;
-
-        char ch;
-
-        int arg = 0; boolean incArg = false;
-        while (index < dcs.length()) {
-            ch = dcs.charAt(index);
-            if (ch >= '0' && ch <= '9') {
-                if (incArg) { arg++; incArg = false; }
-                args[arg] = args[arg] > (Integer.MAX_VALUE - (ch - '0')) / 10
-                            ? -1 : args[arg] * 10 + ch - '0';
-                if (args[arg] < 0) { // Overflow.
-                    break;
-                }
-                index++;
-            } else if (ch == ';') {
-                index++;
-
-                if (arg == 2) {
-                    if (index < dcs.length()) {
-                        if (dcs.charAt(index) == 'q') {
-                            return args;
-                        } else {
-                            // Must be some other command, so no need to check again.
-                            mDcsPhase = DcsPhase.OTHER;
-                        }
-                    }
-                    break;
-                }
-
-                incArg = true;
-            } else if (ch == 'q') {
-                // If optional parameters `P1`, `P2` or `P3` are not all passed, or
-                // a parameter did not end with a `;`, but is followed by `q`.
-                return args;
-            } else {
-                break;
-            }
-        }
-
-        return null;
-    }
-
-    private boolean processSixelDcs(String dcs) {
-        int index = 0;
-
-        char ch;
-        int repeat = 1;
-        int color;
-        boolean isValidDcs = true;
-
-        // Diagnostics report positions/parameters, never the private image payload.
-        while (index < dcs.length()) {
-            ch = dcs.charAt(index);
-
-            if (
-                // Sixel data characters in the range of `?` (0x3F) to `~` (0x7E).
-                // - https://vt100.net/docs/vt3xx-gp/chapter14.html#S14.2.1
-                (ch >= '?' && ch <= '~')
-                // Graphics Carriage Return `$`.
-                // - https://vt100.net/docs/vt3xx-gp/chapter14.html#S14.3.4
-                || ch == '$'
-                // Graphics New Line `-`.
-                // - https://vt100.net/docs/vt3xx-gp/chapter14.html#S14.3.5
-                || ch == '-'
-            ) {
-                mScreen.sixelReadData(ch, repeat);
-                index++;
-                repeat = 1;
-            }
-            // Color Introducer `#`
-            // - https://vt100.net/docs/vt3xx-gp/chapter14.html#S14.3.3
-            else if (ch == '#') {
-                index++; // Consume '#'.
-
-                color = 0;
-                while (index < dcs.length()) {
-                    ch = dcs.charAt(index);
-                    if (ch >= '0' && ch <= '9') {
-                        color = color > (Integer.MAX_VALUE - (ch - '0')) / 10
-                            ? -1 : color * 10 + ch - '0';
-                        if (color < 0) { // Overflow.
-                            Logger.logError(mClient, LOG_TAG, "The sixel color command Pc value overflow at index " + index + " of sixel input");
-                            isValidDcs = false;
-                            break;
-                        }
-                        index++;
-                    } else {
-                        break;
-                    }
-                }
-
-                if (color > 255) {
-                    Logger.logError(mClient, LOG_TAG, "The sixel color command Pc value " + color + " is not between 0-255 at index " + index + " of sixel input");
-                    isValidDcs = false;
-                    break;
-                }
-
-                if (!isValidDcs) {
-                    break;
-                }
-
-                // Basic Colors `# Pc`
-                // - https://vt100.net/docs/vt3xx-gp/chapter14.html#S14.3.3.1
-                if (index == dcs.length() || dcs.charAt(index) != ';') {
-                    mScreen.sixelSetColor(color);
-                }
-                // HLS or RGB Colors `# Pc; Pu; Px; Py; Pz`
-                // - https://vt100.net/docs/vt3xx-gp/chapter14.html#S14.3.3.2
-                else if (dcs.charAt(index) == ';') {
-                    index++; // Consume ';'.
-
-                    int[] args = {0, 0, 0, 0};
-                    int arg = 0; boolean incArg = false;
-                    while (index < dcs.length()) {
-                        ch = dcs.charAt(index);
-                        if (ch >= '0' && ch <= '9') {
-                            if (incArg) { arg++; incArg = false; }
-                            args[arg] = args[arg] > (Integer.MAX_VALUE - (ch - '0')) / 10
-                            ? -1 : args[arg] * 10 + ch - '0';
-                            if (args[arg] < 0) { // Overflow.
-                                String argName = "";
-                                switch (arg) { case 0: argName = "Pu"; break; case 1: argName = "pX"; break; case 2: argName = "pY"; break; case 3: argName = "pZ"; break; }
-                                Logger.logError(mClient, LOG_TAG, "The sixel non-basic color command " + argName + " value overflow at index " + index + " of sixel input");
-                                isValidDcs = false;
-                                break;
-                            }
-                        } else if (ch == ';') {
-                            if (arg == 3) { // Pz must not end with a ';'.
-                                Logger.logError(mClient, LOG_TAG, "The sixel non-basic color command Pz value " + args[3] + " must not end with a semicolon ';' at index " + index + " of sixel input");
-                                isValidDcs = false;
-                                break;
-                            }
-
-                            incArg = true;
-                        } else {
-                            break;
-                        }
-                        index++;
-                    }
-
-                    if (!isValidDcs) {
-                        break;
-                    }
-
-                    for (int i = 0; i < args.length; i++) {
-                        if (i == 0) { // Pu must equal 1 or 2.
-                            if ((args[i] != 1 && args[i] != 2)) {
-                                Logger.logError(mClient, LOG_TAG, "The sixel non-basic color command Pu value " + args[i] + " is not 1 or 2 at index " + index + " of sixel input");
-                                isValidDcs = false;
-                                break;
-                            }
-                        } else {
-                            int limit = 100;
-                            if (args[0] == 1 && i == 1) limit = 360;
-                            if (args[i] < 0 || args[i] > limit) {
-                                String argName = "";
-                                switch (i) { case 1: argName = "pX"; break; case 2: argName = "pY"; break; case 3: argName = "pZ"; break; }
-                                Logger.logError(mClient, LOG_TAG, "The sixel non-basic color command " + argName + " value " + args[i] + " is not between 0-" + limit + " at index " + index + " of sixel input");
-                                isValidDcs = false;
-                                break;
-                            }
-                        }
-                    }
-
-                    if (isValidDcs && arg == 3) { // If complete spec is received and is valid.
-                        if (args[0] == 2) {
-                            mScreen.sixelSetRGBColor(color, args[1], args[2], args[3]);
-                        } else if (args[0] == 1) {
-                            mScreen.sixelSetHLSColor(color, args[1], args[2], args[3]);
-                        }
-                    } else {
-                        if (isValidDcs)
-                            Logger.logError(mClient, LOG_TAG, "The sixel non-basic color command expected 4 arguments at index " + index + " of sixel input");
-                        isValidDcs = false;
-                        break;
-                    }
+            if (buffer[i] >= 32 && buffer[i] < 127 && mEscapeParser.isReadyForTextRun()) {
+                int end = mTextWriter.writeAsciiRun(buffer, i, length);
+                if (end != i) {
+                    i = end;
+                    continue;
                 }
             }
-            // Graphics Repeat Introducer `! Pn character`.
-            // - https://vt100.net/docs/vt3xx-gp/chapter14.html#S14.3.1
-            else if (ch == '!') {
-                index++; // Consume '!'.
-
-                repeat = 0;
-                while (index < dcs.length()) {
-                    ch = dcs.charAt(index);
-                    if (ch >= '0' && ch <= '9') {
-                        repeat = repeat > (Integer.MAX_VALUE - (ch - '0')) / 10
-                            ? -1 : repeat * 10 + ch - '0';
-                        if (repeat < 0) { // Overflow.
-                            Logger.logError(mClient, LOG_TAG, "The sixel repeat command Pn value overflow at index " + index + " of sixel input");
-                            isValidDcs = false;
-                            break;
-                        }
-                        index++;
-                    } else {
-                        break;
-                    }
-                }
-
-                if (repeat > TerminalSixel.SIXEL__MAX_REPEAT) {
-                    Logger.logError(mClient, LOG_TAG, "The sixel repeat command Pn value " + repeat + " is greater than max repeat value " +
-                        TerminalSixel.SIXEL__MAX_REPEAT + " at index " + index + " of sixel input");
-                    mScreen.sixelIgnore();
-                    break;
-                }
-
-                if (!isValidDcs) {
-                    break;
-                }
-            }
-            // Raster Attributes `" Pan; Pad; Ph; Pv`
-            // - https://vt100.net/docs/vt3xx-gp/chapter14.html#S14.3.2
-            else if (ch == '"') {
-                index++; // Consume '"'.
-
-                int[] args = {0, 0, 0, 0};
-                int arg = 0; boolean incArg = false;
-                while (index < dcs.length()) {
-                    ch = dcs.charAt(index);
-                    if (ch >= '0' && ch <= '9') {
-                        if (incArg) { arg++; incArg = false; }
-                        args[arg] = args[arg] > (Integer.MAX_VALUE - (ch - '0')) / 10
-                            ? -1 : args[arg] * 10 + ch - '0';
-                        if (args[arg] < 0) { // Overflow.
-                            String argName = "";
-                            switch (arg) { case 0: argName = "Pan"; break; case 1: argName = "Pad"; break; case 2: argName = "pH"; break; case 3: argName = "pV"; break; }
-                            Logger.logError(mClient, LOG_TAG, "The sixel raster command " + argName + " value overflow at index " + index + " of sixel input");
-                            isValidDcs = false;
-                            break;
-                        }
-                    } else if (ch == ';') {
-                        if (arg == 3) { // Pv must not end with a ';'.
-                            Logger.logError(mClient, LOG_TAG, "The sixel raster command Pv value " + args[3] + " must not end with a semicolon ';' at index " + index + " of sixel input");
-                            isValidDcs = false;
-                            break;
-                        }
-                        incArg = true;
-                    } else {
-                        break;
-                    }
-                    index++;
-                }
-
-                if (isValidDcs && arg == 3) { // If complete spec is received and is valid.
-                    // Raster pixel aspect ratio is not supported currently.
-                    // Raster "rough" horizontal and vertical size of image may be sent at start of
-                    // sixel data string, like done by `img2sixel`, so increase sixel commands args
-                    // buffer capacity (`mTerminalControlArgs`) and resize sixel bitmap in
-                    // `TerminalSixel` at start, instead of having to keep resizing buffer/bitmap
-                    // as more sixel data is received, which has a performance hit due to
-                    // memory reallocations and copying.
-                    int sixelWidth = args[2]; // `Ph`
-                    int sixelHeight = args[3]; // `Pv`
-                    if (TerminalBitmap.isBitmapSizeValid(sixelWidth, sixelHeight)) {
-                        // 2% extra for sixel commands/parameters in addition to image data.
-                        int sixelArgsExpectedLength = (int) ((long) sixelWidth * sixelHeight * 1.02);
-                        // If sixel commands are too long, they are divided into parts, and if a
-                        // new command starts near `mTerminalControlArgsMaxLength / 2`, it could
-                        // contain image data for 1 pixel line of image width, so add that.
-                        int sixelArgsPartsExpectedLength = (int) ((((double) mTerminalControlArgsMaxLength / 2) + sixelWidth) * 1.02);
-                        int sixelArgsExpectedCapacity = Math.min(sixelArgsPartsExpectedLength, sixelArgsExpectedLength);
-                        if (sixelArgsExpectedCapacity > SIXEL_ARGS__INITIAL_CAPACITY) {
-                            mSixelArgsCapacity = sixelArgsExpectedCapacity;
-                        }
-
-                    }
-                    if (sixelWidth > 0 && sixelHeight > 0) mScreen.sixelResize(sixelWidth, sixelHeight);
-                } else {
-                    if (isValidDcs)
-                        Logger.logError(mClient, LOG_TAG, "The sixel raster command expected 4 arguments at index " + index + " of sixel input");
-                    isValidDcs = false;
-                    break;
-                }
-            }
-            else if (ch == ' ' || ch == '\t' || ch == '\n' || ch == '\f' || ch == '\r') {
-                index++;
-            } else {
-                // Invalid character.
-                Logger.logError(mClient, LOG_TAG, "Invalid character '" + ch + "' (" + (byte) ch + ") at index " + index + " of sixel input");
-                isValidDcs = false;
-                break;
-            }
+            mEscapeParser.processByte(buffer[i++]);
         }
-
-        return isValidDcs;
     }
 
-
-
-    private int nextTabStop(int numTabs) {
+    int nextTabStop(int numTabs) {
         int rightBound = mCursorCol >= mRightMargin ? mColumns : mRightMargin;
         for (int i = mCursorCol + 1; i < rightBound; i++)
             if (mTabStop[i] && --numTabs == 0) return i;
         return rightBound - 1;
     }
 
-    /** Reject an unsupported CSI byte without printing the rest of the sequence. */
-    private void rejectCsiByte(int b) {
-        if (b >= 0x20 && b <= 0x2F) {
-            continueSequence(ESC_CSI_UNSUPPORTED_INTERMEDIATE_BYTE);
-        } else if (b >= 0x30 && b <= 0x3F) {
-            continueSequence(ESC_CSI_UNSUPPORTED_PARAMETER_BYTE);
-        } else {
-            unknownSequence(b);
-        }
+    void saveDecMode(int bit) {
+        mSavedDecSetFlags = (mSavedDecSetFlags & ~bit) | (mCurrentDecSetFlags & bit);
     }
 
-    /**
-     * Process byte while in the {@link #ESC_CSI_UNSUPPORTED_PARAMETER_BYTE} or
-     * {@link #ESC_CSI_UNSUPPORTED_INTERMEDIATE_BYTE} escape state.
-     *
-     * Parse unsupported parameter, intermediate and final bytes but ignore them.
-     *
-     * > For Control Sequence Introducer, ... the ESC [ is followed by
-     * > - any number (including none) of "parameter bytes" in the range 0x30–0x3F (ASCII 0–9:;<=>?),
-     * > - then by any number of "intermediate bytes" in the range 0x20–0x2F (ASCII space and !"#$%&'()*+,-./),
-     * > - then finally by a single "final byte" in the range 0x40–0x7E (ASCII @A–Z[\]^_`a–z{|}~).
-     *
-     * - https://en.wikipedia.org/wiki/ANSI_escape_code#Control_Sequence_Introducer_commands
-     * - https://invisible-island.net/xterm/ecma-48-parameter-format.html#section5.4
-     */
-    private void doCsiUnsupportedParameterOrIntermediateByte(int b) {
-        if (b >= 0x30 && b <= 0x3F) {
-            // Stay in the drain even for malformed parameter bytes after an intermediate.
-            continueSequence(mEscapeState);
-        } else if (b >= 0x20 && b <= 0x2F) {
-            // Optional intermediate byte `!"#$%&'()*+,-./` after parameter or intermediate byte.
-            continueSequence(ESC_CSI_UNSUPPORTED_INTERMEDIATE_BYTE);
-        } else if (b >= 0x40 && b <= 0x7E) {
-            // Final byte `@A–Z[\]^_`a–z{|}~` after parameter or intermediate byte.
-            // Calling `unknownSequence()` would log an error with only a final byte, so ignore it for now.
-            finishSequence();
-        } else {
-            unknownSequence(b);
-        }
-    }
-
-    /** Process byte while in the {@link #ESC_CSI_QUESTIONMARK} escape state. */
-    private void doCsiQuestionMark(int b) {
-        switch (b) {
-            case 'u':
-                if (mArgIndex == 0 && mArgs[0] == -1)
-                    mSession.write("\033[?" + kittyKeyboardState().getFlags() + "u");
-                break;
-            case 'J': // Selective erase in display (DECSED) - http://www.vt100.net/docs/vt510-rm/DECSED.
-            case 'K': // Selective erase in line (DECSEL) - http://vt100.net/docs/vt510-rm/DECSEL.
-                clearWrapAndCombiningState();
-                boolean justRow = (b == 'K');
-                int erase = getArg0(0);
-                if (erase > 2) {
-                    unknownSequence(b);
-                    break;
-                }
-                int startRow = justRow || erase == 0 ? mCursorRow : 0;
-                int endRow = justRow || erase == 1 ? mCursorRow + 1 : mRows;
-                long style = getStyle();
-                for (int row = startRow; row < endRow; row++) {
-                    int startCol = row == mCursorRow && erase == 0 ? mCursorCol : 0;
-                    int endCol = row == mCursorRow && erase == 1 ? mCursorCol + 1 : mColumns;
-                    for (int col = startCol; col < endCol; col++) {
-                        if ((TextStyle.decodeEffect(mScreen.getStyleAt(row, col)) & TextStyle.CHARACTER_ATTRIBUTE_PROTECTED) == 0)
-                            mScreen.setChar(col, row, ' ', style);
-                    }
-                }
-                break;
-            case 'h':
-            case 'l':
-                if (mArgIndex >= mArgs.length) mArgIndex = mArgs.length - 1;
-                for (int i = 0; i <= mArgIndex; i++)
-                    doDecSetOrReset(b == 'h', mArgs[i]);
-                break;
-            case 'n': // Device Status Report (DSR, DEC-specific).
-                switch (getArg0(-1)) {
-                    case 6:
-                        // Extended Cursor Position (DECXCPR - http://www.vt100.net/docs/vt510-rm/DECXCPR). Page=1.
-                        reportCursorPosition(true);
-                        break;
-                    case 996:
-                        reportTheme();
-                        break;
-                    default:
-                        finishSequence();
-                        return;
-                }
-                break;
-            case 'r':
-            case 's':
-                if (mArgIndex >= mArgs.length) mArgIndex = mArgs.length - 1;
-                for (int i = 0; i <= mArgIndex; i++) {
-                    int externalBit = mArgs[i];
-                    int internalBit = mapDecSetBitToInternalBit(externalBit);
-                    if (internalBit == -1) {
-                        Logger.logWarn(mClient, LOG_TAG, "Ignoring request to save/recall decset bit=" + externalBit);
-                    } else {
-                        if (b == 's') {
-                            mSavedDecSetFlags = (mSavedDecSetFlags & ~internalBit) | (mCurrentDecSetFlags & internalBit);
-                        } else {
-                            doDecSetOrReset((mSavedDecSetFlags & internalBit) != 0, externalBit);
-                        }
-                    }
-                }
-                break;
-            case '$':
-                continueSequence(ESC_CSI_QUESTIONMARK_ARG_DOLLAR);
-                return;
-            default:
-                parseArg(b);
-        }
+    void restoreDecMode(int externalBit, int bit) {
+        doDecSetOrReset((mSavedDecSetFlags & bit) != 0, externalBit);
     }
 
     public void doDecSetOrReset(boolean setting, int externalBit) {
@@ -2209,7 +733,7 @@ public final class TerminalEmulator implements TerminalRendererState {
                     }
                     kittyKeyboardState().invalidateEvents();
                     mScreen = newScreen;
-                    mKittyPending = null;
+                    mEscapeParser.discardKittyUpload();
                     kittyKeyboardState().invalidateEvents();
                     if (externalBit == 1049 && !setting) {
                         int col = mSavedStateMain.mSavedCursorCol;
@@ -2232,103 +756,12 @@ public final class TerminalEmulator implements TerminalRendererState {
             case 2031:
                 break;
             default:
-                unknownParameter(externalBit);
+                mEscapeParser.unknownParameter(externalBit);
                 break;
         }
     }
 
-    private void doCsiBiggerThan(int b) {
-        switch (b) {
-            case 'u':
-                if (mArgIndex == 0 && mArgsSubParamsBitSet == 0)
-                    kittyKeyboardState().push(getArg0(0));
-                break;
-            case 'c': // "${CSI}>c" or "${CSI}>c". Secondary Device Attributes (DA2).
-                // Originally this was used for the terminal to respond with "identification code, firmware version level,
-                // and hardware options" (http://vt100.net/docs/vt510-rm/DA2), with the first "41" meaning the VT420
-                // terminal type. This is not used anymore, but the second version level field has been changed by xterm
-                // to mean it's release number ("patch numbers" listed at http://invisible-island.net/xterm/xterm.log.html),
-                // and some applications use it as a feature check:
-                // * tmux used to have a "xterm won't reach version 500 for a while so set that as the upper limit" check,
-                // and then check "xterm_version > 270" if rectangular area operations such as DECCRA could be used.
-                // * vim checks xterm version number >140 for "Request termcap/terminfo string" functionality >276 for SGR
-                // mouse report.
-                // The third number is a keyboard identifier not used nowadays.
-                mSession.write("\033[>41;320;0c");
-                break;
-            case 'm':
-                // https://bugs.launchpad.net/gnome-terminal/+bug/96676/comments/25
-                // Depending on the first number parameter, this can set one of the xterm resources
-                // modifyKeyboard, modifyCursorKeys, modifyFunctionKeys and modifyOtherKeys.
-                // http://invisible-island.net/xterm/manpage/xterm.html#RESOURCES
-
-                // * modifyKeyboard (parameter=1):
-                // Normally xterm makes a special case regarding modifiers (shift, control, etc.) to handle special keyboard
-                // layouts (legacy and vt220). This is done to provide compatible keyboards for DEC VT220 and related
-                // terminals that implement user-defined keys (UDK).
-                // The bits of the resource value selectively enable modification of the given category when these keyboards
-                // are selected. The default is "0":
-                // (0) The legacy/vt220 keyboards interpret only the Control-modifier when constructing numbered
-                // function-keys. Other special keys are not modified.
-                // (1) allows modification of the numeric keypad
-                // (2) allows modification of the editing keypad
-                // (4) allows modification of function-keys, overrides use of Shift-modifier for UDK.
-                // (8) allows modification of other special keys
-
-                // * modifyCursorKeys (parameter=2):
-                // Tells how to handle the special case where Control-, Shift-, Alt- or Meta-modifiers are used to add a
-                // parameter to the escape sequence returned by a cursor-key. The default is "2".
-                // - Set it to -1 to disable it.
-                // - Set it to 0 to use the old/obsolete behavior.
-                // - Set it to 1 to prefix modified sequences with CSI.
-                // - Set it to 2 to force the modifier to be the second parameter if it would otherwise be the first.
-                // - Set it to 3 to mark the sequence with a ">" to hint that it is private.
-
-                // * modifyFunctionKeys (parameter=3):
-                // Tells how to handle the special case where Control-, Shift-, Alt- or Meta-modifiers are used to add a
-                // parameter to the escape sequence returned by a (numbered) function-
-                // key. The default is "2". The resource values are similar to modifyCursorKeys:
-                // Set it to -1 to permit the user to use shift- and control-modifiers to construct function-key strings
-                // using the normal encoding scheme.
-                // - Set it to 0 to use the old/obsolete behavior.
-                // - Set it to 1 to prefix modified sequences with CSI.
-                // - Set it to 2 to force the modifier to be the second parameter if it would otherwise be the first.
-                // - Set it to 3 to mark the sequence with a ">" to hint that it is private.
-                // If modifyFunctionKeys is zero, xterm uses Control- and Shift-modifiers to allow the user to construct
-                // numbered function-keys beyond the set provided by the keyboard:
-                // (Control) adds the value given by the ctrlFKeys resource.
-                // (Shift) adds twice the value given by the ctrlFKeys resource.
-                // (Control/Shift) adds three times the value given by the ctrlFKeys resource.
-                //
-                // As a special case, legacy (when oldFunctionKeys is true) or vt220 (when sunKeyboard is true)
-                // keyboards interpret only the Control-modifier when constructing numbered function-keys.
-                // This is done to provide compatible keyboards for DEC VT220 and related terminals that
-                // implement user-defined keys (UDK).
-
-                // * modifyOtherKeys (parameter=4):
-                // Like modifyCursorKeys, tells xterm to construct an escape sequence for other keys (such as "2") when
-                // modified by Control-, Alt- or Meta-modifiers. This feature does not apply to function keys and
-                // well-defined keys such as ESC or the control keys. The default is "0".
-                // (0) disables this feature.
-                // (1) enables this feature for keys except for those with well-known behavior, e.g., Tab, Backarrow and
-                // some special control character cases, e.g., Control-Space to make a NUL.
-                // (2) enables this feature for keys including the exceptions listed.
-                Logger.logError(mClient, LOG_TAG, "(ignored) CSI > MODIFY RESOURCE: " + getArg0(-1) + " to " + getArg1(-1));
-                break;
-            default:
-                parseArg(b);
-                break;
-        }
-    }
-
-    private void startEscapeSequence() {
-        mEscapeState = ESC;
-        mArgIndex = 0;
-        Arrays.fill(mArgs, -1);
-        mArgsSubParamsBitSet = 0;
-    }
-
-    private void doLinefeed() {
+    void doLinefeed() {
         boolean belowScrollingRegion = mCursorRow >= mBottomMargin;
         int newCursorRow = mCursorRow + 1;
         if (belowScrollingRegion) {
@@ -2345,134 +778,12 @@ public final class TerminalEmulator implements TerminalRendererState {
         }
     }
 
-    private void continueSequence(int state) {
-        mEscapeState = state;
-        mContinueSequence = true;
-    }
-
-    private void doEscPound(int b) {
-        switch (b) {
-            case '8': // Esc # 8 - DEC screen alignment test - fill screen with E's.
-                mScreen.blockSet(0, 0, mColumns, mRows, 'E', getStyle());
-                break;
-            default:
-                unknownSequence(b);
-                break;
-        }
-    }
-
-    /** Encountering a character in the {@link #ESC} state. */
-    private void doEsc(int b) {
-        switch (b) {
-            case '#':
-                continueSequence(ESC_POUND);
-                break;
-            case '(':
-                continueSequence(ESC_SELECT_LEFT_PAREN);
-                break;
-            case ')':
-                continueSequence(ESC_SELECT_RIGHT_PAREN);
-                break;
-            case '6': // Back index (http://www.vt100.net/docs/vt510-rm/DECBI). Move left, insert blank column if start.
-                if (mCursorCol > mLeftMargin) {
-                    setCursorCol(mCursorCol - 1);
-                } else {
-                    int rows = mBottomMargin - mTopMargin;
-                    mScreen.blockCopy(mLeftMargin, mTopMargin, mRightMargin - mLeftMargin - 1, rows, mLeftMargin + 1, mTopMargin);
-                    mScreen.blockSet(mLeftMargin, mTopMargin, 1, rows, ' ', TextStyle.encode(mForeColor, mBackColor, 0));
-                }
-                break;
-            case '7': // DECSC save cursor - http://www.vt100.net/docs/vt510-rm/DECSC
-                saveCursor();
-                break;
-            case '8': // DECRC restore cursor - http://www.vt100.net/docs/vt510-rm/DECRC
-                restoreCursor();
-                break;
-            case '9': // Forward Index (http://www.vt100.net/docs/vt510-rm/DECFI). Move right, insert blank column if end.
-                if (mCursorCol < mRightMargin - 1) {
-                    setCursorCol(mCursorCol + 1);
-                } else {
-                    int rows = mBottomMargin - mTopMargin;
-                    mScreen.blockCopy(mLeftMargin + 1, mTopMargin, mRightMargin - mLeftMargin - 1, rows, mLeftMargin, mTopMargin);
-                    mScreen.blockSet(mRightMargin - 1, mTopMargin, 1, rows, ' ', TextStyle.encode(mForeColor, mBackColor, 0));
-                }
-                break;
-            case 'c': // RIS - Reset to Initial State (http://vt100.net/docs/vt510-rm/RIS).
-                reset();
-                mMainBuffer.clearTranscript();
-                blockClear(0, 0, mColumns, mRows);
-                sweepHyperlinks();
-                mHyperlinkOpensSinceSweep = 0;
-                setCursorPosition(0, 0);
-                break;
-            case 'D': // INDEX
-                doLinefeed();
-                break;
-            case 'E': // Next line (http://www.vt100.net/docs/vt510-rm/NEL).
-                setCursorCol(isDecsetInternalBitSet(DECSET_BIT_ORIGIN_MODE) ? mLeftMargin : 0);
-                doLinefeed();
-                break;
-            case 'F': // Cursor to lower-left corner of screen
-                setCursorRowCol(mBottomMargin - 1, isDecsetInternalBitSet(DECSET_BIT_ORIGIN_MODE) ? mLeftMargin : 0);
-                break;
-            case 'H': // Tab set
-                mTabStop[mCursorCol] = true;
-                break;
-            case 'M': // "${ESC}M" - reverse index (RI).
-                // http://www.vt100.net/docs/vt100-ug/chapter3.html: "Move the active position to the same horizontal
-                // position on the preceding line. If the active position is at the top margin, a scroll down is performed".
-                // Above the top margin it is a plain cursor up, which stops at the top of the screen (as in xterm).
-                if (mCursorRow == mTopMargin) {
-                    clearWrapAndCombiningState();
-                    mScreen.blockCopy(mLeftMargin, mTopMargin, mRightMargin - mLeftMargin, mBottomMargin - (mTopMargin + 1), mLeftMargin, mTopMargin + 1);
-                    blockClear(mLeftMargin, mTopMargin, mRightMargin - mLeftMargin);
-                } else if (mCursorRow > 0) {
-                    setCursorRow(mCursorRow - 1);
-                }
-                break;
-            case 'N': // SS2, ignore.
-            case '0': // SS3, ignore.
-                break;
-            case 'P': // Device control string
-                clearTerminalControlArgs();
-                clearDcsTypeVariables();
-                continueSequence(ESC_DCS);
-                break;
-            case '[':
-                continueSequence(ESC_CSI);
-                break;
-            case 'X': // SOS - Start of String.
-            case '^': // PM - Privacy Message.
-                beginDiscardControlString(DiscardControlString.SOS_OR_PM, false);
-                break;
-            case '=': // DECKPAM
-                setDecsetinternalBit(DECSET_BIT_APPLICATION_KEYPAD, true);
-                break;
-            case ']': // OSC
-                clearTerminalControlArgs();
-                clearOscTypeVariables();
-                continueSequence(ESC_OSC);
-                break;
-            case '>': // DECKPNM
-                setDecsetinternalBit(DECSET_BIT_APPLICATION_KEYPAD, false);
-                break;
-            case '_': // APC - Application Program Command.
-                clearTerminalControlArgs();
-                clearApcTypeVariables();
-                continueSequence(ESC_APC);
-                break;
-            default:
-                unknownSequence(b);
-                break;
-        }
-    }
-
     private SavedScreenState savedScreenState() {
         return isAlternateBufferActive() ? mSavedStateAlt : mSavedStateMain;
     }
 
     /** DECSC save cursor - http://www.vt100.net/docs/vt510-rm/DECSC . See {@link #restoreCursor()}. */
-    private void saveCursor() {
+    void saveCursor() {
         SavedScreenState state = savedScreenState();
         state.mSavedCursorRow = mCursorRow;
         state.mSavedCursorCol = mCursorCol;
@@ -2483,12 +794,12 @@ public final class TerminalEmulator implements TerminalRendererState {
         state.mUseLineDrawingG0 = mUseLineDrawingG0;
         state.mUseLineDrawingG1 = mUseLineDrawingG1;
         state.mUseLineDrawingUsesG0 = mUseLineDrawingUsesG0;
-        state.mWrapAfterLastGlyph = mWrapAfterLastGlyph;
-        state.mCursorAtLastPrintedCell = mCursorAtLastPrintedCell;
+        state.mWrapAfterLastGlyph = mTextWriter.mWrapAfterLastGlyph;
+        state.mCursorAtLastPrintedCell = mTextWriter.mCursorAtLastPrintedCell;
     }
 
     /** DECRS restore cursor - http://www.vt100.net/docs/vt510-rm/DECRC. See {@link #saveCursor()}. */
-    private void restoreCursor() {
+    void restoreCursor() {
         SavedScreenState state = savedScreenState();
         setCursorRowCol(state.mSavedCursorRow, state.mSavedCursorCol);
         mEffect = state.mSavedEffect;
@@ -2499,969 +810,23 @@ public final class TerminalEmulator implements TerminalRendererState {
         mUseLineDrawingG0 = state.mUseLineDrawingG0;
         mUseLineDrawingG1 = state.mUseLineDrawingG1;
         mUseLineDrawingUsesG0 = state.mUseLineDrawingUsesG0;
-        mWrapAfterLastGlyph = state.mWrapAfterLastGlyph;
-        mCursorAtLastPrintedCell = state.mCursorAtLastPrintedCell;
+        mTextWriter.mWrapAfterLastGlyph = state.mWrapAfterLastGlyph;
+        mTextWriter.mCursorAtLastPrintedCell = state.mCursorAtLastPrintedCell;
     }
 
-    private boolean isCursorInsideMargins() {
+    boolean isCursorInsideMargins() {
         return mCursorCol >= mLeftMargin && mCursorCol < mRightMargin
             && mCursorRow >= mTopMargin && mCursorRow < mBottomMargin;
     }
 
-    private void reportCursorPosition(boolean extended) {
+    void reportCursorPosition(boolean extended) {
         boolean originMode = isDecsetInternalBitSet(DECSET_BIT_ORIGIN_MODE);
         int row = Math.max(1, mCursorRow + 1 - (originMode ? mTopMargin : 0));
         int col = Math.max(1, mCursorCol + 1 - (originMode ? mLeftMargin : 0));
         mSession.write(String.format(Locale.US, extended ? "\033[?%d;%d;1R" : "\033[%d;%dR", row, col));
     }
 
-    /** Following a CSI - Control Sequence Introducer, "\033[". {@link #ESC_CSI}. */
-    private void doCsi(int b) {
-        switch (b) {
-            case '!':
-                continueSequence(ESC_CSI_EXCLAMATION);
-                break;
-            case '"':
-                continueSequence(ESC_CSI_DOUBLE_QUOTE);
-                break;
-            case '\'':
-                continueSequence(ESC_CSI_SINGLE_QUOTE);
-                break;
-            case '$':
-                continueSequence(ESC_CSI_DOLLAR);
-                break;
-            case '*':
-                continueSequence(ESC_CSI_ARGS_ASTERIX);
-                break;
-            case '@': {
-                // "CSI{n}@" - Insert ${n} space characters (ICH) - http://www.vt100.net/docs/vt510-rm/ICH.
-                if (!isCursorInsideMargins()) break;
-                clearWrapAndCombiningState();
-                int columnsAfterCursor = mRightMargin - mCursorCol;
-                int spacesToInsert = Math.min(getArg0(1), columnsAfterCursor);
-                int charsToMove = columnsAfterCursor - spacesToInsert;
-                mScreen.blockCopy(mCursorCol, mCursorRow, charsToMove, 1, mCursorCol + spacesToInsert, mCursorRow);
-                blockClear(mCursorCol, mCursorRow, spacesToInsert);
-            }
-            break;
-            case 'A': // "CSI${n}A" - Cursor up (CUU) ${n} rows.
-                setCursorRow(cursorRowUp(getArg0(1)));
-                break;
-            case 'B': // "CSI${n}B" - Cursor down (CUD) ${n} rows.
-                setCursorRow(cursorRowDown(getArg0(1)));
-                break;
-            case 'C': // "CSI${n}C" - Cursor forward (CUF).
-            case 'a': // "CSI${n}a" - Horizontal position relative (HPR). From ISO-6428/ECMA-48.
-                setCursorCol(Math.min(mRightMargin - 1, mCursorCol + getArg0(1)));
-                break;
-            case 'D': // "CSI${n}D" - Cursor backward (CUB) ${n} columns.
-                setCursorCol(Math.max(mLeftMargin, mCursorCol - getArg0(1)));
-                break;
-            case 'E': // "CSI{n}E - Cursor Next Line (CNL). From ISO-6428/ECMA-48.
-                setCursorRowCol(cursorRowDown(getArg0(1)), isDecsetInternalBitSet(DECSET_BIT_ORIGIN_MODE) ? mLeftMargin : 0);
-                break;
-            case 'F': // "CSI{n}F - Cursor Previous Line (CPL). From ISO-6428/ECMA-48.
-                setCursorRowCol(cursorRowUp(getArg0(1)), isDecsetInternalBitSet(DECSET_BIT_ORIGIN_MODE) ? mLeftMargin : 0);
-                break;
-            case 'G': // "CSI${n}G" - Cursor horizontal absolute (CHA) to column ${n}.
-            case '`': // Horizontal Position Absolute (HPA).
-                setCursorColRespectingOriginMode(getArg0(1) - 1);
-                break;
-            case 'H': // "${CSI}${ROW};${COLUMN}H" - Cursor position (CUP).
-            case 'f': // "${CSI}${ROW};${COLUMN}f" - Horizontal and Vertical Position (HVP).
-                setCursorPosition(getArg1(1) - 1, getArg0(1) - 1);
-                break;
-            case 'I': // Cursor Horizontal Forward Tabulation (CHT). Move the active position n tabs forward.
-                setCursorCol(nextTabStop(getArg0(1)));
-                break;
-            case 'J': // "${CSI}${0,1,2,3}J" - Erase in Display (ED)
-                // ED ignores the scrolling margins.
-                switch (getArg0(0)) {
-                    case 0: // Erase from the active position to the end of the screen, inclusive (default).
-                        blockClear(mCursorCol, mCursorRow, mColumns - mCursorCol);
-                        blockClear(0, mCursorRow + 1, mColumns, mRows - (mCursorRow + 1));
-                        break;
-                    case 1: // Erase from start of the screen to the active position, inclusive.
-                        blockClear(0, 0, mColumns, mCursorRow);
-                        blockClear(0, mCursorRow, mCursorCol + 1);
-                        break;
-                    case 2: // Erase all of the display - all lines are erased, changed to single-width, and the cursor does not
-                        // move..
-                        blockClear(0, 0, mColumns, mRows);
-                        break;
-                    case 3: // Delete all lines saved in the scrollback buffer (xterm etc)
-                        mMainBuffer.clearTranscript();
-                        break;
-                    default:
-                        unknownSequence(b);
-                        return;
-                }
-                clearWrapAndCombiningState();
-                break;
-            case 'K': // "CSI{n}K" - Erase in line (EL).
-                switch (getArg0(0)) {
-                    case 0: // Erase from the cursor to the end of the line, inclusive (default)
-                        blockClear(mCursorCol, mCursorRow, mColumns - mCursorCol);
-                        break;
-                    case 1: // Erase from the start of the screen to the cursor, inclusive.
-                        blockClear(0, mCursorRow, mCursorCol + 1);
-                        break;
-                    case 2: // Erase all of the line.
-                        blockClear(0, mCursorRow, mColumns);
-                        break;
-                    default:
-                        unknownSequence(b);
-                        return;
-                }
-                clearWrapAndCombiningState();
-                break;
-            case 'L': // "${CSI}{N}L" - insert ${N} lines (IL).
-            {
-                if (!isCursorInsideMargins()) break;
-                clearWrapAndCombiningState();
-                int linesAfterCursor = mBottomMargin - mCursorRow;
-                int linesToInsert = Math.min(getArg0(1), linesAfterCursor);
-                int linesToMove = linesAfterCursor - linesToInsert;
-                int width = mRightMargin - mLeftMargin;
-                mScreen.blockCopy(mLeftMargin, mCursorRow, width, linesToMove, mLeftMargin, mCursorRow + linesToInsert);
-                blockClear(mLeftMargin, mCursorRow, width, linesToInsert);
-            }
-            break;
-            case 'M': // "${CSI}${N}M" - delete N lines (DL).
-            {
-                if (!isCursorInsideMargins()) break;
-                clearWrapAndCombiningState();
-                int linesAfterCursor = mBottomMargin - mCursorRow;
-                int linesToDelete = Math.min(getArg0(1), linesAfterCursor);
-                int linesToMove = linesAfterCursor - linesToDelete;
-                int width = mRightMargin - mLeftMargin;
-                mScreen.blockCopy(mLeftMargin, mCursorRow + linesToDelete, width, linesToMove, mLeftMargin, mCursorRow);
-                blockClear(mLeftMargin, mCursorRow + linesToMove, width, linesToDelete);
-            }
-            break;
-            case 'P': // "${CSI}{N}P" - delete ${N} characters (DCH).
-            {
-                // http://www.vt100.net/docs/vt510-rm/DCH: "If ${N} is greater than the number of characters between the
-                // cursor and the right margin, then DCH only deletes the remaining characters.
-                // As characters are deleted, the remaining characters between the cursor and right margin move to the left.
-                // Character attributes move with the characters. The terminal adds blank spaces with no visual character
-                // attributes at the right margin. DCH has no effect outside the scrolling margins."
-                if (!isCursorInsideMargins()) break;
-                clearWrapAndCombiningState();
-                int cellsAfterCursor = mRightMargin - mCursorCol;
-                int cellsToDelete = Math.min(getArg0(1), cellsAfterCursor);
-                int cellsToMove = cellsAfterCursor - cellsToDelete;
-                mScreen.blockCopy(mCursorCol + cellsToDelete, mCursorRow, cellsToMove, 1, mCursorCol, mCursorRow);
-                blockClear(mCursorCol + cellsToMove, mCursorRow, cellsToDelete);
-            }
-            break;
-            case 'S': { // "${CSI}${N}S" - scroll up ${N} lines (default = 1) (SU).
-                // Like SD below, scroll at most the height of the scroll region: once every line in it
-                // has been scrolled out, scrolling further only pushes blank lines into the transcript
-                // and evicts real history. This matches xterm and tmux.
-                final int linesToScroll = Math.min(getArg0(1), mBottomMargin - mTopMargin);
-                for (int i = 0; i < linesToScroll; i++)
-                    scrollDownOneLine();
-                break;
-            }
-            case 'T':
-                if (mArgIndex == 0) {
-                    // "${CSI}${N}T" - Scroll down N lines (default = 1) (SD).
-                    // http://vt100.net/docs/vt510-rm/SD: "N is the number of lines to move the user window up in page
-                    // memory. N new lines appear at the top of the display. N old lines disappear at the bottom of the
-                    // display. You cannot pan past the top margin of the current page".
-                    final int linesToScrollArg = getArg0(1);
-                    final int linesBetweenTopAndBottomMargins = mBottomMargin - mTopMargin;
-                    final int linesToScroll = Math.min(linesBetweenTopAndBottomMargins, linesToScrollArg);
-                    mScreen.blockCopy(mLeftMargin, mTopMargin, mRightMargin - mLeftMargin, linesBetweenTopAndBottomMargins - linesToScroll, mLeftMargin, mTopMargin + linesToScroll);
-                    blockClear(mLeftMargin, mTopMargin, mRightMargin - mLeftMargin, linesToScroll);
-                } else {
-                    // "${CSI}${func};${startx};${starty};${firstrow};${lastrow}T" - initiate highlight mouse tracking.
-                    unimplementedSequence(b);
-                }
-                break;
-            case 'X': // "${CSI}${N}X" - Erase ${N:=1} character(s) (ECH). FIXME: Clears character attributes?
-                clearWrapAndCombiningState();
-                mScreen.blockSet(mCursorCol, mCursorRow, Math.min(getArg0(1), mColumns - mCursorCol), 1, ' ', getStyle());
-                break;
-            case 'Z': // Cursor Backward Tabulation (CBT). Move the active position n tabs backward.
-                int numberOfTabs = getArg0(1);
-                int newCol = mLeftMargin;
-                for (int i = mCursorCol - 1; i >= 0; i--)
-                    if (mTabStop[i]) {
-                        if (--numberOfTabs == 0) {
-                            newCol = Math.max(i, mLeftMargin);
-                            break;
-                        }
-                    }
-                if (newCol != mCursorCol) setCursorCol(newCol);
-                break;
-            case '?': // Esc [ ? -- start of a private parameter byte
-                if (mArgIndex == 0 && mArgs[0] == -1) continueSequence(ESC_CSI_QUESTIONMARK);
-                else rejectCsiByte(b);
-                break;
-            case '>': // "Esc [ >" -- start of a private parameter byte
-                if (mArgIndex == 0 && mArgs[0] == -1) continueSequence(ESC_CSI_BIGGERTHAN);
-                else rejectCsiByte(b);
-                break;
-            case '<': // "Esc [ <" -- start of a private parameter byte
-            case '=': // "Esc [ =" -- start of a private parameter byte
-                if (mArgIndex == 0 && mArgs[0] == -1) {
-                    mKittyKeyboardCommand = b;
-                    continueSequence(ESC_CSI_KITTY_KEYBOARD);
-                } else {
-                    rejectCsiByte(b);
-                }
-                break;
-            case 'b': // Repeat the preceding graphic character Ps times (REP).
-                if (mLastEmittedCodePoint == -1) break;
-                final int numRepeat = getArg0(1);
-                for (int i = 0; i < numRepeat; i++) emitCodePoint(mLastEmittedCodePoint);
-                break;
-            case 'c': // Primary Device Attributes (http://www.vt100.net/docs/vt510-rm/DA1) if argument is missing or zero.
-                // The important part that may still be used by some (tmux stores this value but does not currently use it)
-                // is the first response parameter identifying the terminal service class, where we send 64 for "vt420".
-                // This is followed by a list of attributes which is probably unused by applications. Send like xterm.
-                if (getArg0(0) == 0) mSession.write("\033[?64;1;2;4;6;9;15;18;21;22c");
-                break;
-            case 'd': // ESC [ Pn d - Vert Position Absolute
-                setCursorRowRespectingOriginMode(getArg0(1) - 1);
-                break;
-            case 'e': // Vertical Position Relative (VPR). From ISO-6429 (ECMA-48).
-                setCursorRowRespectingOriginMode(mCursorRow - (isDecsetInternalBitSet(DECSET_BIT_ORIGIN_MODE) ? mTopMargin : 0) + getArg0(1));
-                break;
-            // case 'f': "${CSI}${ROW};${COLUMN}f" - Horizontal and Vertical Position (HVP). Grouped with case 'H'.
-            case 'g': // Clear tab stop
-                switch (getArg0(0)) {
-                    case 0:
-                        mTabStop[mCursorCol] = false;
-                        break;
-                    case 3:
-                        for (int i = 0; i < mColumns; i++) {
-                            mTabStop[i] = false;
-                        }
-                        break;
-                    default:
-                        // Specified to have no effect.
-                        break;
-                }
-                break;
-            case 'h': // Set Mode
-                doSetMode(true);
-                break;
-            case 'l': // Reset Mode
-                doSetMode(false);
-                break;
-            case 'm': // Esc [ Pn m - character attributes. (can have up to 16 numerical arguments)
-                selectGraphicRendition();
-                break;
-            case 'n': // Esc [ Pn n - ECMA-48 Status Report Commands
-                // sendDeviceAttributes()
-                switch (getArg0(0)) {
-                    case 5: // Device status report (DSR):
-                        // Answer is ESC [ 0 n (Terminal OK).
-                        byte[] dsr = {(byte) 27, (byte) '[', (byte) '0', (byte) 'n'};
-                        mSession.write(dsr, 0, dsr.length);
-                        break;
-                    case 6: // Cursor position report (CPR):
-                        reportCursorPosition(false);
-                        break;
-                    default:
-                        break;
-                }
-                break;
-            case 'r': // "CSI${top};${bottom}r" - set top and bottom Margins (DECSTBM).
-            {
-                // https://vt100.net/docs/vt510-rm/DECSTBM.html
-                // The top margin defaults to 1, the bottom margin defaults to mRows.
-                // The escape sequence numbers top 1..23, but we number top 0..22.
-                // The escape sequence numbers bottom 2..24, and so do we (because we use a zero based numbering
-                // scheme, but we store the first line below the bottom-most scrolling line.
-                // As a result, we adjust the top line by -1, but we leave the bottom line alone.
-                int top = getArg0(1);
-                int bottom = Math.min(getArg1(mRows), mRows);
-                if (top < 1 || top >= bottom) break;
-                mTopMargin = top - 1;
-                mBottomMargin = bottom;
-
-                // DECSTBM moves the cursor to column 1, line 1 of the page respecting origin mode.
-                setCursorPosition(0, 0);
-            }
-            break;
-            case 's':
-                if (isDecsetInternalBitSet(DECSET_BIT_LEFTRIGHT_MARGIN_MODE)) {
-                    // Set left and right margins (DECSLRM - http://www.vt100.net/docs/vt510-rm/DECSLRM).
-                    int left = getArg0(1) - 1;
-                    int right = Math.min(getArg1(mColumns), mColumns);
-                    if (right - left < 2) break;
-                    mLeftMargin = left;
-                    mRightMargin = right;
-                    // DECSLRM moves the cursor to column 1, line 1 of the page.
-                    setCursorPosition(0, 0);
-                } else {
-                    // Save cursor (ANSI.SYS), available only when DECLRMM is disabled.
-                    saveCursor();
-                }
-                break;
-            case 't': // Window manipulation (from dtterm, as well as extensions)
-                switch (getArg0(0)) {
-                    case 11: // Report xterm window state. If the xterm window is open (non-iconified), it returns CSI 1 t .
-                        mSession.write("\033[1t");
-                        break;
-                    case 13: // Report xterm window position. Result is CSI 3 ; x ; y t
-                        mSession.write("\033[3;0;0t");
-                        break;
-                    case 14: // Report xterm window in pixels. Result is CSI 4 ; height ; width t
-                        mSession.write(String.format(Locale.US, "\033[4;%d;%dt", mRows * mCellHeightPixels, mColumns * mCellWidthPixels));
-                        break;
-                    case 16: // Report xterm character cell size in pixels. Result is CSI 6 ; height ; width t
-                        mSession.write(String.format(Locale.US, "\033[6;%d;%dt", mCellHeightPixels, mCellWidthPixels));
-                        break;
-                    case 18: // Report the size of the text area in characters. Result is CSI 8 ; height ; width t
-                        mSession.write(String.format(Locale.US, "\033[8;%d;%dt", mRows, mColumns));
-                        break;
-                    case 19: // Report the size of the screen in characters. Result is CSI 9 ; height ; width t
-                        // We report the same size as the view, since it's the view really isn't resizable from the shell.
-                        mSession.write(String.format(Locale.US, "\033[9;%d;%dt", mRows, mColumns));
-                        break;
-                    case 20: // Report xterm windows icon label. Result is OSC L label ST. Disabled due to security concerns:
-                        mSession.write("\033]LIconLabel\033\\");
-                        break;
-                    case 21: // Report xterm windows title. Result is OSC l label ST. Disabled due to security concerns:
-                        mSession.write("\033]l\033\\");
-                        break;
-                    case 22:
-                        // 22;0 -> Save xterm icon and window title on stack.
-                        // 22;1 -> Save xterm icon title on stack.
-                        // 22;2 -> Save xterm window title on stack.
-                        mTitleStack.push(mTitle);
-                        if (mTitleStack.size() > 20) {
-                            // Limit size
-                            mTitleStack.remove(0);
-                        }
-                        break;
-                    case 23: // Like 22 above but restore from stack.
-                        if (!mTitleStack.isEmpty()) setTitle(mTitleStack.pop());
-                        break;
-                    default:
-                        // Ignore window manipulation.
-                        break;
-                }
-                break;
-            case 'u': // Restore cursor (ANSI.SYS).
-                restoreCursor();
-                break;
-            case ' ':
-                continueSequence(ESC_CSI_ARGS_SPACE);
-                break;
-            default:
-                parseArg(b);
-                break;
-        }
-    }
-
-    /** Select Graphic Rendition (SGR) - see http://en.wikipedia.org/wiki/ANSI_escape_code#graphics. */
-    private void selectGraphicRendition() {
-        if (mArgIndex >= mArgs.length) mArgIndex = mArgs.length - 1;
-        for (int i = 0; i <= mArgIndex; i++) {
-            // Skip leading sub parameters:
-            if ((mArgsSubParamsBitSet & (1 << i)) != 0) {
-                continue;
-            }
-
-            int code = getArg(i, 0, false);
-            if (code < 0) {
-                if (mArgIndex > 0) {
-                    continue;
-                } else {
-                    code = 0;
-                }
-            }
-            if (code == 0) { // reset
-                mForeColor = TextStyle.COLOR_INDEX_FOREGROUND;
-                mBackColor = TextStyle.COLOR_INDEX_BACKGROUND;
-                mEffect = 0;
-            } else if (code == 1) {
-                mEffect |= TextStyle.CHARACTER_ATTRIBUTE_BOLD;
-            } else if (code == 2) {
-                mEffect |= TextStyle.CHARACTER_ATTRIBUTE_DIM;
-            } else if (code == 3) {
-                mEffect |= TextStyle.CHARACTER_ATTRIBUTE_ITALIC;
-            } else if (code == 4) {
-                if (i + 1 <= mArgIndex && ((mArgsSubParamsBitSet & (1 << (i + 1))) != 0)) {
-                    // Sub parameter, see https://sw.kovidgoyal.net/kitty/underlines/
-                    i++;
-                    if (mArgs[i] == 0) {
-                        // No underline.
-                        mEffect &= ~TextStyle.CHARACTER_ATTRIBUTE_UNDERLINE;
-                    } else {
-                        // Different variations of underlines: https://sw.kovidgoyal.net/kitty/underlines/
-                        mEffect |= TextStyle.CHARACTER_ATTRIBUTE_UNDERLINE;
-                    }
-                } else {
-                    mEffect |= TextStyle.CHARACTER_ATTRIBUTE_UNDERLINE;
-                }
-            } else if (code == 5) {
-                mEffect |= TextStyle.CHARACTER_ATTRIBUTE_BLINK;
-            } else if (code == 7) {
-                mEffect |= TextStyle.CHARACTER_ATTRIBUTE_INVERSE;
-            } else if (code == 8) {
-                mEffect |= TextStyle.CHARACTER_ATTRIBUTE_INVISIBLE;
-            } else if (code == 9) {
-                mEffect |= TextStyle.CHARACTER_ATTRIBUTE_STRIKETHROUGH;
-            } else if (code == 10) {
-                // Exit alt charset (TERM=linux) - ignore.
-            } else if (code == 11) {
-                // Enter alt charset (TERM=linux) - ignore.
-            } else if (code == 22) { // Normal color or intensity, neither bright, bold nor faint.
-                mEffect &= ~(TextStyle.CHARACTER_ATTRIBUTE_BOLD | TextStyle.CHARACTER_ATTRIBUTE_DIM);
-            } else if (code == 23) { // not italic, but rarely used as such; clears standout with TERM=screen
-                mEffect &= ~TextStyle.CHARACTER_ATTRIBUTE_ITALIC;
-            } else if (code == 24) { // underline: none
-                mEffect &= ~TextStyle.CHARACTER_ATTRIBUTE_UNDERLINE;
-            } else if (code == 25) { // blink: none
-                mEffect &= ~TextStyle.CHARACTER_ATTRIBUTE_BLINK;
-            } else if (code == 27) { // image: positive
-                mEffect &= ~TextStyle.CHARACTER_ATTRIBUTE_INVERSE;
-            } else if (code == 28) {
-                mEffect &= ~TextStyle.CHARACTER_ATTRIBUTE_INVISIBLE;
-            } else if (code == 29) {
-                mEffect &= ~TextStyle.CHARACTER_ATTRIBUTE_STRIKETHROUGH;
-            } else if (code >= 30 && code <= 37) {
-                mForeColor = code - 30;
-            } else if (code == 38 || code == 48 || code == 58) {
-                // Extended set foreground(38)/background(48)/underline(58) color.
-                // This is followed by either "2;$R;$G;$B" to set a 24-bit color or
-                // "5;$INDEX" to set an indexed color.
-                if (i + 2 > mArgIndex) break;
-                int firstArg = mArgs[i + 1];
-                if (firstArg == 2) {
-                    if (i + 4 > mArgIndex) {
-                        Logger.logWarn(mClient, LOG_TAG, "Too few CSI" + code + ";2 RGB arguments");
-                        break;
-                    } else {
-                        int red = getArg(i + 2, 0, false);
-                        int green = getArg(i + 3, 0, false);
-                        int blue = getArg(i + 4, 0, false);
-
-                        if (red < 0 || green < 0 || blue < 0 || red > 255 || green > 255 || blue > 255) {
-                            finishSequenceAndLogError("Invalid RGB: " + red + "," + green + "," + blue);
-                        } else {
-                            int argbColor = 0xff_00_00_00 | (red << 16) | (green << 8) | blue;
-                            switch (code) {
-                                case 38: mForeColor = argbColor; break;
-                                case 48: mBackColor = argbColor; break;
-                                case 58: mUnderlineColor = argbColor; break;
-                            }
-                        }
-                        i += 4; // "2;P_r;P_g;P_r"
-                    }
-                } else if (firstArg == 5) {
-                    int color = getArg(i + 2, 0, false);
-                    i += 2; // "5;P_s"
-                    if (color >= 0 && color < TextStyle.COLOR_INDEX_FOREGROUND) {
-                        switch (code) {
-                            case 38: mForeColor = color; break;
-                            case 48: mBackColor = color; break;
-                            case 58: mUnderlineColor = color; break;
-                        }
-                    } else {
-                        if (LOG_ESCAPE_SEQUENCES) Logger.logWarn(mClient, LOG_TAG, "Invalid color index: " + color);
-                    }
-                } else {
-                    finishSequenceAndLogError("Invalid ISO-8613-3 SGR first argument: " + firstArg);
-                    break;
-                }
-            } else if (code == 39) { // Set default foreground color.
-                mForeColor = TextStyle.COLOR_INDEX_FOREGROUND;
-            } else if (code >= 40 && code <= 47) { // Set background color.
-                mBackColor = code - 40;
-            } else if (code == 49) { // Set default background color.
-                mBackColor = TextStyle.COLOR_INDEX_BACKGROUND;
-            } else if (code == 59) { // Set default underline color.
-                mUnderlineColor = TextStyle.COLOR_INDEX_FOREGROUND;
-            } else if (code >= 90 && code <= 97) { // Bright foreground colors (aixterm codes).
-                mForeColor = code - 90 + 8;
-            } else if (code >= 100 && code <= 107) { // Bright background color (aixterm codes).
-                mBackColor = code - 100 + 8;
-            } else {
-                if (LOG_ESCAPE_SEQUENCES)
-                    Logger.logWarn(mClient, LOG_TAG, String.format("SGR unknown code %d", code));
-            }
-        }
-    }
-
-
-
-    /**
-     * Receive {@link #ESC_APC}. Check its docs for more info.
-     */
-    private void receiveApc(final int b) {
-        if (b == 27) {
-            continueSequence(ESC_APC__ESC);
-            return;
-        }
-        switch (mApcPhase) {
-            case TYPE:
-                mApcPhase = b == 'G' ? ApcPhase.HEADER : ApcPhase.IGNORED;
-                break;
-            case HEADER:
-                if (b == ';') startKittyCommand();
-                else if (mTerminalControlArgs.length() < TERMINAL_CONTROL_ARGS__DEFAULT_MAX_LENGTH) mTerminalControlArgs.appendCodePoint(b);
-                else {
-                    startKittyCommand();
-                    mKittyImage.fail("EINVAL");
-                }
-                break;
-            case PAYLOAD:
-                mKittyImage.read(b);
-                break;
-            case IGNORED:
-                break;
-        }
-        continueSequence(ESC_APC);
-    }
-
-    private void receiveApcEsc(final int b) {
-        if (b == '\\') {
-            if (isApcGraphics()) doApc();
-            clearApcTypeVariables();
-            finishSequence();
-        } else {
-            if (isApcGraphics()) {
-                if (mApcPhase != ApcPhase.PAYLOAD) startKittyCommand();
-                mKittyImage.fail("EINVAL");
-            }
-            continueSequence(b == 27 ? ESC_APC__ESC : ESC_APC);
-        }
-    }
-
-    /** Whether the current APC string is Kitty graphics rather than an ignored type. */
-    private boolean isApcGraphics() {
-        return mApcPhase == ApcPhase.HEADER || mApcPhase == ApcPhase.PAYLOAD;
-    }
-
-    public void clearApcTypeVariables() {
-        mApcPhase = ApcPhase.TYPE;
-        mKittyImage = null;
-        clearTerminalControlArgs();
-    }
-
-    private void startKittyCommand() {
-        KittyImage command = new KittyImage(mTerminalControlArgs);
-        clearTerminalControlArgs();
-        if (mKittyPending != null && command.continuation) {
-            mKittyPending.continueWith(command);
-            command = mKittyPending;
-        }
-        mKittyPending = null; // A new action, notably delete, aborts a pending upload.
-        mKittyImage = command;
-        mApcPhase = ApcPhase.PAYLOAD;
-        command.start();
-    }
-
-    private void doApc() {
-        if (mApcPhase != ApcPhase.PAYLOAD) startKittyCommand(); // Pi's placement/delete commands have no ';'.
-        KittyImage command = mKittyImage;
-        if (command.error == null && command.more) {
-            mKittyPending = command;
-            return;
-        }
-        try {
-            if (command.error == null) {
-                switch (command.action) {
-                    case 'd':
-                        boolean visible = command.delete == 'a' || command.delete == 'A';
-                        if (!visible && command.imageId == 0) command.fail("EINVAL");
-                        else mScreen.deleteKittyPlacements(command.imageId, command.placementId,
-                            visible, Character.isUpperCase(command.delete));
-                        break;
-                    case 'p':
-                        android.graphics.Bitmap stored = mScreen.getKittyImage(command.imageId);
-                        if (stored == null) command.fail("ENOENT");
-                        else placeKittyImage(command, stored);
-                        break;
-                    default:
-                        byte[] data = command.finish();
-                        if (data == null) break;
-                        android.graphics.Bitmap source = TerminalBitmap.decodeKitty(command, data);
-                        if (source == null) { command.fail("EBADDATA"); break; }
-                        if (command.action != 'q') {
-                            mScreen.storeKittyImage(command.imageId, source);
-                            if (command.action == 'T') placeKittyImage(command, source);
-                        }
-                        break;
-                }
-            }
-        } catch (RuntimeException | OutOfMemoryError failure) {
-            command.fail("ENOSPC"); // Constant, payload-free response; never log decoder messages.
-        }
-        if (command.imageId != 0 && command.quiet < (command.error == null ? 1 : 2)) {
-            String placement = command.placementId == 0 ? "" : ",p=" + command.placementId;
-            mSession.write("\033_Gi=" + command.imageId + placement + ";" +
-                (command.error == null ? "OK" : command.error + ":graphics command failed") + "\033\\");
-        }
-    }
-
-    private void placeKittyImage(KittyImage command, android.graphics.Bitmap source) {
-        TerminalBuffer target = beginImagePlacement();
-        int right = target.getImageRightMargin();
-        boolean canScroll = target.canScrollImage();
-        int[] delta;
-        try {
-            delta = target.addKittyImage(source, command, mCursorCol, mCursorRow,
-                mCellWidthPixels, mCellHeightPixels);
-        } finally {
-            target.endImagePlacement();
-        }
-        if (delta == null) { command.fail("EINVAL"); return; }
-        if (!command.noMove) {
-            // Kitty's production graphics.c moves by effective rows-1, unlike its prose.
-            advanceImageRows(Math.max(0, delta[0] - 1), canScroll);
-            mCursorCol = Math.min(right - 1, mCursorCol + delta[1]);
-            clearWrapAndCombiningState();
-        }
-    }
-
-
-    /**
-     * Receive {@link #ESC_OSC}. Check its docs for more info.
-     */
-    private void receiveOsc(final int b) {
-        switch (b) {
-            case 7: // Bell.
-                doOsc("\007");
-                clearOscTypeVariables();
-                break;
-            case 27: // Escape.
-                continueSequence(ESC_OSC__ESC);
-                break;
-            default:
-                if (!collectTerminalControlArgs(b)) return;
-                if (b == ';' && mOscPhase == OscPhase.AWAITING_TYPE) {
-                    setOscTypeVariables();
-                }
-                break;
-        }
-    }
-
-    /**
-     * Receive {@link #ESC_OSC__ESC}. Check its docs for more info.
-     */
-    private void receiveOscEsc(final int b) {
-        switch (b) {
-            case '\\':
-                doOsc("\033\\");
-                clearOscTypeVariables();
-                break;
-            default:
-                // The ESC character was not followed by a \, so insert the ESC and
-                // the current character in arg buffer.
-                if (!collectTerminalControlArgs(27)) {
-                    drainDiscardedControlString(b);
-                    return;
-                }
-                if (!collectTerminalControlArgs(b)) return;
-                continueSequence(ESC_OSC);
-                break;
-        }
-    }
-
-    /**
-     * Set {@link #ESC_OSC} type variables.
-     */
-    private void setOscTypeVariables() {
-        mOscType = parseOscNumber(mTerminalControlArgs, 0, mTerminalControlArgs.indexOf(";"));
-        if (mOscType < 0) {
-            mOscPhase = OscPhase.UNKNOWN;
-            return;
-        }
-
-        mOscPhase = mOscType == 1337 ? OscPhase.ITERM_IMAGE : OscPhase.TYPED;
-        if (mOscType == 1337) {
-            // imgcat can send the image as multiple small FilePart commands, or as one large File command.
-            if (!ensureTerminalControlArgsCapacity(256)) {
-                abortControlString(-1);
-                return;
-            }
-            mTerminalControlArgsMaxLength = ITermImage.MAX_ENCODED_IMAGE_SIZE + 150; // Include the File header.
-        } else if (mOscType == 52) {
-            mTerminalControlArgsMaxLength = MAX_OSC_52_STRING_LENGTH;
-        }
-    }
-
-    /** Parse an unsigned ASCII decimal OSC parameter, or return -1 if invalid. */
-    private static int parseOscNumber(CharSequence input, int start, int end) {
-        if (start >= end) return -1;
-        int value = 0;
-        for (int i = start; i < end; i++) {
-            int digit = input.charAt(i) - '0';
-            if (digit < 0 || digit > 9 || value > (Integer.MAX_VALUE - digit) / 10) return -1;
-            value = value * 10 + digit;
-        }
-        return value;
-    }
-
-    /**
-     * Clear {@link #ESC_OSC} type variables.
-     */
-    public void clearOscTypeVariables() {
-        mOscPhase = OscPhase.AWAITING_TYPE;
-        mOscType = -1;
-    }
-
-    /**
-     * Do {@link #ESC_OSC}. Check its docs for more info.
-     *
-     * This handles Set Text Parameters commands.
-     *
-     * The `bellOrStringTerminator` defines whether `OSC` command terminated with a `BEL` or `ST`.
-     */
-    private void doOsc(String bellOrStringTerminator) {
-        int argsLength = mTerminalControlArgs.length();
-        int typeEnd = mTerminalControlArgs.indexOf(";");
-        int value = parseOscNumber(mTerminalControlArgs, 0, typeEnd < 0 ? argsLength : typeEnd);
-        // Avoid copying the lengthy image payload.
-        String textParameter = value < 0 || value == 1337 || typeEnd < 0 ? "" : mTerminalControlArgs.substring(typeEnd + 1);
-
-        switch (value) {
-            case 0: // Change icon name and window title to T.
-            case 1: // Change icon name to T.
-            case 2: // Change window title to T.
-                setTitle(textParameter);
-                break;
-            case 4:
-                // P s = 4 ; c ; spec → Change Color Number c to the color specified by spec. This can be a name or RGB
-                // specification as per XParseColor. Any number of c name pairs may be given. The color numbers correspond
-                // to the ANSI colors 0-7, their bright versions 8-15, and if supported, the remainder of the 88-color or
-                // 256-color table.
-                // If a "?" is given rather than a name or RGB specification, xterm replies with a control sequence of the
-                // same form which can be used to set the corresponding color. Because more than one pair of color number
-                // and specification can be given in one control sequence, xterm can make more than one reply.
-                for (int start = 0; start < textParameter.length(); ) {
-                    int separator = textParameter.indexOf(';', start);
-                    if (separator < 0) break;
-                    int colorIndex = parseOscNumber(textParameter, start, separator);
-                    if (colorIndex < 0 || colorIndex >= TextStyle.COLOR_INDEX_FOREGROUND) break;
-                    int end = textParameter.indexOf(';', separator + 1);
-                    if (end < 0) end = textParameter.length();
-                    String colorSpec = textParameter.substring(separator + 1, end);
-                    if ("?".equals(colorSpec)) {
-                        reportColor("\033]4;" + colorIndex + ";", colorIndex, bellOrStringTerminator);
-                    } else if (!colorSpec.isEmpty() && !applyOscColor(colorIndex, colorSpec)) {
-                        break;
-                    }
-                    start = end + 1;
-                }
-                break;
-            case 10: // Set foreground color.
-            case 11: // Set background color.
-            case 12: // Set cursor color.
-                int specialIndex = TextStyle.COLOR_INDEX_FOREGROUND + (value - 10);
-                for (int start = 0; specialIndex <= TextStyle.COLOR_INDEX_CURSOR && start < textParameter.length(); specialIndex++) {
-                    int end = textParameter.indexOf(';', start);
-                    if (end < 0) end = textParameter.length();
-                    String colorSpec = textParameter.substring(start, end);
-                    if ("?".equals(colorSpec)) {
-                        int osc = 10 + (specialIndex - TextStyle.COLOR_INDEX_FOREGROUND);
-                        reportColor("\033]" + osc + ";", specialIndex, bellOrStringTerminator);
-                    } else if (!colorSpec.isEmpty() && !applyOscColor(specialIndex, colorSpec)) {
-                        break;
-                    }
-                    start = end + 1;
-                }
-                break;
-            case 8: // hyperlink. "8;params;URI" opens one over the cells printed until "8;;" closes it.
-                setHyperlink(textParameter);
-                break;
-            case 52: // Manipulate Selection Data. Skip the optional first selection parameter(s).
-                int separator = textParameter.indexOf(';');
-                if (separator < 0) break;
-                String clipboardData = textParameter.substring(separator + 1);
-                // Clipboard queries are unsupported.
-                if (clipboardData.trim().equals("?")) break;
-                try {
-                    byte[] decoded = Base64.decode(clipboardData, Base64.DEFAULT);
-                    // A payload ignored by the decoder must not clear the clipboard.
-                    if (!clipboardData.isEmpty() && decoded.length == 0) break;
-                    mSession.onCopyTextToClipboard(new String(decoded, StandardCharsets.UTF_8));
-                } catch (Exception e) {
-                    Logger.logError(mClient, LOG_TAG, "OSC 52: invalid clipboard payload");
-                }
-                break;
-            case 104:
-                // "104;$c" → Reset Color Number $c. It is reset to the color specified by the corresponding X
-                // resource. Any number of c parameters may be given. These parameters correspond to the ANSI colors 0-7,
-                // their bright versions 8-15, and if supported, the remainder of the 88-color or 256-color table. If no
-                // parameters are given, reset all indexed colors without resetting dynamic colors.
-                if (textParameter.isEmpty()) {
-                    for (int i = 0; i < TextStyle.COLOR_INDEX_FOREGROUND; i++) mColors.reset(i);
-                    mSession.onColorsChanged();
-                } else {
-                    int lastIndex = 0;
-                    for (int charIndex = 0; ; charIndex++) {
-                        boolean endOfInput = charIndex == textParameter.length();
-                        if (endOfInput || textParameter.charAt(charIndex) == ';') {
-                            try {
-                                int colorToReset = Integer.parseInt(textParameter.substring(lastIndex, charIndex));
-                                if (colorToReset >= 0 && colorToReset < TextStyle.COLOR_INDEX_FOREGROUND) {
-                                    mColors.reset(colorToReset);
-                                    mSession.onColorsChanged();
-                                }
-                            } catch (NumberFormatException e) {
-                                // Ignore.
-                            }
-                            if (endOfInput) break;
-                            lastIndex = charIndex + 1;
-                        }
-                    }
-                }
-                break;
-            case 110: // Reset foreground color.
-            case 111: // Reset background color.
-            case 112: // Reset cursor color.
-                mColors.reset(TextStyle.COLOR_INDEX_FOREGROUND + (value - 110));
-                mSession.onColorsChanged();
-                break;
-            case 119: // Reset highlight color.
-                break;
-            case 1337: // iTerm image
-                // - https://iterm2.com/documentation-images.html
-                // - https://iterm2.com/documentation-escape-codes.html
-                if (argsLength <= 5 || typeEnd != 4) {
-                    mITermImage = null;
-                    break;
-                }
-                String controlCommandPrefix = mTerminalControlArgs.substring(5, Math.min(19, argsLength));
-
-                if (controlCommandPrefix.startsWith("File=") ||
-                    controlCommandPrefix.startsWith("MultipartFile=") ||
-                    controlCommandPrefix.startsWith("FilePart=") ||
-                    controlCommandPrefix.equals("FileEnd")) {
-
-                    ITermImage iTermImage = null;
-                    boolean oscArgsCleared = false;
-                    int index;
-                    // `File = [optional arguments] : base-64 encoded file contents ^G`
-                    if (controlCommandPrefix.startsWith("File=")) {
-                        if (mITermImage != null) {
-                            Logger.logWarn(mClient, LOG_TAG, "A new iTerm 'File' command received while already processing a 'MultipartFile' command");
-                            mITermImage = null; // Unset old image.
-                        }
-
-                        iTermImage = new ITermImage(mClient, /* multiPart */ false);
-                        if ((index = iTermImage.readArguments(this, mTerminalControlArgs, /* `1337;File=` */ 10)) < 10 ||
-                            !iTermImage.readImage(mTerminalControlArgs, index)) {
-                            iTermImage = null;
-                        } else {
-                            // Free image data from memory held in osc command arguments as it is no longer needed.
-                            clearTerminalControlArgs();
-                            oscArgsCleared = true;
-                            if (!iTermImage.decodeImage()) {
-                                iTermImage = null;
-                            }
-                        }
-                    }
-                    // `MultipartFile = [optional arguments] ^G`
-                    else if (controlCommandPrefix.startsWith("MultipartFile=")) {
-                        if (mITermImage != null) {
-                            Logger.logWarn(mClient, LOG_TAG, "A new iTerm 'MultipartFile' command received while already processing a 'MultipartFile' command");
-                            mITermImage = null; // Unset old image.
-                        }
-
-                        iTermImage = new ITermImage(mClient, /* multiPart */ true);
-                        if (iTermImage.readArguments(this, mTerminalControlArgs, /* `1337;MultipartFile=` */ 19) < 19) {
-                            iTermImage = null;
-                        } else {
-                            mITermImage = iTermImage;
-                        }
-                    }
-                    // `FilePart = base64 encoded file contents ^G`
-                    else if (controlCommandPrefix.startsWith("FilePart=")) {
-                        if (mITermImage == null) {
-                            Logger.logError(mClient, LOG_TAG, "An iTerm 'FilePart' command received without a 'MultipartFile' command preceding it");
-                            break;
-                        }
-
-                        if (!mITermImage.readImage(mTerminalControlArgs, /* `1337;FilePart=` */ 14)) {
-                            mITermImage = null;
-                        }
-                    }
-                    // `FileEnd ^G`
-                    else if (controlCommandPrefix.equals("FileEnd")) {
-                        if (mITermImage == null) {
-                            Logger.logError(mClient, LOG_TAG, "An iTerm 'FileEnd' command received without a 'MultipartFile' command preceding it");
-                            break;
-                        }
-
-                        iTermImage = mITermImage;
-                        mITermImage = null; // Free global reference so that memory is freed at end function.
-                        if (
-                            !iTermImage.setMultiPartImageRead() ||
-                            !iTermImage.decodeImage()) {
-                            iTermImage = null;
-                        }
-                    }
-
-                    // Free image data from memory held in osc command arguments as it is no longer needed.
-                    if (!oscArgsCleared)
-                        clearTerminalControlArgs();
-
-                    if (iTermImage != null && iTermImage.isImageDecoded()) {
-                        // Display image as inline in Terminal.
-                        if (iTermImage.isInline()) {
-                            TerminalBuffer target = beginImagePlacement();
-                            boolean imageCanScroll = target.canScrollImage();
-                            int imageRight = target.getImageRightMargin();
-                            int imageLeft = mCursorCol >= mLeftMargin && mCursorCol < mRightMargin ? mLeftMargin : 0;
-                            int[] cursorDelta;
-                            try {
-                                cursorDelta = target.addTerminalBitmapForImage(iTermImage.getDecodedImage(),
-                                    mCursorCol, mCursorRow, mCellWidthPixels, mCellHeightPixels,
-                                    iTermImage.getWidth(), iTermImage.getHeight(),
-                                    iTermImage.shouldPreserveAspectRatio());
-                            } finally {
-                                target.endImagePlacement();
-                            }
-
-                            int col = cursorDelta[1] + mCursorCol;
-                            if (col < imageRight) {
-                                cursorDelta[0] -= 1;
-                            } else {
-                                col = imageLeft;
-                            }
-                            advanceImageRows(cursorDelta[0], imageCanScroll);
-                            setCursorCol(col);
-                        }
-                        // Saving files in downloads folder is not supported currently.
-                        else {}
-                    }
-                    break;
-                } else if (controlCommandPrefix.startsWith("ReportCellSize")) {
-                    mSession.write(String.format(Locale.ENGLISH, "\033]1337;ReportCellSize=%d;%d\007", mCellHeightPixels, mCellWidthPixels));
-                }
-
-                // Free image from memory for any non `MultipartFile=` related commands.
-                mITermImage = null;
-                break;
-            default:
-                unknownParameter(value);
-                break;
-        }
-
-        // Free image from memory if an incomplete `MultipartFile` command was received without a `FileEnd`.
-        // The `mITermImage` cannot set to `null` in `clearOscTypeVariables()` as sequential
-        // OSC commands will be received for `MultipartFile` commands, and the variable is required
-        // to be set until the final `FileEnd` command is received.
-        if (mITermImage != null && value != 1337) {
-            mITermImage = null;
-        }
-
-        clearTerminalControlArgs();
-        finishSequence();
-    }
-
-    private void advanceImageRows(int rows, boolean canScroll) {
+    void advanceImageRows(int rows, boolean canScroll) {
         if (!canScroll && mCursorRow >= mTopMargin && mCursorRow < mBottomMargin) {
             // Completion outside LR margins must not scroll the unrelated protected rectangle.
             setCursorRow(Math.min(mBottomMargin - 1, mCursorRow + Math.max(0, rows)));
@@ -3470,7 +835,7 @@ public final class TerminalEmulator implements TerminalRendererState {
         }
     }
 
-    private TerminalBuffer beginImagePlacement() {
+    TerminalBuffer beginImagePlacement() {
         boolean insideColumns = mCursorCol >= mLeftMargin && mCursorCol < mRightMargin;
         boolean insideRows = mCursorRow >= mTopMargin && mCursorRow < mBottomMargin;
         int right = mCursorCol < mLeftMargin ? mLeftMargin : insideColumns ? mRightMargin : mColumns;
@@ -3481,22 +846,7 @@ public final class TerminalEmulator implements TerminalRendererState {
         return mScreen;
     }
 
-    private boolean applyOscColor(int index, String spec) {
-        long version = mColors.getPaletteVersion();
-        if (!mColors.tryParseColor(index, spec)) return false;
-        if (mColors.getPaletteVersion() != version) mSession.onColorsChanged();
-        return true;
-    }
-
-    private void reportColor(String prefix, int index, String terminator) {
-        int rgb = mColors.mCurrentColors[index];
-        int r = ((rgb >> 16) & 0xff) * 257;
-        int g = ((rgb >> 8) & 0xff) * 257;
-        int b = (rgb & 0xff) * 257;
-        mSession.write(prefix + String.format(Locale.US, "rgb:%04x/%04x/%04x", r, g, b) + terminator);
-    }
-
-    private void reportTheme() {
+    void reportTheme() {
         int background = mColors.mCurrentColors[TextStyle.COLOR_INDEX_BACKGROUND];
         boolean light = TerminalColors.getPerceivedBrightnessOfColor(background) >= 130;
         mSession.write(light ? "\033[?997;2n" : "\033[?997;1n");
@@ -3509,114 +859,23 @@ public final class TerminalEmulator implements TerminalRendererState {
         if (isDecsetInternalBitSet(DECSET_BIT_THEME_UPDATES)) reportTheme();
     }
 
-    /**
-     * OSC 8. {@code parameters} is everything after "8;": "params;URI", where params is a ':'-separated list
-     * of key=value pairs and only id= means anything. An empty URI closes the link. A sequence with no URI field at all
-     * is malformed and also closes it, so a link never runs on past a sequence meant to end it.
-     */
-    private void setHyperlink(String parameters) {
-        int split = parameters.indexOf(';');
-        String uri = split < 0 ? "" : parameters.substring(split + 1);
-        if (uri.isEmpty()) {
-            mHyperlinkId = NO_HYPERLINK;
-            return;
-        }
-        String id = null;
-        for (String parameter : parameters.substring(0, split).split(":", -1))
-            if (parameter.startsWith("id=") && parameter.length() > 3) id = parameter.substring(3);
-        String key = id == null ? null : id + '\u0000' + uri;
-        Integer existing = key == null ? null : mHyperlinkIds.get(key);
-        mHyperlinkId = existing != null ? existing : allocateHyperlink(key, uri);
-    }
-
-    private void setHyperlinkUri(int id, String uri) {
-        if (mHyperlinkUrisShared) {
-            mHyperlinkUris = mHyperlinkUris.clone();
-            mHyperlinkUrisShared = false;
-        }
-        mHyperlinkUris[id] = uri;
-    }
-
-    private int allocateHyperlink(String key, String uri) {
-        mHyperlinkOpensSinceSweep++;
-        int id = freeHyperlink();
-        // A sweep reads every cell of both buffers, so a table still full after one waits a quarter of its size in
-        // opens before the next: bounded work however many links are live.
-        if (id == 0 && mHyperlinkOpensSinceSweep >= MAX_HYPERLINKS / 4) {
-            mHyperlinkOpensSinceSweep = 0;
-            sweepHyperlinks();
-            id = freeHyperlink();
-        }
-        if (id == 0) return 0;
-        setHyperlinkUri(id, uri);
-        mHyperlinkKeys[id] = key;
-        if (key != null) mHyperlinkIds.put(key, id);
-        mNextHyperlink = id % MAX_HYPERLINKS + 1;
-        return id;
-    }
-
-    private int freeHyperlink() {
-        for (int step = 0; step < MAX_HYPERLINKS; step++) {
-            int id = (mNextHyperlink - 1 + step) % MAX_HYPERLINKS + 1;
-            if (mHyperlinkUris[id] == null) return id;
-        }
-        return 0;
-    }
-
-    /** Frees every id no cell of either buffer holds, and that is not the link being printed now. */
-    private void sweepHyperlinks() {
-        boolean[] live = new boolean[MAX_HYPERLINKS + 1];
-        live[mHyperlinkId] = true;
-        for (TerminalBuffer buffer : new TerminalBuffer[]{mMainBuffer, mAltBuffer})
-            for (TerminalRow row : buffer.mLines)
-                if (row != null && row.mLinks != null)
-                    for (int link : row.mLinks) live[link] = true;
-        for (int id = 1; id <= MAX_HYPERLINKS; id++) {
-            if (live[id] || mHyperlinkUris[id] == null) continue;
-            if (mHyperlinkKeys[id] != null) mHyperlinkIds.remove(mHyperlinkKeys[id]);
-            setHyperlinkUri(id, null);
-            mHyperlinkKeys[id] = null;
-        }
-    }
-
-    private void blockClear(int sx, int sy, int w) {
+    void blockClear(int sx, int sy, int w) {
         blockClear(sx, sy, w, 1);
     }
 
-    private void blockClear(int sx, int sy, int w, int h) {
+    void blockClear(int sx, int sy, int w, int h) {
         mScreen.blockSet(sx, sy, w, h, ' ', getStyle());
     }
 
-    private long getStyle() {
+    long getStyle() {
         return TextStyle.encode(mForeColor, mBackColor, mEffect);
-    }
-
-    /** "CSI P_m h" for set or "CSI P_m l" for reset ANSI mode. */
-    private void doSetMode(boolean newValue) {
-        int modeBit = getArg0(0);
-        switch (modeBit) {
-            case 4: // Set="Insert Mode". Reset="Replace Mode". (IRM).
-                mInsertMode = newValue;
-                break;
-            case 20: // Normal Linefeed (LNM).
-                unknownParameter(modeBit);
-                // http://www.vt100.net/docs/vt510-rm/LNM
-                break;
-            case 34:
-                // Normal cursor visibility - when using TERM=screen, see
-                // http://www.gnu.org/software/screen/manual/html_node/Control-Sequences.html
-                break;
-            default:
-                unknownParameter(modeBit);
-                break;
-        }
     }
 
     /**
      * The row ${n} rows above the cursor for CUU and CPL. As in xterm, the cursor stops at the top margin if it starts
      * at or below it, and at the first row if it starts above it (see https://github.com/termux/termux-app/issues/1340).
      */
-    private int cursorRowUp(int n) {
+    int cursorRowUp(int n) {
         int limit = mCursorRow >= mTopMargin ? mTopMargin : 0;
         return Math.max(limit, mCursorRow - n);
     }
@@ -3625,7 +884,7 @@ public final class TerminalEmulator implements TerminalRendererState {
      * The row ${n} rows below the cursor for CUD and CNL. As in xterm, the cursor stops at the bottom margin if it
      * starts at or above it, and at the last row if it starts below it.
      */
-    private int cursorRowDown(int n) {
+    int cursorRowDown(int n) {
         int limit = mCursorRow < mBottomMargin ? mBottomMargin - 1 : mRows - 1;
         return Math.min(limit, mCursorRow + n);
     }
@@ -3634,7 +893,7 @@ public final class TerminalEmulator implements TerminalRendererState {
      * NOTE: The parameters of this function respect the {@link #DECSET_BIT_ORIGIN_MODE}. Use
      * {@link #setCursorRowCol(int, int)} for absolute pos.
      */
-    private void setCursorPosition(int x, int y) {
+    void setCursorPosition(int x, int y) {
         boolean originMode = isDecsetInternalBitSet(DECSET_BIT_ORIGIN_MODE);
         int effectiveTopMargin = originMode ? mTopMargin : 0;
         int effectiveBottomMargin = originMode ? mBottomMargin : mRows;
@@ -3645,7 +904,7 @@ public final class TerminalEmulator implements TerminalRendererState {
         setCursorRowCol(newRow, newCol);
     }
 
-    private void scrollDownOneLine() {
+    void scrollDownOneLine() {
         long currentStyle = getStyle();
         if (mLeftMargin != 0 || mRightMargin != mColumns) {
             // Horizontal margin: Do not put anything into scroll history, just non-margin part of screen up.
@@ -3659,391 +918,16 @@ public final class TerminalEmulator implements TerminalRendererState {
         }
     }
 
-    /**
-     * Process the next ASCII character of a parameter.
-     *
-     * <p>You must use the ; character to separate parameters and : to separate sub-parameters.
-     *
-     * <p>Parameter characters modify the action or interpretation of the sequence. Originally
-     * you can use up to 16 parameters per sequence, but following at least xterm and alacritty
-     * we use a common space for parameters and sub-parameters, allowing 32 in total.
-     *
-     * <p>All parameters are unsigned, positive decimal integers, with the most significant
-     * digit sent first. Any parameter greater than 9999 (decimal) is set to 9999
-     * (decimal). If you do not specify a value, a 0 value is assumed. A 0 value
-     * or omitted parameter indicates a default value for the sequence. For most
-     * sequences, the default value is 1.
-     *
-     * <p>References:
-     * <a href="https://vt100.net/docs/vt510-rm/chapter4.html#S4.3.3">VT510 Video Terminal Programmer Information: Control Sequences</a>
-     * <a href="https://github.com/alacritty/vte/issues/22">alacritty/vte: Implement colon separated CSI parameters</a>
-     * */
-    private void parseArg(int b) {
-        if (b >= '0' && b <= '9') {
-            if (mArgIndex < mArgs.length) {
-                int oldValue = mArgs[mArgIndex];
-                int thisDigit = b - '0';
-                int value;
-                if (oldValue >= 0) {
-                    value = oldValue * 10 + thisDigit;
-                } else {
-                    value = thisDigit;
-                }
-                if (value > 9999)
-                    value = 9999;
-                mArgs[mArgIndex] = value;
-            }
-            continueSequence(mEscapeState);
-        } else if (b == ';' || b == ':') {
-            if (mArgIndex + 1 < mArgs.length) {
-                mArgIndex++;
-                if (b == ':') {
-                    mArgsSubParamsBitSet |= 1 << mArgIndex;
-                }
-            } else {
-                logError("Too many parameters when in state: " + mEscapeState);
-            }
-            continueSequence(mEscapeState);
-        } else {
-            rejectCsiByte(b);
-        }
+    void clearWrapAndCombiningState() {
+        mTextWriter.clearWrapAndCombiningState();
     }
 
-    private int getArg0(int defaultValue) {
-        return getArg(0, defaultValue, true);
-    }
-
-    private int getArg1(int defaultValue) {
-        return getArg(1, defaultValue, true);
-    }
-
-    private int getArg(int index, int defaultValue, boolean treatZeroAsDefault) {
-        int result = mArgs[index];
-        if (result < 0 || (result == 0 && treatZeroAsDefault)) {
-            result = defaultValue;
-        }
-        return result;
-    }
-
-
-
-    /** Collect code point in {@link #mTerminalControlArgs}. */
-    private boolean collectTerminalControlArgs(int b) {
-        int maxLength = mTerminalControlArgsMaxLength;
-        if (mTerminalControlArgs.length() + Character.charCount(b) <= maxLength) {
-            try {
-                int needed = mTerminalControlArgs.length() + Character.charCount(b);
-                if (needed > mTerminalControlArgs.capacity() && !ensureTerminalControlArgsCapacity(needed)) {
-                    abortControlString(b);
-                    return false;
-                }
-                mTerminalControlArgs.appendCodePoint(b);
-                continueSequence(mEscapeState);
-                return true;
-            } catch (RuntimeException | OutOfMemoryError t) {
-                Logger.logError(mClient, LOG_TAG, "Terminal control args allocation failed at length " + mTerminalControlArgs.length());
-            }
-        } else {
-            Logger.logError(mClient, LOG_TAG, "Terminal control args input will" +
-                " overflow max args length " + maxLength + " at length " + mTerminalControlArgs.length());
-        }
-
-        abortControlString(b);
-        return false;
-    }
-
-    private void abortControlString(int b) {
-        if (isSixelDcs()) {
-            beginDiscardControlString(DiscardControlString.DCS, b == 27);
-        } else if ((mEscapeState == ESC_OSC || mEscapeState == ESC_OSC__ESC)
-            && (mOscType == 52 || mOscType == 1337)) {
-            beginDiscardControlString(DiscardControlString.OSC, b == 27);
-        }
-        clearTerminalControlArgs();
-        clearOscTypeVariables();
-        clearDcsTypeVariables();
-        mITermImage = null;
-        finishSequence();
-    }
-
-    /** Clear {@link #mTerminalControlArgs}. */
-    private void clearTerminalControlArgs() {
-        mTerminalControlArgsMaxLength = TERMINAL_CONTROL_ARGS__DEFAULT_MAX_LENGTH;
-
-        if (mTerminalControlArgs.capacity() <= TERMINAL_CONTROL_ARGS__INITIAL_CAPACITY) {
-            // Mark existing buffer as empty and reuse old array already allocated in
-            // `StringBuffer` for future commands if required.
-            mTerminalControlArgs.setLength(0);
-        } else {
-            // `setLength()` will only update internal length marker and not reduce internal array
-            // capacity, and to deallocate extra memory `trimToSize()` needs to be called, which
-            // creates another smaller array.
-            // So just allocate a new object with an array with required initial capacity directly
-            // instead of setting length to 0, then trimming to create a smaller array, then
-            // increasing capacity again by creating a new array with required initial capacity by
-            // calling `ensureCapacity()`.
-            mTerminalControlArgs = new StringBuilder(TERMINAL_CONTROL_ARGS__INITIAL_CAPACITY);
-        }
-    }
-
-    /**
-     * Ensure enough capacity for {@link #mTerminalControlArgs} to prevent repeated reallocation of
-     * memory and copying as more data is received and appended, like with `append(char)`.
-     *
-     * The default capacity for {@link #mTerminalControlArgs} is defined by
-     * {@link #TERMINAL_CONTROL_ARGS__INITIAL_CAPACITY}.
-     *
-     * By default, if `StringBuilder` reaches capacity, it sets new capacity to `(oldCapacity * 2) + 2`.
-     * So if initial capacity is `16`, and data to be received is 1024 bytes, then 6 reallocations
-     * will be done, so command processors should
-     * - https://cs.android.com/android/platform/superproject/+/android-16.0.0_r1:libcore/ojluni/src/main/java/java/lang/AbstractStringBuilder.java;l=758
-     * - https://cs.android.com/android/platform/superproject/+/android-16.0.0_r1:libcore/ojluni/src/main/java/java/lang/AbstractStringBuilder.java;l=183
-     * - https://cs.android.com/android/platform/superproject/+/android-16.0.0_r1:libcore/ojluni/src/main/java/java/lang/AbstractStringBuilder.java;l=210
-     *
-     * See also {@link StringBuilder#ensureCapacity(int)}.
-     *
-     * @param capacity The new capacity.
-     */
-    private boolean ensureTerminalControlArgsCapacity(int capacity) {
-        try {
-            mTerminalControlArgs.ensureCapacity(capacity);
-            return true;
-        } catch (RuntimeException | OutOfMemoryError failure) {
-            return false;
-        }
-    }
-
-    private void unimplementedSequence(int b) {
-        logError("Unimplemented sequence char '" + (char) b + "' (U+" + String.format("%04x", b) + ")");
-        finishSequence();
-    }
-
-    private void unknownSequence(int b) {
-        logError("Unknown sequence char '" + (char) b + "' (numeric value=" + b + ")");
-        finishSequence();
-    }
-
-    private void unknownParameter(int parameter) {
-        logError("Unknown parameter: " + parameter);
-        finishSequence();
-    }
-
-    private void logError(String errorType) {
-        if (LOG_ESCAPE_SEQUENCES) {
-            StringBuilder buf = new StringBuilder();
-            buf.append(errorType);
-            buf.append(", escapeState=");
-            buf.append(mEscapeState);
-            boolean firstArg = true;
-            if (mArgIndex >= mArgs.length) mArgIndex = mArgs.length - 1;
-            for (int i = 0; i <= mArgIndex; i++) {
-                int value = mArgs[i];
-                if (value >= 0) {
-                    if (firstArg) {
-                        firstArg = false;
-                        buf.append(", args={");
-                    } else {
-                        buf.append(',');
-                    }
-                    buf.append(value);
-                }
-            }
-            if (!firstArg) buf.append('}');
-            finishSequenceAndLogError(buf.toString());
-        }
-    }
-
-    private void finishSequenceAndLogError(String error) {
-        if (LOG_ESCAPE_SEQUENCES) Logger.logWarn(mClient, LOG_TAG, error);
-        finishSequence();
-    }
-
-    private void finishSequence() {
-        mEscapeState = ESC_NONE;
-    }
-
-    /**
-     * Send a Unicode code point to the screen.
-     *
-     * @param codePoint The code point of the character to display
-     */
-    private void emitCodePoint(int codePoint) {
-        mLastEmittedCodePoint = codePoint;
-        if (mUseLineDrawingUsesG0 ? mUseLineDrawingG0 : mUseLineDrawingG1) {
-            // http://www.vt100.net/docs/vt102-ug/table5-15.html.
-            switch (codePoint) {
-                case '_':
-                    codePoint = ' '; // Blank.
-                    break;
-                case '`':
-                    codePoint = '◆'; // Diamond.
-                    break;
-                case '0':
-                    codePoint = '█'; // Solid block;
-                    break;
-                case 'a':
-                    codePoint = '▒'; // Checker board.
-                    break;
-                case 'b':
-                    codePoint = '␉'; // Horizontal tab.
-                    break;
-                case 'c':
-                    codePoint = '␌'; // Form feed.
-                    break;
-                case 'd':
-                    codePoint = '\r'; // Carriage return.
-                    break;
-                case 'e':
-                    codePoint = '␊'; // Linefeed.
-                    break;
-                case 'f':
-                    codePoint = '°'; // Degree.
-                    break;
-                case 'g':
-                    codePoint = '±'; // Plus-minus.
-                    break;
-                case 'h':
-                    codePoint = '\n'; // Newline.
-                    break;
-                case 'i':
-                    codePoint = '␋'; // Vertical tab.
-                    break;
-                case 'j':
-                    codePoint = '┘'; // Lower right corner.
-                    break;
-                case 'k':
-                    codePoint = '┐'; // Upper right corner.
-                    break;
-                case 'l':
-                    codePoint = '┌'; // Upper left corner.
-                    break;
-                case 'm':
-                    codePoint = '└'; // Left left corner.
-                    break;
-                case 'n':
-                    codePoint = '┼'; // Crossing lines.
-                    break;
-                case 'o':
-                    codePoint = '⎺'; // Horizontal line - scan 1.
-                    break;
-                case 'p':
-                    codePoint = '⎻'; // Horizontal line - scan 3.
-                    break;
-                case 'q':
-                    codePoint = '─'; // Horizontal line - scan 5.
-                    break;
-                case 'r':
-                    codePoint = '⎼'; // Horizontal line - scan 7.
-                    break;
-                case 's':
-                    codePoint = '⎽'; // Horizontal line - scan 9.
-                    break;
-                case 't':
-                    codePoint = '├'; // T facing rightwards.
-                    break;
-                case 'u':
-                    codePoint = '┤'; // T facing leftwards.
-                    break;
-                case 'v':
-                    codePoint = '┴'; // T facing upwards.
-                    break;
-                case 'w':
-                    codePoint = '┬'; // T facing downwards.
-                    break;
-                case 'x':
-                    codePoint = '│'; // Vertical line.
-                    break;
-                case 'y':
-                    codePoint = '≤'; // Less than or equal to.
-                    break;
-                case 'z':
-                    codePoint = '≥'; // Greater than or equal to.
-                    break;
-                case '{':
-                    codePoint = 'π'; // Pi.
-                    break;
-                case '|':
-                    codePoint = '≠'; // Not equal to.
-                    break;
-                case '}':
-                    codePoint = '£'; // UK pound.
-                    break;
-                case '~':
-                    codePoint = '·'; // Centered dot.
-                    break;
-            }
-        }
-
-        final boolean autoWrap = isDecsetInternalBitSet(DECSET_BIT_AUTOWRAP);
-        final int displayWidth = WcWidth.width(codePoint);
-        final boolean cursorInLastColumn = mCursorCol == mRightMargin - 1;
-
-        if (autoWrap) {
-            if (cursorInLastColumn && ((mWrapAfterLastGlyph && mCursorAtLastPrintedCell && displayWidth == 1) || displayWidth == 2)) {
-                mScreen.setLineWrap(mCursorRow);
-                mCursorCol = mLeftMargin;
-                clearWrapAndCombiningState();
-                if (mCursorRow + 1 < mBottomMargin) {
-                    mCursorRow++;
-                } else {
-                    scrollDownOneLine();
-                }
-            }
-        } else if (cursorInLastColumn && displayWidth == 2) {
-            // The behaviour when a wide character is output with cursor in the last column when
-            // autowrap is disabled is not obvious - it's ignored here.
-            return;
-        }
-
-        int offsetDueToCombiningChar = ((displayWidth <= 0 && mCursorCol > 0 && !mCursorAtLastPrintedCell) ? 1 : 0);
-        int column = mCursorCol - offsetDueToCombiningChar;
-        if (column < 0) column = 0;
-
-        final boolean wideningWithVariationSelector = codePoint == WcWidth.VARIATION_SELECTOR_16
-            && mVariationSelectorWideningCandidateCodePoint != -1
-            && mVariationSelectorWideningCandidateRow == mCursorRow
-            && mVariationSelectorWideningCandidateColumn == column
-            && column < mRightMargin - 1
-            && mScreen.canWidenEmojiVariationBase(column, mCursorRow, mVariationSelectorWideningCandidateCodePoint);
-        final int cursorAdvanceWidth = wideningWithVariationSelector ? 1 : displayWidth;
-
-        if (mInsertMode && cursorAdvanceWidth > 0) {
-            // Move character to right one space.
-            int destCol = mCursorCol + cursorAdvanceWidth;
-            if (destCol < mRightMargin)
-                mScreen.blockCopy(mCursorCol, mCursorRow, mRightMargin - destCol, 1, destCol, mCursorRow);
-        }
-
-        mScreen.setChar(column, mCursorRow, codePoint, getStyle(), mHyperlinkId, wideningWithVariationSelector, displayWidth);
-
-        if (cursorAdvanceWidth > 0) {
-            mCursorAtLastPrintedCell = (mCursorCol == mRightMargin - cursorAdvanceWidth);
-            mWrapAfterLastGlyph = autoWrap && mCursorAtLastPrintedCell;
-        }
-
-        mCursorCol = Math.min(mCursorCol + cursorAdvanceWidth, mRightMargin - 1);
-
-        if (displayWidth == 1 && WcWidth.isEmojiVariationSequenceBase(codePoint)) {
-            mVariationSelectorWideningCandidateCodePoint = codePoint;
-            mVariationSelectorWideningCandidateRow = mCursorRow;
-            mVariationSelectorWideningCandidateColumn = column;
-        } else {
-            mVariationSelectorWideningCandidateCodePoint = -1;
-        }
-    }
-
-    private void clearWrapAndCombiningState() {
-        mWrapAfterLastGlyph = false;
-        mCursorAtLastPrintedCell = false;
-        mVariationSelectorWideningCandidateCodePoint = -1;
-    }
-
-    private void setCursorRow(int row) {
+    void setCursorRow(int row) {
         mCursorRow = row;
         clearWrapAndCombiningState();
     }
 
-    private void setCursorCol(int col) {
+    void setCursorCol(int col) {
         mCursorCol = col;
         clearWrapAndCombiningState();
     }
@@ -4052,7 +936,7 @@ public final class TerminalEmulator implements TerminalRendererState {
      * Set the cursor column, relative to the left margin and limited to the margins if
      * {@link #DECSET_BIT_ORIGIN_MODE} is enabled. The cursor row is not changed.
      */
-    private void setCursorColRespectingOriginMode(int col) {
+    void setCursorColRespectingOriginMode(int col) {
         boolean originMode = isDecsetInternalBitSet(DECSET_BIT_ORIGIN_MODE);
         int effectiveLeftMargin = originMode ? mLeftMargin : 0;
         int effectiveRightMargin = originMode ? mRightMargin : mColumns;
@@ -4063,7 +947,7 @@ public final class TerminalEmulator implements TerminalRendererState {
      * Set the cursor row, relative to the top margin and limited to the margins if
      * {@link #DECSET_BIT_ORIGIN_MODE} is enabled. The cursor column is not changed.
      */
-    private void setCursorRowRespectingOriginMode(int row) {
+    void setCursorRowRespectingOriginMode(int row) {
         boolean originMode = isDecsetInternalBitSet(DECSET_BIT_ORIGIN_MODE);
         int effectiveTopMargin = originMode ? mTopMargin : 0;
         int effectiveBottomMargin = originMode ? mBottomMargin : mRows;
@@ -4071,7 +955,7 @@ public final class TerminalEmulator implements TerminalRendererState {
     }
 
     /** TODO: Better name, distinguished from {@link #setCursorPosition(int, int)} by not regarding origin mode. */
-    private void setCursorRowCol(int row, int col) {
+    void setCursorRowCol(int row, int col) {
         mCursorRow = Math.max(0, Math.min(row, mRows - 1));
         mCursorCol = Math.max(0, Math.min(col, mColumns - 1));
         clearWrapAndCombiningState();
@@ -4108,8 +992,7 @@ public final class TerminalEmulator implements TerminalRendererState {
         mTopMargin = mLeftMargin = 0;
         mBottomMargin = mRows;
         mRightMargin = mColumns;
-        clearWrapAndCombiningState();
-        mLastEmittedCodePoint = -1;
+        mTextWriter.reset();
         mForeColor = TextStyle.COLOR_INDEX_FOREGROUND;
         mBackColor = TextStyle.COLOR_INDEX_BACKGROUND;
         mEffect = 0;
@@ -4120,7 +1003,7 @@ public final class TerminalEmulator implements TerminalRendererState {
     }
 
     /** DECSTR restores terminal defaults without clearing the screen or custom tabs. */
-    private void softReset() {
+    void softReset() {
         mCurrentDecSetFlags &= ~(DECSET_BIT_ORIGIN_MODE | DECSET_BIT_LEFTRIGHT_MARGIN_MODE
             | DECSET_BIT_APPLICATION_CURSOR_KEYS | DECSET_BIT_APPLICATION_KEYPAD);
         setDecsetinternalBit(DECSET_BIT_AUTOWRAP, true);
@@ -4134,10 +1017,8 @@ public final class TerminalEmulator implements TerminalRendererState {
     public void reset() {
         mKittyKeyboardMain.reset();
         mKittyKeyboardAlt.reset();
-        mHyperlinkId = NO_HYPERLINK;
-        mArgIndex = 0;
-        mContinueSequence = false;
-        mEscapeState = ESC_NONE;
+        mHyperlinks.close();
+        mEscapeParser.resetEscapeState();
         setDefaultTabStops();
         mSynchronizedFrame = null;
         mCompletedFrameGeneration = mFrameGeneration;
@@ -4148,18 +1029,35 @@ public final class TerminalEmulator implements TerminalRendererState {
         mSavedStateAlt.reset();
         resetCursorAndRendition();
 
-        // XXX: Should we set terminal driver back to IUTF8 with termios?
-        mUtf8Decoder.reset();
-
-        clearTerminalControlArgs();
-        clearOscTypeVariables();
-        mITermImage = null;
-        clearApcTypeVariables();
-        mKittyPending = null;
+        mEscapeParser.resetControlStrings();
         mMainBuffer.resetKittyGraphics();
         mAltBuffer.resetKittyGraphics();
-        clearDiscardControlString();
-        clearDcsTypeVariables();
+        mEscapeParser.clearDcsTypeVariables();
+    }
+
+    void hardReset() {
+        reset();
+        mMainBuffer.clearTranscript();
+        blockClear(0, 0, mColumns, mRows);
+        mHyperlinks.reclaimAfterScreenReset();
+        setCursorPosition(0, 0);
+    }
+
+    /** Process one already-decoded Unicode code point. */
+    public void processCodePoint(int codePoint) {
+        mEscapeParser.processCodePoint(codePoint);
+    }
+
+    public void clearDcsTypeVariables() {
+        mEscapeParser.clearDcsTypeVariables();
+    }
+
+    public void clearApcTypeVariables() {
+        mEscapeParser.clearApcTypeVariables();
+    }
+
+    public void clearOscTypeVariables() {
+        mEscapeParser.clearOscTypeVariables();
     }
 
     public String getSelectedText(int x1, int y1, int x2, int y2) {
@@ -4172,12 +1070,21 @@ public final class TerminalEmulator implements TerminalRendererState {
     }
 
     /** Change the terminal session's title. */
-    private void setTitle(String newTitle) {
+    void setTitle(String newTitle) {
         String oldTitle = mTitle;
         mTitle = newTitle;
         if (!Objects.equals(oldTitle, newTitle)) {
             mSession.titleChanged(oldTitle, newTitle);
         }
+    }
+
+    void pushTitle() {
+        mTitleStack.push(mTitle);
+        if (mTitleStack.size() > 20) mTitleStack.remove(0);
+    }
+
+    void popTitle() {
+        if (!mTitleStack.isEmpty()) setTitle(mTitleStack.pop());
     }
 
     public boolean isBracketedPasteModeEnabled() {
@@ -4211,71 +1118,6 @@ public final class TerminalEmulator implements TerminalRendererState {
         }
         mSession.write(text);
         return true;
-    }
-
-    /** Immutable, visible-row-only presentation retained during one synchronized frame. */
-    private static final class CompletedScreenSnapshot implements TerminalRendererState {
-        private final int mRows;
-        private final int mColumns;
-        private final int mCursorRow;
-        private final int mCursorCol;
-        private final int mCursorStyle;
-        private final boolean mReverseVideo;
-        private final boolean mCursorEnabled;
-        private final boolean mCursorVisible;
-        private final TerminalBuffer mScreen;
-        private final int[] mPalette;
-        private final long mPaletteVersion;
-        private final String[] mHyperlinkUris;
-
-        CompletedScreenSnapshot(TerminalEmulator emulator) {
-            mRows = emulator.mRows;
-            mColumns = emulator.mColumns;
-            mCursorRow = emulator.mCursorRow;
-            mCursorCol = emulator.mCursorCol;
-            mCursorStyle = emulator.mCursorStyle;
-            mReverseVideo = emulator.isReverseVideo();
-            mCursorEnabled = emulator.isCursorEnabled();
-            mCursorVisible = emulator.shouldCursorBeVisible();
-            mScreen = emulator.mScreen.snapshotVisibleScreen();
-            mPalette = emulator.mColors.snapshotPalette();
-            mPaletteVersion = emulator.getPaletteVersion();
-            mHyperlinkUris = emulator.mHyperlinkUris;
-            emulator.mHyperlinkUrisShared = true;
-        }
-
-        @Override
-        public int getRows() { return mRows; }
-
-        @Override
-        public int getColumns() { return mColumns; }
-
-        @Override
-        public int getCursorRow() { return mCursorRow; }
-
-        @Override
-        public int getCursorCol() { return mCursorCol; }
-
-        @Override
-        public int getCursorStyle() { return mCursorStyle; }
-
-        @Override
-        public boolean isReverseVideo() { return mReverseVideo; }
-
-        @Override
-        public boolean isCursorEnabled() { return mCursorEnabled; }
-
-        @Override
-        public boolean shouldCursorBeVisible() { return mCursorVisible; }
-
-        @Override
-        public TerminalBuffer getScreen() { return mScreen; }
-
-        @Override
-        public int[] getPalette() { return mPalette; }
-
-        @Override
-        public long getPaletteVersion() { return mPaletteVersion; }
     }
 
     /** http://www.vt100.net/docs/vt510-rm/DECSC */

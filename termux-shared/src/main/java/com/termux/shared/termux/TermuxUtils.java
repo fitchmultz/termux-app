@@ -1,5 +1,6 @@
 package com.termux.shared.termux;
 
+import android.annotation.SuppressLint;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
@@ -154,6 +155,8 @@ public class TermuxUtils {
      */
     public static void sendTermuxOpenedBroadcast(@NonNull Context context) {
         Intent broadcast = new Intent(TermuxConstants.BROADCAST_TERMUX_OPENED);
+        // Termux targets SDK 28, so dynamically installed broadcast receivers remain visible.
+        @SuppressLint("QueryPermissionsNeeded")
         List<ResolveInfo> matches = context.getPackageManager().queryBroadcastReceivers(broadcast, 0);
 
         // send broadcast to registered Termux receivers

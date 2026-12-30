@@ -35,6 +35,8 @@ public class NotificationAPITest {
 
     private final Context context = RuntimeEnvironment.getApplication();
 
+    // Verifies legacy Notification.priority CLI mapping alongside channel importance.
+    @SuppressWarnings("deprecation")
     @Test public void notificationMapsPriorityFlagsAndActions() {
         Intent options = new Intent()
             .putExtra("id", "task-1")
@@ -91,6 +93,8 @@ public class NotificationAPITest {
         for (int i = 0; i < actions.size(); i++) assertAction(actions.get(i), media.actions[i].actionIntent);
     }
 
+    // Verifies legacy Notification alert fields and channel precedence clearing.
+    @SuppressWarnings("deprecation")
     @Test public void soundVibrationAndLightsKeepChannelPrecedence() {
         Intent options = new Intent().putExtra("led-color", "a1b2c3")
             .putExtra("led-on", 123).putExtra("led-off", 456)

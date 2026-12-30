@@ -1,6 +1,7 @@
 package com.termux.api.apis;
 
 import android.app.Application;
+import android.content.BroadcastReceiver;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
@@ -47,6 +48,10 @@ import static org.robolectric.Shadows.shadowOf;
     NfcApiTest.CommandIO.class, NfcApiTest.TagIO.class, NfcApiTest.NfcHardware.class
 })
 public class NfcApiTest {
+    // Foreground dispatch still delivers ACTION_TAG_DISCOVERED for unformatted tags.
+    @SuppressWarnings("deprecation")
+    private static final String ACTION_TAG_DISCOVERED = NfcAdapter.ACTION_TAG_DISCOVERED;
+
     private final Application app = RuntimeEnvironment.getApplication();
 
     @After public void reset() {
@@ -63,7 +68,7 @@ public class NfcApiTest {
             new ComponentName(app, NfcAPI.NfcActivity.class), 0);
         assertEquals(ActivityInfo.LAUNCH_SINGLE_TOP, activityInfo.launchMode);
         ShadowNfcAdapter adapter = enableNfc();
-        for (String action : List.of(NfcAdapter.ACTION_TAG_DISCOVERED,
+        for (String action : List.of(ACTION_TAG_DISCOVERED,
                 NfcAdapter.ACTION_NDEF_DISCOVERED, NfcAdapter.ACTION_TECH_DISCOVERED)) {
             try (var activity = activity(readRequest(action))) {
                 var pending = shadowOf(adapter.getIntent());
@@ -100,8 +105,8 @@ public class NfcApiTest {
     @Test public void overlappingActivitiesKeepTheirOwnCliSockets() {
         enableNfc();
         try (var first = activity(readRequest("first")); var second = activity(readRequest("second"))) {
-            second.newIntent(discovery(NfcAdapter.ACTION_TAG_DISCOVERED, NdefRecord.createTextRecord("en", "2")));
-            first.newIntent(discovery(NfcAdapter.ACTION_TAG_DISCOVERED, NdefRecord.createTextRecord("en", "1")));
+            second.newIntent(discovery(ACTION_TAG_DISCOVERED, NdefRecord.createTextRecord("en", "2")));
+            first.newIntent(discovery(ACTION_TAG_DISCOVERED, NdefRecord.createTextRecord("en", "1")));
             assertEquals(List.of("second", "first"), CommandIO.sockets);
         }
     }
@@ -111,7 +116,7 @@ public class NfcApiTest {
         try (var activity = activity(readRequest("previous"))) {
             activity.newIntent(readRequest("replacement"));
             activity.recreate();
-            activity.newIntent(discovery(NfcAdapter.ACTION_TAG_DISCOVERED, NdefRecord.createTextRecord("en", "replacement")));
+            activity.newIntent(discovery(ACTION_TAG_DISCOVERED, NdefRecord.createTextRecord("en", "replacement")));
             assertEquals(List.of("previous", "replacement"), CommandIO.sockets);
             assertEquals("Canceled", new JSONObject(CommandIO.outputs.getFirst()).getString("error"));
             assertEquals("replacement", new JSONObject(CommandIO.outputs.getLast()).getJSONObject("Record").getString("Payload"));
@@ -139,7 +144,7 @@ public class NfcApiTest {
         var other = new NdefRecord(NdefRecord.TNF_WELL_KNOWN, new byte[]{'x'}, null, new byte[]{'O', 'K'});
         var empty = new NdefRecord(NdefRecord.TNF_EMPTY, null, null, null);
         StringWriter output = new StringWriter();
-        new NfcAPI.NfcActivity().readNDEFTag(discovery(NfcAdapter.ACTION_TAG_DISCOVERED, utf16, other, empty),
+        new NfcAPI.NfcActivity().readNDEFTag(discovery(ACTION_TAG_DISCOVERED, utf16, other, empty),
             new JsonWriter(output));
         var records = new JSONObject(output.toString()).getJSONArray("Record");
         assertEquals("Fold 🌈", records.getJSONObject(0).getString("Payload"));
@@ -164,10 +169,10 @@ public class NfcApiTest {
     @Test public void malformedTextAndMissingNdefProduceCompleteErrorObjects() throws Exception {
         enableNfc();
         var malformed = new NdefRecord(NdefRecord.TNF_WELL_KNOWN, NdefRecord.RTD_TEXT, null, new byte[]{8, 'e'});
-        for (Intent tag : List.of(discovery(NfcAdapter.ACTION_TAG_DISCOVERED, malformed),
-                new Intent(NfcAdapter.ACTION_TAG_DISCOVERED),
-                new Intent(NfcAdapter.ACTION_TAG_DISCOVERED).putExtra(NfcAdapter.EXTRA_TAG, tag(null)),
-                new Intent(NfcAdapter.ACTION_TAG_DISCOVERED).putExtra(NfcAdapter.EXTRA_TAG,
+        for (Intent tag : List.of(discovery(ACTION_TAG_DISCOVERED, malformed),
+                new Intent(ACTION_TAG_DISCOVERED),
+                new Intent(ACTION_TAG_DISCOVERED).putExtra(NfcAdapter.EXTRA_TAG, tag(null)),
+                new Intent(ACTION_TAG_DISCOVERED).putExtra(NfcAdapter.EXTRA_TAG,
                     ShadowNfcAdapter.createMockTag()))) {
             try (var activity = activity(readRequest("invalid"))) {
                 activity.newIntent(tag);
@@ -182,7 +187,7 @@ public class NfcApiTest {
         for (Intent request : List.of(write, new Intent(write).putExtra("value", "a"),
                 new Intent(write).putExtra("value", "b"), new Intent(write).putExtra("value", "c"))) {
             var records = NdefRecord.createTextRecord("en", "tag");
-            Intent scanned = discovery(NfcAdapter.ACTION_TAG_DISCOVERED, records);
+            Intent scanned = discovery(ACTION_TAG_DISCOVERED, records);
             String value = request.getStringExtra("value");
             if ("a".equals(value)) scanned.removeExtra(NfcAdapter.EXTRA_TAG);
             if ("b".equals(value)) scanned.putExtra(NfcAdapter.EXTRA_TAG, tag(null, false, 128));
@@ -195,7 +200,7 @@ public class NfcApiTest {
         }
         TagIO.writeFails = true;
         try (var activity = activity(new Intent(write).putExtra("value", "accepted"))) {
-            activity.newIntent(discovery(NfcAdapter.ACTION_TAG_DISCOVERED, NdefRecord.createTextRecord("en", "tag")));
+            activity.newIntent(discovery(ACTION_TAG_DISCOVERED, NdefRecord.createTextRecord("en", "tag")));
             assertEquals(List.of("connect", "write", "close"), TagIO.events);
             assertTrue(new JSONObject(CommandIO.outputs.getLast()).has("error"));
         }
@@ -206,7 +211,7 @@ public class NfcApiTest {
         Intent request = readRequest("writer").putExtra("mode", "write")
             .putExtra("param", "text").putExtra("value", "Fold");
         try (var activity = activity(request)) {
-            activity.newIntent(discovery(NfcAdapter.ACTION_TAG_DISCOVERED, NdefRecord.createTextRecord("en", "old")));
+            activity.newIntent(discovery(ACTION_TAG_DISCOVERED, NdefRecord.createTextRecord("en", "old")));
         }
 
         assertEquals(List.of("connect", "write", "close"), TagIO.events);
@@ -344,12 +349,13 @@ public class NfcApiTest {
         static final List<String> sockets = new ArrayList<>();
         static final List<String> outputs = new ArrayList<>();
 
-        @Implementation protected static void returnData(Object context, Intent intent,
-                ResultReturner.ResultWriter writer) throws Exception {
+        @Implementation protected static void returnData(BroadcastReceiver receiver, Context context, Intent intent,
+                ResultReturner.ResultWriter writer, Runnable onFinished) throws Exception {
             StringWriter output = new StringWriter();
             writer.writeResult(new PrintWriter(output));
             sockets.add(intent.getStringExtra("socket_output"));
             outputs.add(output.toString());
+            if (onFinished != null) onFinished.run();
         }
     }
 }

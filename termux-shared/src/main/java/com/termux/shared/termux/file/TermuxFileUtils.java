@@ -1,5 +1,6 @@
 package com.termux.shared.termux.file;
 
+import android.annotation.SuppressLint;
 import static com.termux.shared.termux.TermuxConstants.TERMUX_PREFIX_DIR_PATH;
 
 import android.content.Context;
@@ -134,8 +135,10 @@ public class TermuxFileUtils {
             }
         }
 
-        if (isPathEqualOrUnder(canonicalPath, "/sdcard")) {
-            return "/sdcard";
+        // Keep the literal shell-visible storage root when canonical lookup leaves the alias intact.
+        @SuppressLint("SdCardPath") String legacyStorageAlias = "/sdcard";
+        if (isPathEqualOrUnder(canonicalPath, legacyStorageAlias)) {
+            return legacyStorageAlias;
         }
 
         return TermuxConstants.TERMUX_FILES_DIR_PATH;

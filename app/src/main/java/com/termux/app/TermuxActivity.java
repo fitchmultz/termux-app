@@ -11,7 +11,6 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.os.IBinder;
 import android.os.Parcel;
-import android.util.TypedValue;
 import android.view.ContextMenu;
 import android.view.ContextMenu.ContextMenuInfo;
 import android.view.Gravity;
@@ -19,15 +18,12 @@ import android.view.KeyEvent;
 import android.view.Menu;
 import android.view.MenuItem;
 import android.view.View;
-import android.view.ViewGroup;
 import android.view.ViewTreeObserver;
 import android.view.WindowManager;
 import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
 import android.widget.EditText;
-import android.widget.ImageButton;
 import android.widget.ListView;
-import android.widget.RelativeLayout;
 import android.widget.Toast;
 
 import com.termux.R;
@@ -39,28 +35,20 @@ import com.termux.app.terminal.TermuxTerminalSessionActivityClient;
 import com.termux.app.terminal.io.TermuxTerminalExtraKeys;
 import com.termux.shared.activities.ReportActivity;
 import com.termux.shared.activity.ActivityUtils;
-import com.termux.shared.activity.media.AppCompatActivityUtils;
 import com.termux.shared.android.PermissionUtils;
-import com.termux.shared.data.DataUtils;
 import com.termux.shared.termux.TermuxConstants;
 import com.termux.shared.termux.TermuxConstants.TERMUX_APP.TERMUX_ACTIVITY;
-import com.termux.app.activities.HelpActivity;
-import com.termux.app.activities.SettingsActivity;
 import com.termux.shared.termux.crash.TermuxCrashUtils;
 import com.termux.shared.termux.settings.preferences.TermuxAppSharedPreferences;
 import com.termux.app.terminal.TermuxSessionsListViewController;
-import com.termux.app.terminal.io.TerminalToolbarViewPager;
 import com.termux.app.terminal.TermuxTerminalViewClient;
 import com.termux.shared.termux.extrakeys.ExtraKeysView;
-import com.termux.shared.termux.interact.TextInputDialogUtils;
 import com.termux.shared.logger.Logger;
-import com.termux.shared.interact.ShareUtils;
 import com.termux.shared.termux.TermuxUtils;
 import com.termux.shared.termux.settings.properties.TerminalSessionDrawerPosition;
 import com.termux.shared.termux.settings.properties.TermuxAppSharedProperties;
 import com.termux.shared.termux.theme.TermuxThemeUtils;
 import com.termux.shared.theme.NightMode;
-import com.termux.shared.view.ViewUtils;
 import com.termux.terminal.TerminalSession;
 import com.termux.terminal.TerminalSessionClient;
 import com.termux.view.TerminalView;
@@ -76,8 +64,6 @@ import androidx.core.content.ContextCompat;
 import androidx.core.view.GravityCompat;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
-import androidx.core.view.WindowInsetsCompat;
-import androidx.core.view.WindowInsetsControllerCompat;
 import androidx.drawerlayout.widget.DrawerLayout;
 import androidx.viewpager.widget.ViewPager;
 
@@ -184,9 +170,7 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
     private String mConsumedLaunchIntent;
     private final ArrayList<Intent> mPendingSessionShortcuts = new ArrayList<>();
     private boolean mServiceBound;
-    private TerminalView mContextMenuTerminal;
-    private TerminalSession mContextMenuSession;
-    private String mContextMenuSelection;
+    private final TermuxActivityContextMenu mContextMenu = new TermuxActivityContextMenu(this);
     private ViewTreeObserver mAutofillObserver;
     private ViewTreeObserver.OnPreDrawListener mAutofillListener;
     /** This activity's bootstrap completion; the application owns the installation itself. */
@@ -212,26 +196,8 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
 
     private int mNavBarHeight;
 
-    private boolean mUseStackedTerminalToolbarTextInput;
-    private String mLegacyToolbarDraft;
+    private final TermuxActivityChrome mChrome = new TermuxActivityChrome(this);
 
-
-    private static final int CONTEXT_MENU_SELECT_URL_ID = 0;
-    private static final int CONTEXT_MENU_SHARE_TRANSCRIPT_ID = 1;
-    private static final int CONTEXT_MENU_SHARE_SELECTED_TEXT = 10;
-    private static final int CONTEXT_MENU_STAGE_EVIDENCE = 12;
-    private static final int CONTEXT_MENU_PASTE_ID = 13;
-    private static final int CONTEXT_MENU_AUTOFILL_USERNAME = 11;
-    private static final int CONTEXT_MENU_AUTOFILL_PASSWORD = 2;
-    private static final int CONTEXT_MENU_RESET_TERMINAL_ID = 3;
-    private static final int CONTEXT_MENU_KILL_PROCESS_ID = 4;
-    private static final int CONTEXT_MENU_TOGGLE_KEEP_SCREEN_ON = 6;
-    private static final int CONTEXT_MENU_HELP_ID = 7;
-    private static final int CONTEXT_MENU_SETTINGS_ID = 8;
-    private static final int CONTEXT_MENU_REPORT_ID = 9;
-
-    private static final String ARG_TERMINAL_TOOLBAR_TEXT_INPUT = "terminal_toolbar_text_input";
-    private static final String ARG_TERMINAL_TOOLBAR_TEXT_INPUT_VISIBLE = "terminal_toolbar_text_input_visible";
     private static final String ARG_CONSUMED_LAUNCH_INTENT = "consumed_launch_intent";
     private static final String ARG_PENDING_SESSION_SHORTCUTS = "pending_session_shortcuts";
     static final String EXTRA_INSPECT_SESSION = "com.termux.INSPECT_SESSION";
@@ -259,13 +225,13 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
             reloadProperties();
         }
 
-        setActivityTheme();
+        mChrome.setActivityTheme();
 
         super.onCreate(savedInstanceState);
 
         WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
         setContentView(R.layout.activity_termux);
-        configureSystemBars();
+        mChrome.configureSystemBars();
 
         // Load termux shared preferences
         // This will also fail if TermuxConstants.TERMUX_PACKAGE_NAME does not equal applicationId
@@ -276,7 +242,7 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
             return;
         }
 
-        setMargins();
+        mChrome.setMargins();
 
         TermuxActivityRootView root = findViewById(R.id.activity_termux_root_view);
         root.setActivity(this);
@@ -286,7 +252,7 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         mSavedWorkbench = savedInstanceState == null ? null : savedInstanceState.getBundle("workbench");
         setTermuxTerminalViewAndClients();
 
-        setTerminalToolbarView(savedInstanceState);
+        mChrome.setTerminalToolbarView(savedInstanceState);
         getOnBackPressedDispatcher().addCallback(this, mBackCallback);
         getDrawer().addDrawerListener(new DrawerLayout.SimpleDrawerListener() {
             @Override public void onDrawerOpened(@NonNull View drawer) { updateBackCallback(); }
@@ -310,11 +276,7 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
             getDrawer().closeDrawers();
             startActivity(new Intent(this, com.termux.app.activities.ExtraKeysActivity.class));
         });
-        setSettingsButtonView();
-
-        setNewSessionButtonView();
-
-        setToggleKeyboardView();
+        mChrome.bindDrawerButtons();
 
         for (TerminalView terminal : getTerminalViews()) registerForContextMenu(terminal);
 
@@ -401,7 +363,7 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         if (mTermuxTerminalViewClient != null)
             mTermuxTerminalViewClient.onResume();
 
-        if (mTermuxTerminalExtraKeys != null && !mTermuxTerminalExtraKeys.isLayoutCurrent()) reloadExtraKeys();
+        if (mTermuxTerminalExtraKeys != null && !mTermuxTerminalExtraKeys.isLayoutCurrent()) mChrome.reloadExtraKeys();
 
         // Check if a crash happened on last run of the app or if a plugin crashed and show a
         // notification with the crash details if it did
@@ -484,7 +446,7 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
 
         super.onSaveInstanceState(savedInstanceState);
         if (isInvalid()) return;
-        saveTerminalToolbarTextInput(savedInstanceState);
+        mChrome.saveTerminalToolbarTextInput(savedInstanceState);
         savedInstanceState.putBundle("workbench", saveWorkbench());
         if (mEvidenceDock != null) ((TermuxApplication) getApplication()).getEvidenceStore().flush();
         savedInstanceState.putString(ARG_CONSUMED_LAUNCH_INTENT, mConsumedLaunchIntent);
@@ -584,38 +546,6 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
 
 
 
-    private void setActivityTheme() {
-        // Update NightMode.APP_NIGHT_MODE
-        TermuxThemeUtils.setAppNightMode(mProperties.getNightMode());
-
-        // Set activity night mode. If NightMode.SYSTEM is set, then android will automatically
-        // trigger recreation of activity when uiMode/dark mode configuration is changed so that
-        // day or night theme takes affect.
-        AppCompatActivityUtils.setNightMode(this, NightMode.getAppNightMode().getName(), true);
-    }
-
-    private void configureSystemBars() {
-        WindowInsetsControllerCompat controller = WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView());
-        boolean light = !getResources().getConfiguration().isNightModeActive();
-        controller.setAppearanceLightStatusBars(light);
-        controller.setAppearanceLightNavigationBars(light);
-        if (mProperties.isUsingFullScreen()) {
-            controller.setSystemBarsBehavior(WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
-            controller.hide(WindowInsetsCompat.Type.systemBars());
-        } else {
-            controller.show(WindowInsetsCompat.Type.systemBars());
-        }
-    }
-
-    private void setMargins() {
-        RelativeLayout relativeLayout = findViewById(R.id.activity_termux_root_relative_layout);
-        int marginHorizontal = mProperties.getTerminalMarginHorizontal();
-        int marginVertical = mProperties.getTerminalMarginVertical();
-        ViewUtils.setLayoutMarginsInDp(relativeLayout, marginHorizontal, marginVertical, marginHorizontal, marginVertical);
-    }
-
-
-
     private void setTermuxTerminalViewAndClients() {
         // Set termux terminal view and session clients
         mTermuxTerminalSessionActivityClient = new TermuxTerminalSessionActivityClient(this);
@@ -668,132 +598,6 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         termuxSessionsListView.setOnItemLongClickListener(mTermuxSessionListViewController);
     }
 
-
-
-    private void setTerminalToolbarView(Bundle savedInstanceState) {
-        mTermuxTerminalExtraKeys = new TermuxTerminalExtraKeys(this, mTerminalView,
-            mTermuxTerminalViewClient, mTermuxTerminalSessionActivityClient);
-
-        final View terminalToolbarContainer = getTerminalToolbarContainer();
-        final ViewPager terminalToolbarViewPager = getTerminalToolbarViewPager();
-        if (mPreferences.shouldShowTerminalToolbar()) terminalToolbarContainer.setVisibility(View.VISIBLE);
-
-        mLegacyToolbarDraft = savedInstanceState == null ? null : savedInstanceState.getString(ARG_TERMINAL_TOOLBAR_TEXT_INPUT);
-        mUseStackedTerminalToolbarTextInput = mProperties.shouldShowTerminalToolbarTextInput();
-        setToolbarInputMode(mUseStackedTerminalToolbarTextInput && savedInstanceState != null &&
-            savedInstanceState.getBoolean(ARG_TERMINAL_TOOLBAR_TEXT_INPUT_VISIBLE));
-        setTerminalToolbarHeight();
-        terminalToolbarViewPager.addOnPageChangeListener(new TerminalToolbarViewPager.OnPageChangeListener(this, terminalToolbarViewPager));
-    }
-
-    private void setToolbarInputMode(boolean showStackedTextInput) {
-        ViewPager terminalToolbarViewPager = getTerminalToolbarViewPager();
-        View stackedTextInputRow = findViewById(R.id.terminal_toolbar_stacked_text_input_row);
-        stackedTextInputRow.setVisibility(showStackedTextInput ? View.VISIBLE : View.GONE);
-        getTerminalToolbarContainer().setVisibility(showStackedTextInput || mPreferences.shouldShowTerminalToolbar()
-            ? View.VISIBLE : View.GONE);
-        terminalToolbarViewPager.setAdapter(new TerminalToolbarViewPager.PageAdapter(
-            this, mUseStackedTerminalToolbarTextInput ? null : mLegacyToolbarDraft,
-            mUseStackedTerminalToolbarTextInput));
-    }
-
-    private void snapshotLegacyToolbarDraft() {
-        EditText legacy = findViewById(R.id.terminal_toolbar_text_input);
-        if (legacy != null) mLegacyToolbarDraft = legacy.getText().toString();
-    }
-
-    private void reloadExtraKeys() {
-        mTermuxTerminalExtraKeys = new TermuxTerminalExtraKeys(this, mTerminalView,
-            mTermuxTerminalViewClient, mTermuxTerminalSessionActivityClient);
-        if (mExtraKeysView != null) {
-            mExtraKeysView.setExtraKeysViewClient(mTermuxTerminalExtraKeys);
-            mExtraKeysView.setAdaptiveRows(mTermuxTerminalExtraKeys.isAdaptiveLayout());
-            mExtraKeysView.setButtonTextAllCaps(mProperties.shouldExtraKeysTextBeAllCaps());
-            mExtraKeysView.reload(mTermuxTerminalExtraKeys.getExtraKeysInfo());
-        }
-        setTerminalToolbarHeight();
-    }
-
-    private void setTerminalToolbarHeight() {
-        final TerminalToolbarViewPager terminalToolbarViewPager = (TerminalToolbarViewPager) getTerminalToolbarViewPager();
-        if (terminalToolbarViewPager == null || mTermuxTerminalExtraKeys == null) return;
-
-        float defaultHeight = getTerminalToolbarDefaultHeight();
-        int rowHeight = Math.max(Math.round(defaultHeight),
-            Math.round(defaultHeight * mProperties.getTerminalToolbarHeightScaleFactor()));
-        terminalToolbarViewPager.setRowHeight(rowHeight, mTermuxTerminalExtraKeys.getExtraKeysInfo() == null
-            ? 0 : mTermuxTerminalExtraKeys.getExtraKeysInfo().getMatrix().length);
-        ViewGroup.LayoutParams pagerLayoutParams = terminalToolbarViewPager.getLayoutParams();
-        int height = terminalToolbarViewPager.getExpandedHeight();
-        if (pagerLayoutParams.height != height) {
-            pagerLayoutParams.height = height;
-            terminalToolbarViewPager.setLayoutParams(pagerLayoutParams);
-        }
-
-    }
-
-    public void toggleTerminalToolbar() {
-        final View terminalToolbarContainer = getTerminalToolbarContainer();
-        if (terminalToolbarContainer == null) return;
-
-        final boolean showNow = mPreferences.toogleShowTerminalToolbar();
-        Logger.showToast(this, (showNow ? getString(R.string.msg_enabling_terminal_toolbar) : getString(R.string.msg_disabling_terminal_toolbar)), true);
-        terminalToolbarContainer.setVisibility(showNow ? View.VISIBLE : View.GONE);
-        if (!showNow) {
-            if (mEvidenceDock != null) mEvidenceDock.saveDraft();
-            View stackedTextInputRow = findViewById(R.id.terminal_toolbar_stacked_text_input_row);
-            if (stackedTextInputRow != null) stackedTextInputRow.setVisibility(View.GONE);
-            if (mTerminalView != null) mTerminalView.requestFocus();
-            updateBackCallback();
-        } else if (isTerminalToolbarTextInputViewSelected()) {
-            // Focus the text input view if just revealed.
-            EditText textInputView = getTerminalToolbarTextInputView();
-            if (textInputView != null) textInputView.requestFocus();
-        }
-    }
-
-    private void saveTerminalToolbarTextInput(Bundle savedInstanceState) {
-        if (savedInstanceState == null) return;
-
-        snapshotLegacyToolbarDraft();
-        if (mLegacyToolbarDraft != null) savedInstanceState.putString(ARG_TERMINAL_TOOLBAR_TEXT_INPUT, mLegacyToolbarDraft);
-        if (mUseStackedTerminalToolbarTextInput)
-            savedInstanceState.putBoolean(ARG_TERMINAL_TOOLBAR_TEXT_INPUT_VISIBLE,
-                isTerminalToolbarTextInputStackedVisible());
-    }
-
-
-
-    private void setSettingsButtonView() {
-        ImageButton settingsButton = findViewById(R.id.settings_button);
-        settingsButton.setOnClickListener(v -> {
-            ActivityUtils.startActivity(this, new Intent(this, SettingsActivity.class));
-        });
-    }
-
-    private void setNewSessionButtonView() {
-        View newSessionButton = findViewById(R.id.new_session_button);
-        newSessionButton.setOnClickListener(v -> mTermuxTerminalSessionActivityClient.addNewSession(false, null));
-        newSessionButton.setOnLongClickListener(v -> {
-            TextInputDialogUtils.textInput(TermuxActivity.this, R.string.title_create_named_session, null,
-                R.string.action_create_named_session_confirm, text -> mTermuxTerminalSessionActivityClient.addNewSession(false, text),
-                R.string.action_new_session_failsafe, text -> mTermuxTerminalSessionActivityClient.addNewSession(true, text),
-                -1, null, null);
-            return true;
-        });
-    }
-
-    private void setToggleKeyboardView() {
-        findViewById(R.id.toggle_keyboard_button).setOnClickListener(v -> {
-            mTermuxTerminalViewClient.onToggleSoftKeyboardRequest();
-            getDrawer().closeDrawers();
-        });
-
-        findViewById(R.id.toggle_keyboard_button).setOnLongClickListener(v -> {
-            toggleTerminalToolbar();
-            return true;
-        });
-    }
 
 
     private enum BackAction { DRAWER, DOCK, SELECTION, AUTOFILL, ESCAPE, SYSTEM }
@@ -901,32 +705,7 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
 
     @Override
     public void onCreateContextMenu(ContextMenu menu, View v, ContextMenuInfo menuInfo) {
-        mContextMenuTerminal = v instanceof TerminalView terminal ? terminal : mTerminalView;
-        mContextMenuSession = mContextMenuTerminal.getCurrentSession();
-        mContextMenuSelection = mContextMenuTerminal.getStoredSelectedText();
-        mTerminalPanes.activate(mContextMenuTerminal);
-        TerminalSession currentSession = mContextMenuSession;
-        if (currentSession == null) return;
-
-        boolean autoFillEnabled = mContextMenuTerminal.isAutoFillEnabled();
-
-        menu.add(Menu.NONE, CONTEXT_MENU_SELECT_URL_ID, Menu.NONE, R.string.action_select_url);
-        menu.add(Menu.NONE, CONTEXT_MENU_PASTE_ID, Menu.NONE, R.string.action_paste);
-        menu.add(Menu.NONE, CONTEXT_MENU_SHARE_TRANSCRIPT_ID, Menu.NONE, R.string.action_share_transcript);
-        if (!DataUtils.isNullOrEmpty(mContextMenuSelection)) {
-            menu.add(Menu.NONE, CONTEXT_MENU_SHARE_SELECTED_TEXT, Menu.NONE, R.string.action_share_selected_text);
-            menu.add(Menu.NONE, CONTEXT_MENU_STAGE_EVIDENCE, Menu.NONE, R.string.evidence_selection);
-        }
-        if (autoFillEnabled)
-            menu.add(Menu.NONE, CONTEXT_MENU_AUTOFILL_USERNAME, Menu.NONE, R.string.action_autofill_username);
-        if (autoFillEnabled)
-            menu.add(Menu.NONE, CONTEXT_MENU_AUTOFILL_PASSWORD, Menu.NONE, R.string.action_autofill_password);
-        menu.add(Menu.NONE, CONTEXT_MENU_RESET_TERMINAL_ID, Menu.NONE, R.string.action_reset_terminal);
-        menu.add(Menu.NONE, CONTEXT_MENU_KILL_PROCESS_ID, Menu.NONE, getResources().getString(R.string.action_kill_process, currentSession.getPid())).setEnabled(currentSession.isRunning());
-        menu.add(Menu.NONE, CONTEXT_MENU_TOGGLE_KEEP_SCREEN_ON, Menu.NONE, R.string.action_toggle_keep_screen_on).setCheckable(true).setChecked(mPreferences.shouldKeepScreenOn());
-        menu.add(Menu.NONE, CONTEXT_MENU_HELP_ID, Menu.NONE, R.string.action_open_help);
-        menu.add(Menu.NONE, CONTEXT_MENU_SETTINGS_ID, Menu.NONE, R.string.action_open_settings);
-        menu.add(Menu.NONE, CONTEXT_MENU_REPORT_ID, Menu.NONE, R.string.action_report_issue);
+        mContextMenu.populate(menu, v, mTerminalPanes);
     }
 
     /** Hook system menu to show context menu instead. */
@@ -938,89 +717,14 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
 
     @Override
     public boolean onContextItemSelected(MenuItem item) {
-        TerminalSession session = mContextMenuSession;
-
-        switch (item.getItemId()) {
-            case CONTEXT_MENU_SELECT_URL_ID:
-                if (activateContextMenuSession()) mTermuxTerminalViewClient.showUrlSelection();
-                return true;
-            case CONTEXT_MENU_PASTE_ID:
-                if (activateContextMenuSession()) mTermuxTerminalViewClient.doPaste();
-                return true;
-            case CONTEXT_MENU_SHARE_TRANSCRIPT_ID:
-                if (activateContextMenuSession()) mTermuxTerminalViewClient.shareSessionTranscript();
-                return true;
-            case CONTEXT_MENU_SHARE_SELECTED_TEXT:
-                if (!DataUtils.isNullOrEmpty(mContextMenuSelection))
-                    ShareUtils.shareText(this, getString(R.string.title_share_selected_text),
-                        mContextMenuSelection, getString(R.string.title_share_selected_text_with));
-                return true;
-            case CONTEXT_MENU_STAGE_EVIDENCE:
-                if (activateContextMenuSession()) mEvidenceDock.stageSelection(mContextMenuSelection);
-                return true;
-            case CONTEXT_MENU_AUTOFILL_USERNAME:
-                if (activateContextMenuSession()) {
-                    mTerminalView.requestAutoFillUsername();
-                    onAutofillRequested(mTerminalView);
-                }
-                return true;
-            case CONTEXT_MENU_AUTOFILL_PASSWORD:
-                if (activateContextMenuSession()) {
-                    mTerminalView.requestAutoFillPassword();
-                    onAutofillRequested(mTerminalView);
-                }
-                return true;
-            case CONTEXT_MENU_RESET_TERMINAL_ID:
-                onResetTerminalSession(session, mContextMenuTerminal);
-                return true;
-            case CONTEXT_MENU_KILL_PROCESS_ID:
-                if (session != null && session.isRunning()) mTermuxTerminalSessionActivityClient.confirmKillProcess(session);
-                return true;
-            case CONTEXT_MENU_TOGGLE_KEEP_SCREEN_ON:
-                toggleKeepScreenOn();
-                return true;
-            case CONTEXT_MENU_HELP_ID:
-                ActivityUtils.startActivity(this, new Intent(this, HelpActivity.class));
-                return true;
-            case CONTEXT_MENU_SETTINGS_ID:
-                ActivityUtils.startActivity(this, new Intent(this, SettingsActivity.class));
-                return true;
-            case CONTEXT_MENU_REPORT_ID:
-                if (activateContextMenuSession()) mTermuxTerminalViewClient.reportIssueFromTranscript();
-                return true;
-            default:
-                return super.onContextItemSelected(item);
-        }
+        return mContextMenu.select(item, mTerminalPanes, mEvidenceDock, this::onAutofillRequested,
+            this::toggleKeepScreenOn) || super.onContextItemSelected(item);
     }
 
     @Override
     public void onContextMenuClosed(Menu menu) {
         super.onContextMenuClosed(menu);
-        TerminalView terminal = mContextMenuTerminal;
-        mContextMenuTerminal = null;
-        mContextMenuSession = null;
-        mContextMenuSelection = null;
-        if (terminal != null) terminal.onContextMenuClosed(menu);
-    }
-
-    private boolean activateContextMenuSession() {
-        TerminalSession session = mContextMenuSession;
-        if (session == null) return false;
-        if (mContextMenuTerminal.getCurrentSession() == session) mTerminalPanes.activate(mContextMenuTerminal);
-        else if (mTermuxService != null && mTermuxService.getIndexOfSession(session) >= 0)
-            mTermuxTerminalSessionActivityClient.setCurrentSession(session);
-        return getCurrentSession() == session;
-    }
-
-    private void onResetTerminalSession(TerminalSession session, TerminalView terminal) {
-        if (session != null) {
-            session.reset();
-            showToast(getResources().getString(R.string.msg_terminal_reset), true);
-
-            // A reset re-enables the cursor after tput civis. Restart only the view showing
-            // the reset session, even if the active pane changed while the menu was open.
-            if (terminal.getCurrentSession() == session) terminal.setTerminalCursorBlinkerState(true, true);
-        }
+        mContextMenu.close(menu);
     }
 
     private void toggleKeepScreenOn() {
@@ -1050,11 +754,11 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
     public void onConfigurationChanged(@NonNull Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
         if (isInvalid()) return;
-        if (mProperties != null) setMargins();
+        if (mProperties != null) mChrome.setMargins();
         if (mExtraKeysView != null) {
             mExtraKeysView.refreshForConfiguration();
         }
-        setTerminalToolbarHeight();
+        mChrome.setTerminalToolbarHeight();
         if (mTerminalPanes != null) {
             mTerminalPanes.refreshForConfiguration();
         }
@@ -1091,75 +795,40 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
 
 
     public View getTerminalToolbarContainer() {
-        return findViewById(R.id.terminal_toolbar_container);
+        return mChrome.getTerminalToolbarContainer();
     }
 
     public ViewPager getTerminalToolbarViewPager() {
-        return (ViewPager) findViewById(R.id.terminal_toolbar_view_pager);
+        return mChrome.getTerminalToolbarViewPager();
     }
 
     public float getTerminalToolbarDefaultHeight() {
-        return TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 48f, getResources().getDisplayMetrics());
+        return mChrome.getTerminalToolbarDefaultHeight();
+    }
+
+    public void toggleTerminalToolbar() {
+        mChrome.toggleTerminalToolbar(mEvidenceDock);
     }
 
     public void toggleTerminalToolbarTextInput() {
-        View stackedTextInputRow = findViewById(R.id.terminal_toolbar_stacked_text_input_row);
-        if (stackedTextInputRow == null) return;
-
-        boolean showNow = stackedTextInputRow.getVisibility() != View.VISIBLE;
-        stackedTextInputRow.setVisibility(showNow ? View.VISIBLE : View.GONE);
-        getTerminalToolbarContainer().setVisibility(showNow || mPreferences.shouldShowTerminalToolbar()
-            ? View.VISIBLE : View.GONE);
-        if (showNow) {
-            if (mEvidenceDock != null) mEvidenceDock.setSession(getCurrentSession());
-            EditText textInputView = findViewById(R.id.terminal_toolbar_stacked_text_input);
-            if (textInputView != null) textInputView.requestFocus();
-        } else {
-            if (mEvidenceDock != null) mEvidenceDock.saveDraft();
-            if (mTerminalView != null) mTerminalView.requestFocus();
-        }
-        updateBackCallback();
-    }
-
-    private boolean isTerminalToolbarTextInputStackedVisible() {
-        return isEvidenceDockVisible();
+        mChrome.toggleTerminalToolbarTextInput(mEvidenceDock);
     }
 
     public boolean isEvidenceDockVisible() {
-        View container = getTerminalToolbarContainer();
-        View stackedTextInputRow = findViewById(R.id.terminal_toolbar_stacked_text_input_row);
-        return container != null && container.getVisibility() == View.VISIBLE &&
-            stackedTextInputRow != null &&
-            stackedTextInputRow.getVisibility() == View.VISIBLE;
+        return mChrome.isEvidenceDockVisible();
+    }
+
+    public boolean isTerminalViewSelected() {
+        return mChrome.isTerminalViewSelected();
+    }
+
+    public boolean isTerminalToolbarTextInputViewSelected() {
+        return mChrome.isTerminalToolbarTextInputViewSelected();
     }
 
     public EditText getFocusedComposeEditor() {
         return mEvidenceDock == null ? null : mEvidenceDock.focusedEditor();
     }
-
-    private EditText getTerminalToolbarTextInputView() {
-        if (mUseStackedTerminalToolbarTextInput || isTerminalToolbarTextInputStackedVisible())
-            return findViewById(R.id.terminal_toolbar_stacked_text_input);
-        return findViewById(R.id.terminal_toolbar_text_input);
-    }
-
-    public boolean isTerminalViewSelected() {
-        if (getTerminalToolbarViewPager() == null) return true;
-        if (isTerminalToolbarTextInputStackedVisible()) {
-            EditText textInputView = getTerminalToolbarTextInputView();
-            return textInputView == null || !textInputView.hasFocus();
-        }
-        return getTerminalToolbarViewPager().getCurrentItem() == 0;
-    }
-
-    public boolean isTerminalToolbarTextInputViewSelected() {
-        if (isTerminalToolbarTextInputStackedVisible()) {
-            EditText textInputView = getTerminalToolbarTextInputView();
-            return textInputView != null && textInputView.hasFocus();
-        }
-        return getTerminalToolbarViewPager().getCurrentItem() == 1;
-    }
-
 
     public void termuxSessionListNotifyUpdated() {
         if (mTermuxSessionListViewController != null) mTermuxSessionListViewController.notifyDataSetChanged();
@@ -1169,6 +838,16 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
 
     public boolean isVisible() {
         return mLifecycle == Lifecycle.STARTED;
+    }
+
+    /** Package-private for tests. */
+    void markStartedForTest() {
+        mLifecycle = Lifecycle.STARTED;
+    }
+
+    /** Package-private for tests. */
+    void markCreatedForTest() {
+        mLifecycle = Lifecycle.CREATED;
     }
 
     public boolean isOnResumeAfterOnCreate() {
@@ -1192,7 +871,7 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
     public TerminalView[] getTerminalViews() { return mTerminalPanes.getTerminals(); }
 
     public View getTerminalInputView() {
-        EditText input = getTerminalToolbarTextInputView();
+        EditText input = mChrome.getTerminalToolbarTextInputView();
         return input != null && input.hasFocus() ? input : getTerminalView();
     }
 
@@ -1361,6 +1040,8 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         unregisterReceiver(mTermuxActivityBroadcastReceiver);
     }
 
+    // Old reload-style broadcasts can still request storage setup using this extra.
+    @SuppressWarnings("deprecation")
     private void fixTermuxActivityBroadcastReceiverIntent(Intent intent) {
         if (intent == null) return;
 
@@ -1401,25 +1082,17 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
     private void reloadActivityStyling(boolean recreateActivity) {
         if (mProperties != null) {
             reloadProperties();
-            boolean useStackedInput = mProperties.shouldShowTerminalToolbarTextInput();
-            if (!recreateActivity && useStackedInput != mUseStackedTerminalToolbarTextInput) {
-                snapshotLegacyToolbarDraft();
-                mEvidenceDock.saveDraft();
-                boolean inputOpen = isEvidenceDockVisible() || getTerminalToolbarViewPager().getCurrentItem() == 1;
-                mUseStackedTerminalToolbarTextInput = useStackedInput;
-                setToolbarInputMode(useStackedInput && inputOpen);
-                if (!useStackedInput && inputOpen) mTerminalView.requestFocus();
-            }
+            mChrome.reloadToolbarInputMode(recreateActivity, mEvidenceDock);
             updateBackCallback();
-            configureSystemBars();
-            reloadExtraKeys();
+            mChrome.configureSystemBars();
+            mChrome.reloadExtraKeys();
 
             // Update NightMode.APP_NIGHT_MODE
             TermuxThemeUtils.setAppNightMode(mProperties.getNightMode());
         }
 
-        setMargins();
-        setTerminalToolbarHeight();
+        mChrome.setMargins();
+        mChrome.setTerminalToolbarHeight();
 
         FileReceiverActivity.updateFileReceiverActivityComponentsState(this);
 

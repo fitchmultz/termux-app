@@ -2,7 +2,6 @@ package com.termux.api.apis;
 
 import android.app.Activity;
 import android.app.AlertDialog;
-import android.app.IntentService;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
@@ -28,21 +27,20 @@ public class SpeechToTextAPI {
 
     private static final String LOG_TAG = "SpeechToTextAPI";
 
-    public static class SpeechToTextService extends IntentService {
+    public static class SpeechToTextService extends SerialApiService {
         private static final String LOG_TAG = "SpeechToTextService";
         private static final long RECOGNITION_TIMEOUT_NANOS = TimeUnit.MINUTES.toNanos(2);
 
         private final Handler mainHandler = new Handler(Looper.getMainLooper());
-        // Main-thread state. Only the result queue is shared with the IntentService worker.
+        // Main-thread state. Only the result queue is shared with the service worker.
         private Recognition activeRecognition;
-        private boolean destroyed;
 
         public SpeechToTextService() {
-            super(SpeechToTextService.class.getSimpleName());
+            super(LOG_TAG);
         }
 
         private void startRecognition(Recognition recognition) {
-            if (destroyed) {
+            if (isDestroyed()) {
                 recognition.finish();
                 return;
             }
@@ -82,13 +80,13 @@ public class SpeechToTextAPI {
             }
         }
 
-        @Override public void onDestroy() {
-            destroyed = true;
+        @Override
+        protected void onBeforeShutdown() {
             if (activeRecognition != null) stopRecognition(activeRecognition);
-            super.onDestroy();
         }
 
-        @Override protected void onHandleIntent(Intent intent) {
+        @Override
+        protected void onHandleIntent(Intent intent) {
             Logger.logDebug(LOG_TAG, "onHandleIntent:\n" + IntentUtils.getIntentString(intent));
 
             ResultReturner.returnData(this, intent, new ResultReturner.WithInput() {

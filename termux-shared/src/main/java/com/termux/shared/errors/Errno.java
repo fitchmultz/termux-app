@@ -12,7 +12,7 @@ import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 
 /** The {@link Class} that defines error messages and codes. */
-public class Errno {
+public final class Errno {
 
     private static final ConcurrentHashMap<String, Errno> map = new ConcurrentHashMap<>();
 

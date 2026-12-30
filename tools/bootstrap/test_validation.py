@@ -1,5 +1,7 @@
 """Exercise bootstrap validation with real archive bytes and controlled input races."""
 
+from __future__ import annotations
+
 import argparse
 import hashlib
 import io
@@ -12,11 +14,32 @@ import tempfile
 import unittest
 import zipfile
 from compression.zstd import ZstdError
+from dataclasses import replace
 from pathlib import Path
+from types import MappingProxyType
 from typing import ClassVar
 from unittest import mock
 
 import bootstrap as b
+import bootstrap_metadata as bm
+import bootstrap_verify as bv
+
+
+def _run_bootstrap_verify(output: Path, lock: Path) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(  # noqa: S603 -- invokes local bootstrap.py verify on temp test fixture
+        [
+            sys.executable,
+            str(bm.HERE / "bootstrap.py"),
+            "verify",
+            "--output",
+            str(output),
+            "--lock",
+            str(lock),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
 
 
 class WorkspaceTest(unittest.TestCase):
@@ -40,11 +63,14 @@ class RefreshTests(WorkspaceTest):
         )
         self.release = self.work / "InRelease"
         self.index = self.work / "Packages"
-        self.profile = mock.patch.dict(
-            b.PROFILE,
-            base_packages=["fixture"],
-            additional_packages=[],
-            supplemental_packages=[],
+        self.test_profile = replace(
+            bm.default_profile(),
+            base_packages=("fixture",),
+            additional_packages=(),
+            supplemental_packages=(),
+        )
+        self.profile = mock.patch.object(
+            bm, "default_profile", return_value=self.test_profile
         )
         self.profile.start()
         self.addCleanup(self.profile.stop)
@@ -67,7 +93,7 @@ class RefreshTests(WorkspaceTest):
 
     def gpg(self, command, **kwargs):
         return subprocess.CompletedProcess(
-            command, 0, stdout=f"[GNUPG:] VALIDSIG {b.PROFILE['signer']} 0\n"
+            command, 0, stdout=f"[GNUPG:] VALIDSIG {self.test_profile.signer} 0\n"
         )
 
     def test_refresh_only_publishes_the_inrelease_bytes_seen_by_gpgv(self):
@@ -81,7 +107,7 @@ class RefreshTests(WorkspaceTest):
             self.release.write_bytes(self.signed.replace(b"today", b"forged"))
             return self.gpg(command, **kwargs)
 
-        with mock.patch.object(b.subprocess, "run", side_effect=replace_release):
+        with mock.patch.object(subprocess, "run", side_effect=replace_release):
             b.refresh(self.args)
         lock = json.loads(self.args.lock.read_bytes())
         self.assertEqual(lock["provenance"]["date"], "today")
@@ -115,7 +141,7 @@ class RefreshTests(WorkspaceTest):
             return stream
 
         with (
-            mock.patch.object(b.subprocess, "run", side_effect=self.gpg),
+            mock.patch.object(subprocess, "run", side_effect=self.gpg),
             mock.patch.object(
                 Path, "open", autospec=True, side_effect=replace_after_open
             ),
@@ -154,7 +180,7 @@ class RefreshTests(WorkspaceTest):
             with self.subTest(error=expected):
                 self.prepare(index, mutate)
                 with (
-                    mock.patch.object(b.subprocess, "run", side_effect=self.gpg),
+                    mock.patch.object(subprocess, "run", side_effect=self.gpg),
                     self.assertRaisesRegex(ValueError, expected),
                 ):
                     b.refresh(self.args)
@@ -165,7 +191,7 @@ class DebValidationTests(WorkspaceTest):
     record: ClassVar = {"Package": "fixture", "Version": "1", "Architecture": "all"}
 
     def deb(self, *, entries=(), control_extra=""):
-        (self.work / "debian-binary").write_text("2.0\n")
+        (self.work / "debian-binary").write_text("2.0\n", encoding="utf-8")
         with tarfile.open(self.work / "control.tar.gz", "w:gz") as archive:
             data = (
                 "Package: fixture\nVersion: 1\nArchitecture: all\n" + control_extra
@@ -175,14 +201,21 @@ class DebValidationTests(WorkspaceTest):
             archive.addfile(control, io.BytesIO(data))
         with tarfile.open(self.work / "data.tar.gz", "w:gz") as archive:
             for name, kind, target in entries:
-                member = tarfile.TarInfo("." + b.PREFIX + name)
+                member = tarfile.TarInfo("." + bm.PREFIX + name)
                 member.type = kind
                 member.linkname = target
                 archive.addfile(member)
         deb = self.work / "fixture.deb"
         deb.unlink(missing_ok=True)
         subprocess.run(
-            ["ar", "rcS", deb.name, "debian-binary", "control.tar.gz", "data.tar.gz"],
+            [
+                "ar",
+                "rcS",
+                "fixture.deb",
+                "debian-binary",
+                "control.tar.gz",
+                "data.tar.gz",
+            ],
             cwd=self.work,
             check=True,
         )
@@ -191,15 +224,15 @@ class DebValidationTests(WorkspaceTest):
     def test_deb_symlink_targets_and_cycles_checked_before_extraction(self):
         safe = [
             ("bin/relative", tarfile.SYMTYPE, "../share/actual"),
-            ("bin/absolute", tarfile.SYMTYPE, b.PREFIX + "bin/relative"),
+            ("bin/absolute", tarfile.SYMTYPE, bm.PREFIX + "bin/relative"),
             ("share/actual", tarfile.REGTYPE, ""),
         ]
-        result = b.check_debs([self.record], [self.deb(entries=safe)])
+        result = bv.check_debs([self.record], [self.deb(entries=safe)])
         self.assertCountEqual(
             result,
             [
                 "../share/actual←./bin/relative",
-                b.PREFIX + "bin/relative←./bin/absolute",
+                bm.PREFIX + "bin/relative←./bin/absolute",
             ],
         )
         for target in ("/etc/passwd", "../../../../etc/passwd", "..", "bin/../loop"):
@@ -208,25 +241,25 @@ class DebValidationTests(WorkspaceTest):
                 with self.assertRaisesRegex(
                     ValueError, "Symlink (outside prefix|cycle)"
                 ):
-                    b.check_debs([self.record], [deb])
+                    bv.check_debs([self.record], [deb])
 
     def test_deb_hardlink_cannot_follow_target_parent_even_if_target_is_unlisted(self):
         deb = self.deb(
             entries=[
                 ("share/alias", tarfile.SYMTYPE, "real"),
                 ("share/real/file", tarfile.REGTYPE, ""),
-                ("bin/hardlink", tarfile.LNKTYPE, "." + b.PREFIX + "share/alias/file"),
+                ("bin/hardlink", tarfile.LNKTYPE, "." + bm.PREFIX + "share/alias/file"),
             ]
         )
         with self.assertRaisesRegex(
             ValueError, "Hardlink target would traverse a symlink"
         ):
-            b.check_debs([self.record], [deb])
+            bv.check_debs([self.record], [deb])
 
     def test_conflicts_and_breaks_in_deb_must_match_lock(self):
         deb = self.deb(control_extra="Conflicts: obsolete\nBreaks: old (<< 1)\n")
         record = {**self.record, "Conflicts": "obsolete", "Breaks": "old (<< 1)"}
-        b.check_debs([record], [deb])
+        bv.check_debs([record], [deb])
         for field in ("Conflicts", "Breaks"):
             with (
                 self.subTest(field=field),
@@ -234,7 +267,7 @@ class DebValidationTests(WorkspaceTest):
                     ValueError, f"metadata mismatch: fixture {field}"
                 ),
             ):
-                b.check_debs([{**record, field: "changed"}], [deb])
+                bv.check_debs([{**record, field: "changed"}], [deb])
 
 
 def valid_elf():
@@ -255,7 +288,7 @@ def valid_elf():
 class ElfValidationTests(unittest.TestCase):
     def test_elf_checks_bounds_and_section_types_before_reading(self):
         valid = valid_elf()
-        self.assertEqual(b.elf_contract(bytes(valid), "fixture"), (["libc.so"], [24]))
+        self.assertEqual(bv.elf_contract(bytes(valid), "fixture"), (["libc.so"], [24]))
         for name, fmt, offset, value, error in (
             ("section table", "Q", 40, 385, "section table"),
             ("dynamic offset", "Q", 128 + 24, 380, "dynamic section"),
@@ -273,39 +306,46 @@ class ElfValidationTests(unittest.TestCase):
                 malformed = bytearray(valid)
                 struct.pack_into("<" + fmt, malformed, offset, value)
                 with self.assertRaisesRegex(ValueError, error):
-                    b.elf_contract(bytes(malformed), "fixture")
+                    bv.elf_contract(bytes(malformed), "fixture")
         for size in (4, 63):
             with (
                 self.subTest(size=size),
                 self.assertRaisesRegex(ValueError, "Truncated ELF header"),
             ):
-                b.elf_contract(bytes(valid[:size]), "fixture")
+                bv.elf_contract(bytes(valid[:size]), "fixture")
 
 
 class PayloadValidationTests(WorkspaceTest):
     def setUp(self):
         super().setUp()
-        profile = mock.patch.dict(
-            b.PROFILE,
-            base_packages=["fixture"],
-            additional_packages=[],
-            supplemental_packages=[],
-            commands=[],
+        self.test_profile = replace(
+            bm.default_profile(),
+            base_packages=("fixture",),
+            additional_packages=(),
+            supplemental_packages=(),
+            commands=(),
+        )
+        profile = mock.patch.object(
+            bm, "default_profile", return_value=self.test_profile
         )
         profile.start()
         self.addCleanup(profile.stop)
-        self.lock: b.LockData = {
-            "schema": 1,
-            "profile_sha256": "0" * 64,
-            "provenance": {
-                "repository": b.PROFILE["repository"],
-                "date": "today",
-                "signer": b.PROFILE["signer"],
-                "inrelease_sha256": "0" * 64,
-                "index_sha256": "0" * 64,
-            },
-            "packages": [{"Package": "fixture", "Version": "1", "Architecture": "all"}],
-        }
+        self.lock = bm.LockData(
+            schema=1,
+            profile_sha256="0" * 64,
+            provenance=bm.LockProvenance(
+                repository=self.test_profile.repository,
+                date="today",
+                signer=self.test_profile.signer,
+                inrelease_sha256="0" * 64,
+                index_sha256="0" * 64,
+            ),
+            packages=(
+                MappingProxyType(
+                    {"Package": "fixture", "Version": "1", "Architecture": "all"}
+                ),
+            ),
+        )
         self.list_file = "var/lib/dpkg/info/fixture.list"
         self.sums_file = "var/lib/dpkg/info/fixture.md5sums"
         self.status_file = "var/lib/dpkg/status"
@@ -316,19 +356,19 @@ class PayloadValidationTests(WorkspaceTest):
             "var/service/sshd/down": b"",
             "var/service/ssh-agent/down": b"",
             "var/lib/dpkg/info/fixture.conffiles": (
-                b.PREFIX + "var/service/sshd/down\n"
+                bm.PREFIX + "var/service/sshd/down\n"
             ).encode(),
             self.status_file: b"Package: fixture\nVersion: 1\nArchitecture: all\nStatus: install ok installed\n",
         }
         paths = ["bin/lsof", "var/service/sshd/down", "var/service/ssh-agent/down"]
         self.entries[self.list_file] = (
             "/.\n/data/data/\n"
-            + b.PREFIX
+            + bm.PREFIX
             + "\n"
-            + "".join(b.PREFIX + path + "\n" for path in paths)
+            + "".join(bm.PREFIX + path + "\n" for path in paths)
         ).encode()
         self.entries[self.sums_file] = "".join(
-            f"{hashlib.md5(self.entries[path], usedforsecurity=False).hexdigest()}  {b.PREFIX.lstrip('/')}{path}\n"
+            f"{hashlib.md5(self.entries[path], usedforsecurity=False).hexdigest()}  {bm.PREFIX.lstrip('/')}{path}\n"
             for path in paths
         ).encode()
         self.output = self.work / "output.zip"
@@ -340,12 +380,12 @@ class PayloadValidationTests(WorkspaceTest):
                 if name == "bin/lsof":
                     info.external_attr = 0o100700 << 16
                 archive.writestr(info, data)
-        b.verify_payload(self.output, self.lock)
+        bv.verify_payload(self.output, self.lock)
 
     def test_all_payload_symlinks_checked_including_unreferenced_links(self):
         safe = (
             "share←./alias\n../alias/item←./bin/relative\n"
-            + b.PREFIX
+            + bm.PREFIX
             + "alias/item←./bin/absolute\n"
         )
         self.verify(
@@ -354,7 +394,7 @@ class PayloadValidationTests(WorkspaceTest):
                 "SYMLINKS.txt": safe.encode(),
                 self.list_file: self.entries[self.list_file]
                 + "".join(
-                    f"{b.PREFIX}{name}\n"
+                    f"{bm.PREFIX}{name}\n"
                     for name in ("alias", "bin/relative", "bin/absolute")
                 ).encode(),
             }
@@ -419,14 +459,14 @@ class PayloadValidationTests(WorkspaceTest):
         entries = {**self.entries, "SYMLINKS.txt": "bin/lsof←./unlisted\n".encode()}
         with self.assertRaisesRegex(ValueError, "Unowned payload file: unlisted"):
             self.verify(entries)
-        entries[self.list_file] += (b.PREFIX + "unlisted\n").encode()
+        entries[self.list_file] += (bm.PREFIX + "unlisted\n").encode()
         self.verify(entries)
 
     def test_file_lists_cannot_reference_outside_prefix(self):
         for path in (
             "/etc/passwd",
             "/data/misc/",
-            b.PREFIX + "../outside",
+            bm.PREFIX + "../outside",
             "/../",
             ".",
             "////",
@@ -479,33 +519,19 @@ class ArchiveValidationTests(WorkspaceTest):
 
     def pinned_lock(self, output):
         path = self.work / "bootstrap.lock.json"
-        original = b.HERE / path.name
+        original = bm.HERE / path.name
         path.with_suffix(".InRelease").write_bytes(
             original.with_suffix(".InRelease").read_bytes()
         )
-        lock = b.load_lock(original)
-        lock["archive_sha256"] = b.sha(output)
-        path.write_text(json.dumps(lock))
+        lock = replace(bm.load_lock(original), archive_sha256=bm.sha(output))
+        path.write_text(json.dumps(lock.to_dict()), encoding="utf-8")
         return path
 
     def test_malformed_archive_cli_reports_clean_diagnostic(self):
         output = self.work / "invalid.zip"
         with zipfile.ZipFile(output, "w"):
             pass
-        result = subprocess.run(
-            [
-                sys.executable,
-                b.__file__,
-                "verify",
-                "--output",
-                output,
-                "--lock",
-                self.pinned_lock(output),
-            ],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        result = _run_bootstrap_verify(output, self.pinned_lock(output))
         self.assertEqual(result.returncode, 1)
         self.assertEqual(
             result.stderr, "bootstrap: Missing ZIP file: EXECUTABLES.txt\n"
@@ -527,7 +553,7 @@ class ArchiveValidationTests(WorkspaceTest):
             reuse_verified=True,
         )
         with self.assertRaisesRegex(RuntimeError, "encrypted"):
-            b.verify(output, b.load_lock(args.lock))
+            bv.verify(output, bm.load_lock(args.lock))
         with self.assertRaisesRegex(ValueError, "Missing offline input"):
             b.build(args)
         self.assertEqual(output.read_bytes(), bytes(data))
@@ -543,7 +569,7 @@ class ArchiveValidationTests(WorkspaceTest):
         output.write_bytes(data)
         lock = self.pinned_lock(output)
         with self.assertRaises(ZstdError):
-            b.verify(output, b.load_lock(lock))
+            bv.verify(output, bm.load_lock(lock))
         args = argparse.Namespace(
             lock=lock,
             output=output,
@@ -554,12 +580,7 @@ class ArchiveValidationTests(WorkspaceTest):
         with self.assertRaisesRegex(ValueError, "Missing offline input"):
             b.build(args)
         self.assertEqual(output.read_bytes(), bytes(data))
-        result = subprocess.run(
-            [sys.executable, b.__file__, "verify", "--output", output, "--lock", lock],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        result = _run_bootstrap_verify(output, lock)
         self.assertEqual(result.returncode, 1)
         self.assertTrue(result.stderr.startswith("bootstrap: "), result.stderr)
         self.assertNotIn("Traceback", result.stderr)

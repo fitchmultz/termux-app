@@ -8,7 +8,6 @@ import android.content.pm.PackageManager;
 import android.location.Location;
 import android.location.LocationListener;
 import android.location.LocationManager;
-import android.os.Build;
 import android.os.Bundle;
 import android.os.CancellationSignal;
 import android.os.Handler;
@@ -113,6 +112,11 @@ public class LocationAPI {
             ResultReturner.returnData(this, intent, new ResultJsonWriter() {
                 @Override
                 public void writeJson(JsonWriter out) throws Exception {
+                    if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)
+                            != PackageManager.PERMISSION_GRANTED) {
+                        writeError(out, "Location permission not granted");
+                        return;
+                    }
                     writeLocationResult(out, intent);
                 }
             }, this::finishRequest);
@@ -164,7 +168,7 @@ public class LocationAPI {
         @RequiresPermission(Manifest.permission.ACCESS_FINE_LOCATION)
         private void monitorLocation(JsonWriter out, LocationManager manager, String provider, String request) throws IOException {
             LocationMonitorStore monitor = new LocationMonitorStore(createLocationThread(),
-                REQUEST_ONCE.equals(request) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R);
+                REQUEST_ONCE.equals(request));
             LocationListener listener = location -> {
                 synchronized (out) {
                     if (monitor.finished || (REQUEST_ONCE.equals(request) && monitor.responseReceived)) {
@@ -207,8 +211,6 @@ public class LocationAPI {
                 try {
                     if (monitor.signal != null) {
                         manager.getCurrentLocation(provider, monitor.signal, handler::post, listener::onLocationChanged);
-                    } else if (REQUEST_ONCE.equals(request)) {
-                        manager.requestSingleUpdate(provider, listener, handler.getLooper());
                     } else {
                         manager.requestLocationUpdates(provider, 5000, 1.f, listener, handler.getLooper());
                     }

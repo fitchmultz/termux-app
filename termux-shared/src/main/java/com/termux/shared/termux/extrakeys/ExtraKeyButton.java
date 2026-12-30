@@ -11,7 +11,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.stream.Collectors;
 
-public class ExtraKeyButton {
+public final class ExtraKeyButton {
 
     /** The key name for the name of the extra key if using a dict to define the extra key. {key: name, ...} */
     public static final String KEY_KEY_NAME = "key";

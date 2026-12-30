@@ -61,7 +61,7 @@ public class TermuxServicePendingTest {
     }
 
     private int results() {
-        return Shadows.shadowOf((Application) service.getApplication()).getBroadcastIntents().size();
+        return Shadows.shadowOf(service.getApplication()).getBroadcastIntents().size();
     }
 
     private Intent request(ExecutionCommand.Runner runner) {
@@ -150,7 +150,7 @@ public class TermuxServicePendingTest {
         service.onStartCommand(new Intent(), 0, 1);
         Path file = service.getCacheDir().toPath().resolve("result.txt");
         Files.writeString(file, "previous");
-        Executor writer = ReflectionHelpers.getStaticField(TermuxService.class, "RESULT_WRITER");
+        Executor writer = ReflectionHelpers.getStaticField(TermuxServiceResults.class, "RESULT_WRITER");
         CompletableFuture<Void> release = new CompletableFuture<>();
         writer.execute(release::join);
         try {
@@ -171,7 +171,7 @@ public class TermuxServicePendingTest {
             pending.resultConfig.resultFileErrorFormat = "cancelled";
             manager.trackPending(pending);
             service.onStartCommand(new Intent(TERMUX_SERVICE.ACTION_STOP_SERVICE), 0, 2);
-            assertEquals(4, (int) ReflectionHelpers.getField(service, "mPendingFileResults"));
+            assertEquals(4, results(service).pendingFileResults());
             assertEquals(0, results());
             assertEquals("previous", Files.readString(file));
             assertFalse(Shadows.shadowOf(service).isStoppedBySelf());
@@ -313,7 +313,7 @@ public class TermuxServicePendingTest {
     @Test public void notificationExitReleasesBothLocksBeforeTheActivityUnbinds() throws Exception {
         service.onBind(new Intent());
         var power = service.getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "test");
-        var wifi = service.getSystemService(WifiManager.class).createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "test");
+        var wifi = service.getSystemService(WifiManager.class).createWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "test");
         power.acquire();
         wifi.acquire();
         Class<?> type = Class.forName(TermuxService.class.getName() + "$WakeLocks");
@@ -392,11 +392,11 @@ public class TermuxServicePendingTest {
         injectDelivery(command, () -> next.complete(Thread.currentThread()));
         assertSame(next.get(5, TimeUnit.SECONDS), failure.get());
         drainResultWriter();
-        assertEquals(0, (int) ReflectionHelpers.getField(service, "mPendingFileResults"));
+        assertEquals(0, results(service).pendingFileResults());
     }
 
     @Test public void aFullResultWriterRejectsWithoutKeepingTheServiceAlive() throws Exception {
-        ThreadPoolExecutor writer = ReflectionHelpers.getStaticField(TermuxService.class, "RESULT_WRITER");
+        ThreadPoolExecutor writer = ReflectionHelpers.getStaticField(TermuxServiceResults.class, "RESULT_WRITER");
         var release = new CompletableFuture<Void>();
         var blocked = new CompletableFuture<Void>();
         var lastAccepted = new CompletableFuture<Void>();
@@ -414,29 +414,33 @@ public class TermuxServicePendingTest {
             });
             injectDelivery(command, () -> written.incrementAndGet());
             assertEquals(256, writer.getQueue().size());
-            assertEquals(256, (int) ReflectionHelpers.getField(service, "mPendingFileResults"));
+            assertEquals(256, results(service).pendingFileResults());
         } finally {
             release.complete(null);
         }
         lastAccepted.get(5, TimeUnit.SECONDS);
         drainResultWriter();
         assertEquals(256, written.get());
-        assertEquals(0, (int) ReflectionHelpers.getField(service, "mPendingFileResults"));
+        assertEquals(0, results(service).pendingFileResults());
+    }
+
+    private static TermuxServiceResults results(TermuxService service) {
+        return ReflectionHelpers.getField(service, "mResults");
     }
 
     private void injectDelivery(ExecutionCommand command, Runnable delivery) {
-        ReflectionHelpers.callInstanceMethod(service, "deliver", ClassParameter.from(ExecutionCommand.class, command),
+        ReflectionHelpers.callInstanceMethod(results(service), "deliver", ClassParameter.from(ExecutionCommand.class, command),
             ClassParameter.from(Runnable.class, delivery));
     }
 
     private void drainResultWriter() throws Exception {
-        Executor writer = ReflectionHelpers.getStaticField(TermuxService.class, "RESULT_WRITER");
+        Executor writer = ReflectionHelpers.getStaticField(TermuxServiceResults.class, "RESULT_WRITER");
         CompletableFuture.runAsync(() -> {}, writer).get(5, TimeUnit.SECONDS);
         Shadows.shadowOf(Looper.getMainLooper()).idle();
     }
 
     @Test public void failedServiceExecuteWithPendingFileResultWaitsBeforeStopping() throws Exception {
-        Executor writer = ReflectionHelpers.getStaticField(TermuxService.class, "RESULT_WRITER");
+        Executor writer = ReflectionHelpers.getStaticField(TermuxServiceResults.class, "RESULT_WRITER");
         CompletableFuture<Void> release = new CompletableFuture<>();
         writer.execute(release::join);
         try {
@@ -447,7 +451,7 @@ public class TermuxServicePendingTest {
                 .putExtra(TERMUX_SERVICE.EXTRA_RESULT_FILE_BASENAME, "orphan-check.txt")
                 .putExtra(TERMUX_SERVICE.EXTRA_RESULT_FILE_ERROR_FORMAT, "failed");
             service.onStartCommand(invalidRunner, 0, 1);
-            assertEquals(1, (int) ReflectionHelpers.getField(service, "mPendingFileResults"));
+            assertEquals(1, results(service).pendingFileResults());
             assertFalse(Shadows.shadowOf(service).isForegroundStopped());
             assertFalse(Shadows.shadowOf(service).isStoppedBySelf());
         } finally {

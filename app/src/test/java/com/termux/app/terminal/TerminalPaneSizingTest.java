@@ -12,6 +12,7 @@ import com.termux.view.TerminalView;
 
 import org.junit.Test;
 import org.robolectric.Robolectric;
+import org.robolectric.RuntimeEnvironment;
 import org.robolectric.android.controller.ActivityController;
 import org.robolectric.util.ReflectionHelpers;
 
@@ -90,10 +91,10 @@ public class TerminalPaneSizingTest extends TerminalPaneLayoutFixture {
 
     @Test
     public void splitHeadersKeep48DpTouchTargetsAcrossDensityChanges() {
+        RuntimeEnvironment.setQualifiers("+360dpi");
+        RuntimeEnvironment.setFontScale(1.2f);
         try (ActivityController<Activity> controller = Robolectric.buildActivity(Activity.class).setup()) {
             Activity activity = controller.get();
-            android.util.DisplayMetrics metrics = activity.getResources().getDisplayMetrics();
-            metrics.density = 2.25f; // 360 dpi
             TerminalPaneLayout panes = unmeasuredLayout(activity);
             TestActivities.size(panes, 2400, 1800);
             panes.showSession(session("Agent"));
@@ -102,16 +103,16 @@ public class TerminalPaneSizingTest extends TerminalPaneLayoutFixture {
             LinearLayout firstHeader = (LinearLayout) ((LinearLayout) panes.getTerminals()[0].getParent()).getChildAt(0);
             var headerParams = firstHeader.getLayoutParams();
             var buttonParams = firstHeader.getChildAt(1).getLayoutParams();
-            for (float density : new float[]{2.25f, 3.375f, 2.25f}) {
-                metrics.density = density; // 360 -> 540 -> 360 dpi on the same views
-                metrics.scaledDensity = density * 1.2f;
+            for (int densityDpi : new int[]{360, 540, 360}) {
+                RuntimeEnvironment.setQualifiers("+" + densityDpi + "dpi");
+                var metrics = activity.getResources().getDisplayMetrics();
                 panes.refreshForConfiguration();
                 TestActivities.size(panes, 2400, 1800);
                 assertTrue(panes.isShowingBoth());
                 assertSame(headerParams, firstHeader.getLayoutParams());
                 assertSame(buttonParams, firstHeader.getChildAt(1).getLayoutParams());
-                int targetPx = density == 2.25f ? 108 : 162;
-                int titlePaddingPx = density == 2.25f ? 23 : 34;
+                int targetPx = densityDpi == 360 ? 108 : 162;
+                int titlePaddingPx = densityDpi == 360 ? 23 : 34;
                 for (TerminalView terminal : panes.getTerminals()) {
                     LinearLayout pane = (LinearLayout) terminal.getParent();
                     LinearLayout header = (LinearLayout) pane.getChildAt(0);
@@ -132,10 +133,8 @@ public class TerminalPaneSizingTest extends TerminalPaneLayoutFixture {
 
     @Test
     public void perPaneFontSizesScaleLogicallyAcrossDensityAndFontScaleChanges() {
+        RuntimeEnvironment.setQualifiers("+mdpi");
         Activity activity = activities.build(Activity.class).setup().get();
-        android.util.DisplayMetrics metrics = activity.getResources().getDisplayMetrics();
-        metrics.density = 1.0f;
-        metrics.scaledDensity = 1.0f;
         TerminalPaneLayout panes = layout(activity);
         TerminalSession a = session("Agent"), b = session("Tests");
         panes.showSession(a);
@@ -147,22 +146,27 @@ public class TerminalPaneSizingTest extends TerminalPaneLayoutFixture {
         assertEquals(12, (int) ReflectionHelpers.getField(panes.getTerminals()[0].mRenderer, "mTextSize"));
         assertEquals(18, (int) ReflectionHelpers.getField(panes.getTerminals()[1].mRenderer, "mTextSize"));
 
-        // Simulate moving from 1x density to a 2.5x display with 1.2x user font scale (3.0x sp).
-        metrics.density = 2.5f;
-        metrics.scaledDensity = 3.0f;
+        // Simulate moving to a 2.5x display and enabling 1.2x font scaling.
+        RuntimeEnvironment.setQualifiers("+400dpi");
+        RuntimeEnvironment.setFontScale(1.2f);
         panes.refreshForConfiguration();
+        var metrics = activity.getResources().getDisplayMetrics();
+        int firstPx = Math.round(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 12f, metrics));
+        int secondPx = Math.round(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 18f, metrics));
+        assertTrue(firstPx > 30);
+        assertTrue(secondPx > 45);
         assertEquals(12f, panes.getFontSizeSp(panes.getTerminals()[0]), 0.01f);
         assertEquals(18f, panes.getFontSizeSp(panes.getTerminals()[1]), 0.01f);
-        assertEquals(36, panes.getFontSize(panes.getTerminals()[0]));
-        assertEquals(54, panes.getFontSize(panes.getTerminals()[1]));
-        assertEquals(36, (int) ReflectionHelpers.getField(panes.getTerminals()[0].mRenderer, "mTextSize"));
-        assertEquals(54, (int) ReflectionHelpers.getField(panes.getTerminals()[1].mRenderer, "mTextSize"));
+        assertEquals(firstPx, panes.getFontSize(panes.getTerminals()[0]));
+        assertEquals(secondPx, panes.getFontSize(panes.getTerminals()[1]));
+        assertEquals(firstPx, (int) ReflectionHelpers.getField(panes.getTerminals()[0].mRenderer, "mTextSize"));
+        assertEquals(secondPx, (int) ReflectionHelpers.getField(panes.getTerminals()[1].mRenderer, "mTextSize"));
 
         // Saving and restoring preserves independent logical sp sizes across density differences.
         Bundle saved = panes.saveState();
+        RuntimeEnvironment.setQualifiers("+xhdpi");
+        RuntimeEnvironment.setFontScale(1.0f);
         Activity secondActivity = activities.build(Activity.class).setup().get();
-        secondActivity.getResources().getDisplayMetrics().density = 2.0f;
-        secondActivity.getResources().getDisplayMetrics().scaledDensity = 2.0f;
         TerminalPaneLayout restored = unmeasuredLayout(secondActivity);
         restored.restoreState(saved, handle -> a.mHandle.equals(handle) ? a : b.mHandle.equals(handle) ? b : null);
         assertEquals(12f, restored.getFontSizeSp(restored.getTerminals()[0]), 0.01f);

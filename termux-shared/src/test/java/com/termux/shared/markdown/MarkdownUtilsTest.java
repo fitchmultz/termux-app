@@ -20,7 +20,7 @@ import org.robolectric.annotation.Config;
 import static org.junit.Assert.*;
 
 @RunWith(RobolectricTestRunner.class)
-@Config(sdk = 37, manifest = Config.NONE)
+@Config(sdk = 37)
 public class MarkdownUtilsTest {
     @Test public void linkKeepsLiteralBracketsBackslashesAndUnbalancedParentheses() {
         String label = "Open [nested\\label]";
@@ -45,7 +45,8 @@ public class MarkdownUtilsTest {
 
     @Test public void inlineCodeScalesWithTheNotificationTextSize() {
         Context context = new ContextWrapper(RuntimeEnvironment.getApplication()) {
-            // The library's Robolectric suite does not load app resources.
+            // The resource-free test needs an override for the Markdown color; no replacement constructor is public.
+            @SuppressWarnings("deprecation")
             @Override public Resources getResources() {
                 Resources base = super.getResources();
                 return new Resources(base.getAssets(), base.getDisplayMetrics(), base.getConfiguration()) {

@@ -703,6 +703,11 @@ public final class TerminalBuffer {
         return bitmapNum >= TERMINAL_BITMAP__NUM_START ? mTerminalBitmaps.get(bitmapNum): null;
     }
 
+    /** Package-private for tests. */
+    void putTerminalBitmapForTest(int bitmapNum, TerminalBitmap bitmap) {
+        mTerminalBitmaps.put(bitmapNum, bitmap);
+    }
+
     public synchronized void clearTerminalBitmaps() {
         discardTerminalBitmapPlacements();
     }

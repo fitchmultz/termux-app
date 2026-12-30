@@ -2,6 +2,8 @@ package com.termux.api.apis;
 
 import android.Manifest;
 import android.app.Application;
+import android.content.BroadcastReceiver;
+import android.content.Context;
 import android.content.Intent;
 import android.hardware.Sensor;
 import android.hardware.SensorEvent;
@@ -25,8 +27,8 @@ import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
 import org.robolectric.annotation.Implementation;
 import org.robolectric.annotation.Implements;
+import org.robolectric.shadows.SensorBuilder;
 import org.robolectric.shadows.ShadowLocationManager;
-import org.robolectric.shadows.ShadowSensor;
 import org.robolectric.shadows.ShadowSensorManager;
 import org.robolectric.util.ReflectionHelpers;
 
@@ -70,13 +72,7 @@ public class TermuxApiLifecycleTest {
         }
 
         @Implementation
-        protected static void returnData(Object context, Intent intent,
-                ResultReturner.ResultWriter writer) throws Exception {
-            returnData(context, intent, writer, null);
-        }
-
-        @Implementation
-        protected static void returnData(Object context, Intent intent,
+        protected static void returnData(BroadcastReceiver receiver, Context context, Intent intent,
                 ResultReturner.ResultWriter writer, Runnable onFinished) throws Exception {
             try {
                 StringWriter output = new StringWriter();
@@ -112,7 +108,7 @@ public class TermuxApiLifecycleTest {
         Application app = RuntimeEnvironment.getApplication();
         SensorManager sensorManager = app.getSystemService(SensorManager.class);
         ShadowSensorManager shadowSensorManager = shadowOf(sensorManager);
-        Sensor accel = ShadowSensor.newInstance(Sensor.TYPE_ACCELEROMETER);
+        Sensor accel = SensorBuilder.newBuilder().setType(Sensor.TYPE_ACCELEROMETER).build();
         shadowSensorManager.addSensor(accel);
 
         SyncResultReturner.reset();
@@ -136,14 +132,14 @@ public class TermuxApiLifecycleTest {
         Application app = RuntimeEnvironment.getApplication();
         SensorManager sensorManager = app.getSystemService(SensorManager.class);
         ShadowSensorManager shadowSensorManager = shadowOf(sensorManager);
-        Sensor accel = ShadowSensor.newInstance(Sensor.TYPE_ACCELEROMETER);
+        Sensor accel = SensorBuilder.newBuilder().setType(Sensor.TYPE_ACCELEROMETER).build();
         shadowSensorManager.addSensor(accel);
 
         CountDownLatch writerEntered = new CountDownLatch(1);
         CountDownLatch releaseSample = new CountDownLatch(1);
         StringWriter sampleOut = new StringWriter();
-        SensorAPI.SensorReaderService.writerFactory = addr ->
-            new SensorAPI.SensorReaderService.SensorOutputWriter(addr) {
+        SensorAPI.SensorReaderService.writerFactory = (ctx, addr) ->
+            new SensorAPI.SensorReaderService.SensorOutputWriter(ctx, addr) {
                 @Override
                 protected void runSession() throws org.json.JSONException {
                     writerEntered.countDown();
@@ -194,7 +190,7 @@ public class TermuxApiLifecycleTest {
         Application app = RuntimeEnvironment.getApplication();
         SensorManager sensorManager = app.getSystemService(SensorManager.class);
         ShadowSensorManager shadowSensorManager = shadowOf(sensorManager);
-        Sensor accel = ShadowSensor.newInstance(Sensor.TYPE_ACCELEROMETER);
+        Sensor accel = SensorBuilder.newBuilder().setType(Sensor.TYPE_ACCELEROMETER).build();
         shadowSensorManager.addSensor(accel);
 
         SensorAPI.SensorReaderService service = Robolectric.buildService(SensorAPI.SensorReaderService.class)
@@ -203,7 +199,7 @@ public class TermuxApiLifecycleTest {
 
         CountDownLatch oldEntered = new CountDownLatch(1);
         SensorAPI.SensorReaderService.SensorOutputWriter oldWriter =
-            new SensorAPI.SensorReaderService.SensorOutputWriter("old-socket", 60_000) {
+            new SensorAPI.SensorReaderService.SensorOutputWriter(app, "old-socket", 60_000) {
                 @Override
                 protected void runSession() throws org.json.JSONException {
                     oldEntered.countDown();
@@ -217,8 +213,8 @@ public class TermuxApiLifecycleTest {
 
         CountDownLatch newEntered = new CountDownLatch(1);
         CountDownLatch triggerNewDisconnect = new CountDownLatch(1);
-        SensorAPI.SensorReaderService.writerFactory = addr ->
-            new SensorAPI.SensorReaderService.SensorOutputWriter(addr) {
+        SensorAPI.SensorReaderService.writerFactory = (ctx, addr) ->
+            new SensorAPI.SensorReaderService.SensorOutputWriter(ctx, addr) {
                 @Override
                 protected void runSession() throws IOException, org.json.JSONException {
                     newEntered.countDown();
@@ -274,7 +270,7 @@ public class TermuxApiLifecycleTest {
     public void sensorOnSensorChangedNaNReleasesSemaphore() {
         Robolectric.buildService(SensorAPI.SensorReaderService.class).create();
 
-        Sensor sensor = ShadowSensor.newInstance(Sensor.TYPE_ACCELEROMETER);
+        Sensor sensor = SensorBuilder.newBuilder().setType(Sensor.TYPE_ACCELEROMETER).build();
         SensorEvent nanEvent = ReflectionHelpers.callConstructor(SensorEvent.class,
             ReflectionHelpers.ClassParameter.from(int.class, 3));
         nanEvent.sensor = sensor;
@@ -292,7 +288,7 @@ public class TermuxApiLifecycleTest {
         Application app = RuntimeEnvironment.getApplication();
         SensorManager sensorManager = app.getSystemService(SensorManager.class);
         ShadowSensorManager shadowSensorManager = shadowOf(sensorManager);
-        Sensor accel = ShadowSensor.newInstance(Sensor.TYPE_ACCELEROMETER);
+        Sensor accel = SensorBuilder.newBuilder().setType(Sensor.TYPE_ACCELEROMETER).build();
         shadowSensorManager.addSensor(accel);
 
         SensorAPI.SensorReaderService service = Robolectric.buildService(SensorAPI.SensorReaderService.class)
@@ -304,7 +300,7 @@ public class TermuxApiLifecycleTest {
 
         AtomicInteger writeAttempts = new AtomicInteger();
         SensorAPI.SensorReaderService.SensorOutputWriter writer =
-            new SensorAPI.SensorReaderService.SensorOutputWriter("test-sock", 1) {
+            new SensorAPI.SensorReaderService.SensorOutputWriter(RuntimeEnvironment.getApplication(), "test-sock", 1) {
                 @Override
                 protected void runSession() throws IOException, org.json.JSONException {
                     PrintWriter brokenWriter = new PrintWriter(new OutputStream() {
@@ -360,7 +356,7 @@ public class TermuxApiLifecycleTest {
             };
 
         SensorAPI.SensorReaderService.SensorOutputWriter writer =
-            new SensorAPI.SensorReaderService.SensorOutputWriter("test-sock", 1) {
+            new SensorAPI.SensorReaderService.SensorOutputWriter(RuntimeEnvironment.getApplication(), "test-sock", 1) {
                 @Override
                 protected void runSession() throws org.json.JSONException {
                     attachActiveOutput(fakeSocket);
@@ -410,7 +406,7 @@ public class TermuxApiLifecycleTest {
         AtomicBoolean semaphoreFreeDuringWrite = new AtomicBoolean(false);
 
         SensorAPI.SensorReaderService.SensorOutputWriter writer =
-            new SensorAPI.SensorReaderService.SensorOutputWriter("test-sock", 1) {
+            new SensorAPI.SensorReaderService.SensorOutputWriter(RuntimeEnvironment.getApplication(), "test-sock", 1) {
                 @Override
                 protected void runSession() throws org.json.JSONException {
                     PrintWriter blockingWriter = new PrintWriter(new StringWriter()) {
@@ -446,7 +442,7 @@ public class TermuxApiLifecycleTest {
         // Verify interrupt() sets isRunning=false before waking sleep and terminates promptly.
         CountDownLatch sleepingEntered = new CountDownLatch(1);
         SensorAPI.SensorReaderService.SensorOutputWriter sleepingWriter =
-            new SensorAPI.SensorReaderService.SensorOutputWriter("test-sock", 60_000) {
+            new SensorAPI.SensorReaderService.SensorOutputWriter(RuntimeEnvironment.getApplication(), "test-sock", 60_000) {
                 @Override
                 protected void runSession() throws org.json.JSONException {
                     sleepingEntered.countDown();
@@ -467,7 +463,7 @@ public class TermuxApiLifecycleTest {
         Application app = RuntimeEnvironment.getApplication();
         SensorManager sensorManager = app.getSystemService(SensorManager.class);
         ShadowSensorManager shadowSensorManager = shadowOf(sensorManager);
-        Sensor accel = ShadowSensor.newInstance(Sensor.TYPE_ACCELEROMETER);
+        Sensor accel = SensorBuilder.newBuilder().setType(Sensor.TYPE_ACCELEROMETER).build();
         shadowSensorManager.addSensor(accel);
 
         SensorAPI.SensorReaderService service = Robolectric.buildService(SensorAPI.SensorReaderService.class)
@@ -477,9 +473,9 @@ public class TermuxApiLifecycleTest {
             SensorManager.SENSOR_DELAY_UI);
 
         SensorAPI.SensorReaderService.SensorOutputWriter oldWriter =
-            new SensorAPI.SensorReaderService.SensorOutputWriter("old-sock", 100);
+            new SensorAPI.SensorReaderService.SensorOutputWriter(app, "old-sock", 100);
         SensorAPI.SensorReaderService.SensorOutputWriter replacementWriter =
-            new SensorAPI.SensorReaderService.SensorOutputWriter("new-sock", 100);
+            new SensorAPI.SensorReaderService.SensorOutputWriter(app, "new-sock", 100);
         SensorAPI.SensorReaderService.outputWriter = replacementWriter;
 
         // Stale writer exits after replacement was already installed.
@@ -504,7 +500,7 @@ public class TermuxApiLifecycleTest {
         Application app = RuntimeEnvironment.getApplication();
         SensorManager sensorManager = app.getSystemService(SensorManager.class);
         ShadowSensorManager shadowSensorManager = shadowOf(sensorManager);
-        Sensor accel = ShadowSensor.newInstance(Sensor.TYPE_ACCELEROMETER);
+        Sensor accel = SensorBuilder.newBuilder().setType(Sensor.TYPE_ACCELEROMETER).build();
         shadowSensorManager.addSensor(accel);
 
         SensorAPI.SensorReaderService service = Robolectric.buildService(SensorAPI.SensorReaderService.class)
@@ -515,7 +511,7 @@ public class TermuxApiLifecycleTest {
 
         // Case 1: While a replacement command is in flight (inFlightCommands > 0), writer exit must not stopSelfResult.
         SensorAPI.SensorReaderService.SensorOutputWriter writer1 =
-            new SensorAPI.SensorReaderService.SensorOutputWriter("sock-1", 100);
+            new SensorAPI.SensorReaderService.SensorOutputWriter(app, "sock-1", 100);
         SensorAPI.SensorReaderService.outputWriter = writer1;
         ReflectionHelpers.setField(service, "latestStartId", 2);
         ReflectionHelpers.setField(service, "inFlightCommands", 1);
@@ -534,7 +530,7 @@ public class TermuxApiLifecycleTest {
         sensorManager.registerListener(SensorAPI.SensorReaderService.sensorEventListener, accel,
             SensorManager.SENSOR_DELAY_UI);
         SensorAPI.SensorReaderService.SensorOutputWriter writer2 =
-            new SensorAPI.SensorReaderService.SensorOutputWriter("sock-2", 100);
+            new SensorAPI.SensorReaderService.SensorOutputWriter(app, "sock-2", 100);
         SensorAPI.SensorReaderService.outputWriter = writer2;
 
         service.onStartCommand(new Intent("list"), 0, 3);

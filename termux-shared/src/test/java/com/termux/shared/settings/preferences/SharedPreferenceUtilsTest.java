@@ -26,7 +26,7 @@ import java.util.concurrent.TimeUnit;
 import static org.junit.Assert.*;
 
 @RunWith(RobolectricTestRunner.class)
-@Config(sdk = 37, manifest = Config.NONE)
+@Config(sdk = 37)
 public class SharedPreferenceUtilsTest {
     @Test public void preferenceGettersAcceptNullAndReacquireWithMultiProcessReloadMode() {
         assertNull(SharedPreferenceUtils.getPrivateSharedPreferences(null, "counter"));
@@ -42,7 +42,9 @@ public class SharedPreferenceUtilsTest {
         SharedPreferences prefs = SharedPreferenceUtils.getPrivateSharedPreferences(context, "counter");
         assertSame(prefs, SharedPreferenceUtils.getPrivateAndMultiProcessSharedPreferences(context, "counter"));
         assertSame(prefs, SharedPreferenceUtils.getPrivateAndMultiProcessSharedPreferences(context, "counter"));
-        assertEquals(List.of(Context.MODE_PRIVATE, Context.MODE_MULTI_PROCESS, Context.MODE_MULTI_PROCESS), modes);
+        // Reacquiring shared-UID preferences must ask Android to reload from disk.
+        @SuppressWarnings("deprecation") int reloadMode = Context.MODE_MULTI_PROCESS;
+        assertEquals(List.of(Context.MODE_PRIVATE, reloadMode, reloadMode), modes);
     }
 
     @Test public void separateCallersAllocateUniqueIdsFromTheSameFile() throws Exception {

@@ -1,6 +1,5 @@
 package com.termux.api.apis;
 
-import android.app.IntentService;
 import android.content.Context;
 import android.content.Intent;
 import android.media.AudioManager;
@@ -35,14 +34,14 @@ public class TextToSpeechAPI {
         context.startService(new Intent(context, TextToSpeechService.class).putExtras(intent.getExtras()));
     }
 
-    public static class TextToSpeechService extends IntentService {
+    public static class TextToSpeechService extends SerialApiService {
         private static final String LOG_TAG = "TextToSpeechService";
         private static final long MIN_PROGRESS_TIMEOUT_MS = TimeUnit.MINUTES.toMillis(2);
         // Allow for slow voices even when an engine does not supply range timing.
         private static final double ESTIMATED_CHARS_PER_SECOND = 8;
 
         public TextToSpeechService() {
-            super(TextToSpeechService.class.getName());
+            super(LOG_TAG);
         }
 
         @Override
@@ -211,6 +210,10 @@ public class TextToSpeechAPI {
 
             @Override public void onDone(String id) { complete(id, false); }
 
+            @Override public void onError(String id, int errorCode) { complete(id, true); }
+
+            // Required abstract method on UtteranceProgressListener; onError(String, int) handles API 21+ callbacks.
+            @SuppressWarnings("deprecation")
             @Override public void onError(String id) { complete(id, true); }
 
             @Override public void onStop(String id, boolean interrupted) { complete(id, true); }
@@ -258,16 +261,12 @@ public class TextToSpeechAPI {
     }
 
     private static Locale getLocale(String language, String region, String variant) {
-        Locale result;
         if (region != null) {
             if (variant != null) {
-                result = new Locale(language, region, variant);
-            } else {
-                result = new Locale(language, region);
+                return Locale.of(language, region, variant);
             }
-        } else {
-            result = new Locale(language);
+            return Locale.of(language, region);
         }
-        return result;
+        return Locale.of(language);
     }
 }

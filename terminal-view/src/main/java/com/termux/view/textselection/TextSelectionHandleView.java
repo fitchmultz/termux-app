@@ -15,8 +15,9 @@ import android.widget.PopupWindow;
 import com.termux.view.R;
 import com.termux.view.TerminalView;
 
+// Instantiated only programmatically inside a PopupWindow by TextSelectionCursorController; never XML-inflated.
 @SuppressLint("ViewConstructor")
-public class TextSelectionHandleView extends View {
+public final class TextSelectionHandleView extends View {
     private final TerminalView terminalView;
     private PopupWindow mHandle;
     private final CursorController mCursorController;
@@ -294,6 +295,7 @@ public class TextSelectionHandleView extends View {
         mHandleDrawable.draw(c);
     }
 
+    // Drag-only selection handle with no click semantics; calling performClick() on drag release would announce spurious clicks.
     @SuppressLint("ClickableViewAccessibility")
     @Override
     public boolean onTouchEvent(MotionEvent event) {

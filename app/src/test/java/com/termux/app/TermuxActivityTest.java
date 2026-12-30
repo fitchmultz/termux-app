@@ -327,6 +327,7 @@ public class TermuxActivityTest {
 
     @Test
     @Config(shadows = DeniedStorage.class)
+    @SuppressWarnings("deprecation") // Exercise the legacy termux-setup-storage broadcast.
     public void setupStorageBroadcastLaunchesSettingsAndDenialDoesNotPromptAgain() {
         TermuxAppSharedProperties.init(RuntimeEnvironment.getApplication());
         try (ActivityController<TermuxActivity> controller = Robolectric.buildActivity(TermuxActivity.class).create().start()) {
@@ -419,10 +420,8 @@ public class TermuxActivityTest {
             Assert.assertNotNull("Expected an icon extra-key button", beforeButton);
             Assert.assertNotNull("Expected a text extra-key button", beforeTextButton);
             float beforeTextSizePx = beforeTextButton.getTextSize();
-            float beforeScaledDensity = activity.getResources().getDisplayMetrics().scaledDensity;
 
-            activity.getResources().getDisplayMetrics().density = 2.0f;
-            activity.getResources().getDisplayMetrics().scaledDensity = beforeScaledDensity * 2.0f;
+            RuntimeEnvironment.setQualifiers("+xhdpi");
             android.content.res.Configuration newConfig =
                 new android.content.res.Configuration(activity.getResources().getConfiguration());
             activity.onConfigurationChanged(newConfig);
@@ -489,8 +488,8 @@ public class TermuxActivityTest {
                 beforeTextSizePx, textButton.getTextSize(), 0.5f);
 
             // Doubling display density at the same non-linear 2.0x font scale must double pixel text size.
-            activity.getResources().getDisplayMetrics().density *= 2.0f;
-            activity.onConfigurationChanged(sameDensityConfig);
+            RuntimeEnvironment.setQualifiers("+xhdpi");
+            activity.onConfigurationChanged(activity.getResources().getConfiguration());
             Assert.assertSame(textButton, extraKeys.getChildAt(textIndex));
             Assert.assertEquals("Density doubling under non-linear font scale must scale label pixels 2x",
                 beforeTextSizePx * 2.0f, textButton.getTextSize(), 0.5f);

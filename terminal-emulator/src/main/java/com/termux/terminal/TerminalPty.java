@@ -87,7 +87,7 @@ final class TerminalPty implements Closeable {
             // The first poll may have inspected the PTY before the exit pipe became ready.
             if (processHasExited) Os.poll(pollDescriptors, 0);
         } catch (ErrnoException e) {
-            throw e.rethrowAsIOException();
+            throw new IOException(e.getMessage(), e);
         }
         if (isClosed()) return -1;
         if ((terminal.revents & OsConstants.POLLIN) == 0) return -1;
@@ -97,11 +97,24 @@ final class TerminalPty implements Closeable {
     private void closeOwnedResources() throws IOException {
         if (resourcesClosed) return;
         resourcesClosed = true;
-        try (ParcelFileDescriptor ignoredMaster = master;
-             ParcelFileDescriptor ignoredRead = processExitPipe == null ? null : processExitPipe[0];
-             ParcelFileDescriptor ignoredWrite = processExitPipe == null ? null : processExitPipe[1]) {
-            // Closing all three resources also covers partially initialized setup.
+        IOException failure = null;
+        failure = closeQuietly(master, failure);
+        if (processExitPipe != null) {
+            failure = closeQuietly(processExitPipe[0], failure);
+            failure = closeQuietly(processExitPipe[1], failure);
         }
+        if (failure != null) throw failure;
+    }
+
+    private static IOException closeQuietly(ParcelFileDescriptor fd, IOException prior) {
+        if (fd == null) return prior;
+        try {
+            fd.close();
+        } catch (IOException e) {
+            if (prior == null) return e;
+            prior.addSuppressed(e);
+        }
+        return prior;
     }
 
     @Override

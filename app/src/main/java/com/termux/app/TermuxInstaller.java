@@ -2,7 +2,6 @@ package com.termux.app;
 
 import android.app.Activity;
 import android.app.AlertDialog;
-import android.app.ProgressDialog;
 import android.content.Context;
 import android.net.Uri;
 import android.os.Environment;
@@ -109,9 +108,15 @@ final class TermuxInstaller {
 
         if (!isFilesDirectoryAccessible) {
             bootstrapErrorMessage = Error.getMinimalErrorString(filesDirectoryAccessibleError);
-            //noinspection SdCardPath
+            String dataDirParent = new File(TermuxConstants.TERMUX_INTERNAL_PRIVATE_APP_DATA_DIR_PATH).getParent();
+            String dataRoot = dataDirParent != null ? new File(dataDirParent).getParent() : null;
+            String filesDirPath = activity.getFilesDir().getAbsolutePath();
+            String primaryUserPrefix = dataRoot != null ? dataRoot + "/user/0/" : null;
+            String normalizedFilesDir = primaryUserPrefix != null && filesDirPath.startsWith(primaryUserPrefix)
+                ? dataDirParent + "/" + filesDirPath.substring(primaryUserPrefix.length())
+                : filesDirPath;
             if (PackageUtils.isAppInstalledOnExternalStorage(activity) &&
-                !TermuxConstants.TERMUX_FILES_DIR_PATH.equals(activity.getFilesDir().getAbsolutePath().replaceAll("^/data/user/0/", "/data/data/"))) {
+                !TermuxConstants.TERMUX_FILES_DIR_PATH.equals(normalizedFilesDir)) {
                 bootstrapErrorMessage += "\n\n" + activity.getString(R.string.bootstrap_error_installed_on_portable_sd,
                     MarkdownUtils.getMarkdownCodeForString(TERMUX_PREFIX_DIR_PATH, false));
             }
@@ -195,9 +200,14 @@ final class TermuxInstaller {
     void attach(Activity activity, Runnable whenDone) {
         dismissObserver();
         mObserver = new Observer(activity, whenDone);
-        if (mFailure == null)
-            mObserver.dialog = ProgressDialog.show(activity, null, activity.getString(R.string.bootstrap_installer_body), true, false);
-        else showFailure(mObserver);
+        if (mFailure == null) {
+            mObserver.dialog = new AlertDialog.Builder(activity)
+                .setView(R.layout.dialog_bootstrap_installing)
+                .setCancelable(false)
+                .show();
+        } else {
+            showFailure(mObserver);
+        }
     }
 
     private void dismissObserver() {
@@ -308,6 +318,7 @@ final class TermuxInstaller {
     }
 
     private static final class PrefixDeleteException extends IOException {
+        private static final long serialVersionUID = 1L;
         final Error error;
 
         PrefixDeleteException(Error error) {
@@ -474,10 +485,12 @@ final class TermuxInstaller {
             }
 
             // Create "Android/media/com.termux" symlinks
-            dirs = appContext.getExternalMediaDirs();
-            if (dirs != null && dirs.length > 0) {
-                for (int i = 0; i < dirs.length; i++) {
-                    File dir = dirs[i];
+            // MediaStore URIs cannot replace the per-volume paths exposed to shell processes.
+            @SuppressWarnings("deprecation")
+            File[] mediaDirs = appContext.getExternalMediaDirs();
+            if (mediaDirs != null && mediaDirs.length > 0) {
+                for (int i = 0; i < mediaDirs.length; i++) {
+                    File dir = mediaDirs[i];
                     if (dir == null) continue;
                     String symlinkName = "media-" + i;
                     Logger.logInfo(LOG_TAG, "Setting up storage symlinks at ~/storage/" + symlinkName + " for \"" + dir.getAbsolutePath() + "\".");

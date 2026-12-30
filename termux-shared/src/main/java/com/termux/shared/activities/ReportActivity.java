@@ -72,17 +72,18 @@ public class ReportActivity extends AppCompatActivity {
 
     private ReportInfo mReportInfo;
     private String mReportInfoFilePath;
-    private final ActivityResultLauncher<Intent> mStorageSettings = registerForActivityResult(
-        new ActivityResultContracts.StartActivityForResult(), result -> {
-            // All-files access settings do not return a grant result. Recheck without prompting again.
-            if (mReportInfo != null) saveReport(null);
-        });
+    private ActivityResultLauncher<Intent> mStorageSettings;
 
     private static final String LOG_TAG = "ReportActivity";
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        mStorageSettings = registerForActivityResult(
+            new ActivityResultContracts.StartActivityForResult(), result -> {
+                // All-files access settings do not return a grant result. Recheck without prompting again.
+                if (mReportInfo != null) saveReport(null);
+            });
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override public void handleOnBackPressed() {
                 finishAndRemoveTask();
@@ -175,11 +176,9 @@ public class ReportActivity extends AppCompatActivity {
             .include(FencedCodeBlock.class, SimpleEntry.create(R.layout.markdown_adapter_node_code_block, R.id.code_text_view))
             .build();
 
+        adapter.setMarkdown(markwon, getDisplayMarkdown());
         recyclerView.setLayoutManager(new LinearLayoutManager(this));
         recyclerView.setAdapter(adapter);
-
-        adapter.setMarkdown(markwon, getDisplayMarkdown());
-        adapter.notifyDataSetChanged();
     }
 
 

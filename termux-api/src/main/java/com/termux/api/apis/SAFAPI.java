@@ -10,6 +10,8 @@ import android.os.FileUtils;
 import android.provider.DocumentsContract;
 import android.util.JsonWriter;
 
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.appcompat.app.AppCompatActivity;
@@ -47,16 +49,21 @@ public class SAFAPI {
 
         private static final String LOG_TAG = "SAFActivity";
 
+        private ActivityResultLauncher<Intent> openTreeLauncher;
+
         @Override
         protected void onCreate(@Nullable Bundle savedInstanceState) {
             Logger.logDebug(LOG_TAG, "onCreate");
 
             super.onCreate(savedInstanceState);
+            openTreeLauncher = registerForActivityResult(
+                new ActivityResultContracts.StartActivityForResult(),
+                result -> handleTreeResult(result.getResultCode(), result.getData()));
             if (savedInstanceState != null) {
                 resultReturned = savedInstanceState.getBoolean(STATE_RESULT_RETURNED, false);
             } else {
                 Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
-                startActivityForResult(i, 0);
+                openTreeLauncher.launch(i);
             }
         }
 
@@ -78,16 +85,20 @@ public class SAFAPI {
             }
         }
 
-        @Override
-        protected void onActivityResult(int requestCode, int resultCode, @Nullable Intent data) {
-            Logger.logVerbose(LOG_TAG, "onActivityResult: requestCode: " + requestCode + ", resultCode: "  + resultCode + ", data: "  + IntentUtils.getIntentString(data));
+        void handleTreeResult(int resultCode, @Nullable Intent data) {
+            Logger.logVerbose(LOG_TAG, "handleTreeResult: resultCode: " + resultCode + ", data: " + IntentUtils.getIntentString(data));
 
-            super.onActivityResult(requestCode, resultCode, data);
             if (resultCode == RESULT_OK && data != null) {
                 Uri uri = data.getData();
                 if (uri != null) {
-                    int persistableFlags = data.getFlags()
-                        & (Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+                    int rawFlags = data.getFlags();
+                    int persistableFlags = 0;
+                    if ((rawFlags & Intent.FLAG_GRANT_READ_URI_PERMISSION) != 0) {
+                        persistableFlags |= Intent.FLAG_GRANT_READ_URI_PERMISSION;
+                    }
+                    if ((rawFlags & Intent.FLAG_GRANT_WRITE_URI_PERMISSION) != 0) {
+                        persistableFlags |= Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
+                    }
                     if (persistableFlags != 0) {
                         try {
                             getContentResolver().takePersistableUriPermission(uri, persistableFlags);
@@ -103,9 +114,9 @@ public class SAFAPI {
         }
     }
 
-    private static void returnError(TermuxApiReceiver apiReceiver, Intent intent, String message) {
+    private static void returnError(TermuxApiReceiver apiReceiver, Context context, Intent intent, String message) {
         Logger.logError(LOG_TAG, message);
-        ResultReturner.returnData(apiReceiver, intent, out -> out.println("ERROR: " + message));
+        ResultReturner.returnData(apiReceiver, context, intent, out -> out.println("ERROR: " + message));
     }
 
     public static void onReceive(TermuxApiReceiver apiReceiver, Context context, Intent intent) {
@@ -113,7 +124,7 @@ public class SAFAPI {
 
         String method = intent.getStringExtra("safmethod");
         if (method == null) {
-            returnError(apiReceiver, intent, "safmethod extra null");
+            returnError(apiReceiver, context, intent, "safmethod extra null");
             return;
         }
         try {
@@ -143,19 +154,19 @@ public class SAFAPI {
                     statURI(apiReceiver, context, intent);
                     break;
                 default:
-                    returnError(apiReceiver, intent, "Unrecognized safmethod: '" + method + "'");
+                    returnError(apiReceiver, context, intent, "Unrecognized safmethod: '" + method + "'");
             }
         } catch (Exception e) {
             Logger.logStackTraceWithMessage(LOG_TAG, "Error in SAFAPI", e);
             String message = e.getMessage() != null && !e.getMessage().isEmpty()
                 ? e.getMessage()
                 : e.getClass().getSimpleName();
-            ResultReturner.returnData(apiReceiver, intent, out -> out.println("ERROR: " + message));
+            ResultReturner.returnData(apiReceiver, context, intent, out -> out.println("ERROR: " + message));
         }
     }
 
     private static void getManagedDocumentTrees(TermuxApiReceiver apiReceiver, Context context, Intent intent) {
-        returnProviderJson(apiReceiver, intent, "Failed to list managed document trees", new ResultReturner.ResultJsonWriter()
+        returnProviderJson(apiReceiver, context, intent, "Failed to list managed document trees", new ResultReturner.ResultJsonWriter()
         {
             @Override
             public void writeJson(JsonWriter out) throws Exception {
@@ -178,12 +189,12 @@ public class SAFAPI {
     private static void writeDocument(TermuxApiReceiver apiReceiver, Context context, Intent intent) {
         String uri = intent.getStringExtra("uri");
         if (uri == null) {
-            returnError(apiReceiver, intent, "uri extra null");
+            returnError(apiReceiver, context, intent, "uri extra null");
             return;
         }
         DocumentFile f = DocumentFile.fromSingleUri(context, Uri.parse(uri));
         if (f == null) {
-            returnError(apiReceiver, intent, "Invalid URI: " + uri);
+            returnError(apiReceiver, context, intent, "Invalid URI: " + uri);
             return;
         }
         writeDocumentFile(apiReceiver, context, intent, f);
@@ -192,12 +203,12 @@ public class SAFAPI {
     private static void createDocument(TermuxApiReceiver apiReceiver, Context context, Intent intent) {
         String treeURIString = intent.getStringExtra("treeuri");
         if (treeURIString == null) {
-            returnError(apiReceiver, intent, "treeuri extra null");
+            returnError(apiReceiver, context, intent, "treeuri extra null");
             return;
         }
         String name = intent.getStringExtra("filename");
         if (name == null) {
-            returnError(apiReceiver, intent, "filename extra null");
+            returnError(apiReceiver, context, intent, "filename extra null");
             return;
         }
         String requestedMime = intent.getStringExtra("mimetype");
@@ -208,7 +219,7 @@ public class SAFAPI {
             id = DocumentsContract.getDocumentId(treeURI);
         } catch (IllegalArgumentException ignored) {}
         final String finalId = id;
-        ResultReturner.returnData(apiReceiver, intent, out -> {
+        ResultReturner.returnData(apiReceiver, context, intent, out -> {
             try {
                 Uri createdUri = DocumentsContract.createDocument(
                     context.getContentResolver(),
@@ -231,12 +242,12 @@ public class SAFAPI {
     private static void readDocument(TermuxApiReceiver apiReceiver, Context context, Intent intent) {
         String uri = intent.getStringExtra("uri");
         if (uri == null) {
-            returnError(apiReceiver, intent, "uri extra null");
+            returnError(apiReceiver, context, intent, "uri extra null");
             return;
         }
         DocumentFile f = DocumentFile.fromSingleUri(context, Uri.parse(uri));
         if (f == null) {
-            returnError(apiReceiver, intent, "Invalid URI: " + uri);
+            returnError(apiReceiver, context, intent, "Invalid URI: " + uri);
             return;
         }
         returnDocumentFile(apiReceiver, context, intent, f);
@@ -245,7 +256,7 @@ public class SAFAPI {
     private static void listDirectory(TermuxApiReceiver apiReceiver, Context context, Intent intent) {
         String treeURIString = intent.getStringExtra("treeuri");
         if (treeURIString == null) {
-            returnError(apiReceiver, intent, "treeuri extra null");
+            returnError(apiReceiver, context, intent, "treeuri extra null");
             return;
         }
         Uri treeURI = Uri.parse(treeURIString);
@@ -277,11 +288,11 @@ public class SAFAPI {
     private static void statURI(TermuxApiReceiver apiReceiver, Context context, Intent intent) {
         String uriString = intent.getStringExtra("uri");
         if (uriString == null) {
-            returnError(apiReceiver, intent, "uri extra null");
+            returnError(apiReceiver, context, intent, "uri extra null");
             return;
         }
         Uri docUri = treeUriToDocumentUri(Uri.parse(uriString));
-        returnProviderJson(apiReceiver, intent, "Failed to stat document", new ResultReturner.ResultJsonWriter()
+        returnProviderJson(apiReceiver, context, intent, "Failed to stat document", new ResultReturner.ResultJsonWriter()
         {
             @Override
             public void writeJson(JsonWriter out) throws Exception {
@@ -294,10 +305,10 @@ public class SAFAPI {
     private static void removeDocument(TermuxApiReceiver apiReceiver, Context context, Intent intent) {
         String uri = intent.getStringExtra("uri");
         if (uri == null) {
-            returnError(apiReceiver, intent, "uri extra null");
+            returnError(apiReceiver, context, intent, "uri extra null");
             return;
         }
-        ResultReturner.returnData(apiReceiver, intent, out -> {
+        ResultReturner.returnData(apiReceiver, context, intent, out -> {
             try {
                 if (DocumentsContract.deleteDocument(context.getContentResolver(), Uri.parse(uri))) {
                     out.println(0);
@@ -314,7 +325,7 @@ public class SAFAPI {
 
     private static void returnStagedProviderJson(TermuxApiReceiver apiReceiver, Context context, Intent intent,
                                                  String error, ResultReturner.ResultJsonWriter writer) {
-        ResultReturner.returnData(apiReceiver, intent, out -> {
+        ResultReturner.returnData(apiReceiver, context, intent, out -> {
             // Stage potentially large directory listings in a cache file so heap stays bounded
             // while still avoiding partial JSON output if the provider fails mid-iteration.
             File tempFile = File.createTempFile("termux-saf-list-", ".json", context.getCacheDir());
@@ -346,9 +357,9 @@ public class SAFAPI {
         });
     }
 
-    private static void returnProviderJson(TermuxApiReceiver apiReceiver, Intent intent, String error,
+    private static void returnProviderJson(TermuxApiReceiver apiReceiver, Context context, Intent intent, String error,
                                            ResultReturner.ResultJsonWriter writer) {
-        ResultReturner.returnData(apiReceiver, intent, out -> {
+        ResultReturner.returnData(apiReceiver, context, intent, out -> {
             // A provider can fail midway through a query. Do not send partial JSON before the error.
             StringWriter json = new StringWriter();
             try {
@@ -419,7 +430,7 @@ public class SAFAPI {
     }
 
     private static void returnDocumentFile(TermuxApiReceiver apiReceiver, Context context, Intent intent, DocumentFile f) {
-        ResultReturner.returnData(apiReceiver, intent, new ResultReturner.BinaryOutput()
+        ResultReturner.returnData(apiReceiver, context, intent, new ResultReturner.BinaryOutput()
         {
             @Override
             public void writeResult(OutputStream out) throws Exception {
@@ -438,7 +449,7 @@ public class SAFAPI {
     }
 
     private static void writeDocumentFile(TermuxApiReceiver apiReceiver, Context context, Intent intent, DocumentFile f) {
-        ResultReturner.returnData(apiReceiver, intent, new ResultReturner.WithInput()
+        ResultReturner.returnData(apiReceiver, context, intent, new ResultReturner.WithInput()
         {
             @Override
             public void writeResult(PrintWriter out) throws Exception {

@@ -1,5 +1,7 @@
 package com.termux.terminal;
 
+import android.os.Looper;
+
 import junit.framework.TestCase;
 
 import java.nio.charset.StandardCharsets;
@@ -103,7 +105,10 @@ public class SynchronizedOutputTest extends TestCase {
         assertEquals(0, mClient.textChanged);
         assertNotSame(mEmulator, mEmulator.getRendererState());
 
-        mSession.handleSynchronizedOutputTimeout();
+        Looper looper = Looper.getMainLooper();
+        looper.advanceTimeBy(TerminalSession.SYNCHRONIZED_OUTPUT_TIMEOUT_MILLIS - 1);
+        assertTrue(mEmulator.isSynchronizedOutputActive());
+        looper.advanceTimeBy(1);
         assertFalse(mEmulator.isSynchronizedOutputActive());
         assertSame(mEmulator, mEmulator.getRendererState());
         assertEquals(1, mClient.textChanged);
@@ -172,11 +177,7 @@ public class SynchronizedOutputTest extends TestCase {
         live.setChar(0, 1, '+', image);
         // Android local JVM tests have no pixel allocator. Retain a real placement by identity.
         TerminalBitmap placement = new TerminalBitmap(mClient, 7, null, 1, 1, 0, null);
-        var field = TerminalBuffer.class.getDeclaredField("mTerminalBitmaps");
-        field.setAccessible(true);
-        @SuppressWarnings("unchecked")
-        var placements = (java.util.Map<Integer, TerminalBitmap>) field.get(live);
-        placements.put(7, placement);
+        live.putTerminalBitmapForTest(7, placement);
         append("\033[?2026h");
         TerminalBuffer frame = mEmulator.getRendererState().getScreen();
         TerminalRow text = frame.getRowIfAllocated(0);

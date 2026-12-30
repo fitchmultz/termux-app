@@ -1,7 +1,6 @@
 package com.termux.api.apis;
 
 import android.Manifest;
-import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.ActivityManager;
 import android.app.AlertDialog;
@@ -15,6 +14,7 @@ import android.speech.RecognizerIntent;
 import android.speech.SpeechRecognizer;
 import android.text.InputType;
 import android.util.JsonWriter;
+import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
@@ -33,6 +33,7 @@ import android.widget.TextView;
 import android.widget.TimePicker;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.widget.NestedScrollView;
 
@@ -529,7 +530,7 @@ public class DialogAPI {
                 if (intent.hasExtra("date_format")) {
                     String date_format = intent.getStringExtra("date_format");
                     try {
-                        SimpleDateFormat dateFormat = new SimpleDateFormat(date_format);
+                        SimpleDateFormat dateFormat = new SimpleDateFormat(date_format, Locale.US);
                         dateFormat.setTimeZone(calendar.getTimeZone());
                         return dateFormat.format(calendar.getTime());
                     } catch (Exception e) {
@@ -690,7 +691,7 @@ public class DialogAPI {
                     public void onBackPressed() {
                         super.onBackPressed();
                         // make it so that user only has to hit back key one time to get rid of bottom sheet
-                        requireActivity().onBackPressed();
+                        requireActivity().getOnBackPressedDispatcher().onBackPressed();
                         postCanceledResult();
                     }
 
@@ -702,16 +703,17 @@ public class DialogAPI {
                             showKeyboard();
                         }
                         // dismiss on single touch outside of dialog
-                        requireActivity().onBackPressed();
+                        requireActivity().getOnBackPressedDispatcher().onBackPressed();
                         postCanceledResult();
                     }
                 };
             }
 
-            @SuppressLint("RestrictedApi")
+            @Nullable
             @Override
-            public void setupDialog(final Dialog dialog, int style) {
-                LinearLayout layout = new LinearLayout(getContext());
+            public View onCreateView(@NonNull LayoutInflater inflater, @Nullable ViewGroup container,
+                                     @Nullable Bundle savedInstanceState) {
+                LinearLayout layout = new LinearLayout(requireContext());
                 layout.setMinimumHeight(100);
                 layout.setPadding(16, 16, 16, 16);
                 layout.setOrientation(LinearLayout.VERTICAL);
@@ -721,7 +723,7 @@ public class DialogAPI {
 
                 for (int i = 0; i < values.length; ++i) {
                     final int j = i;
-                    final TextView textView = new TextView(getContext());
+                    final TextView textView = new TextView(requireContext());
                     textView.setText(values[j]);
                     textView.setTextSize(20);
                     textView.setPadding(56, 56, 56, 56);
@@ -730,15 +732,15 @@ public class DialogAPI {
                         InputResult result = new InputResult();
                         result.text = values[j];
                         result.index = j;
-                        dismissDialog(dialog);
+                        dismissDialog(requireDialog());
                         resultListener.onResult(result);
                     });
 
                     layout.addView(textView);
                 }
                 scrollView.addView(layout);
-                dialog.setContentView(scrollView);
                 hideKeyboard();
+                return scrollView;
             }
 
             /**
@@ -1051,7 +1053,7 @@ public class DialogAPI {
             DialogInterface.OnDismissListener getDismissListener() {
                 return dialogInterface -> {
                     // force dismiss behavior on single tap outside of dialog
-                    activity.onBackPressed();
+                    activity.getOnBackPressedDispatcher().onBackPressed();
                     onDismissed();
                 };
             }

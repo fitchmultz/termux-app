@@ -70,9 +70,13 @@ public class TermuxAmSocketServer {
      * values are distinct: setup has not run yet, it started, or it did not start. The value must
      * not change after the app starts because running shells keep the environment they were given.
      */
-    protected enum State { SETUP_NOT_RUN, ENABLED, DISABLED }
+    public enum State { SETUP_NOT_RUN, ENABLED, DISABLED }
     @Keep
     protected static volatile State TERMUX_APP_AM_SOCKET_SERVER_STATE = State.SETUP_NOT_RUN;
+
+    public static void setStateForTesting(@NonNull State state) {
+        TERMUX_APP_AM_SOCKET_SERVER_STATE = state;
+    }
 
     private record StopResult(@NonNull LocalSocketManager server, @NonNull Error error) {}
 

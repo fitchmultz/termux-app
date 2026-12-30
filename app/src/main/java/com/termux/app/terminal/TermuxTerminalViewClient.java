@@ -2,42 +2,27 @@ package com.termux.app.terminal;
 
 import android.app.AlertDialog;
 import android.content.Context;
-import android.content.DialogInterface;
-import android.content.res.ColorStateList;
-import android.content.res.TypedArray;
 import android.media.AudioManager;
-import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.InputDevice;
 import android.view.KeyEvent;
-import android.view.LayoutInflater;
 import android.view.MotionEvent;
-import android.view.View;
 import android.view.WindowManager;
-import android.widget.Button;
-import android.widget.ListView;
-import android.widget.TextView;
 
 import com.termux.R;
 import com.termux.app.TermuxActivity;
 import com.termux.app.TermuxExecutors;
-import com.termux.shared.file.FileUtils;
 import com.termux.shared.interact.ShareUtils;
 import com.termux.shared.shell.ShellUtils;
 import com.termux.shared.termux.terminal.TermuxTerminalViewClientBase;
 import com.termux.shared.termux.extrakeys.SpecialButton;
-import com.termux.shared.android.AndroidUtils;
-import com.termux.shared.termux.TermuxConstants;
 import com.termux.shared.activities.ReportActivity;
 import com.termux.shared.models.ReportInfo;
-import com.termux.app.models.UserAction;
 import com.termux.app.terminal.io.KeyboardShortcut;
 import com.termux.shared.termux.settings.properties.TermuxPropertyConstants;
 import com.termux.shared.data.DataUtils;
 import com.termux.shared.logger.Logger;
-import com.termux.shared.markdown.MarkdownUtils;
-import com.termux.shared.termux.TermuxUtils;
 import com.termux.shared.termux.data.TermuxUrlUtils;
 import com.termux.shared.view.KeyboardUtils;
 import com.termux.terminal.KeyHandler;
@@ -385,12 +370,12 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
             KeyboardUtils.hideSoftKeyboard(mActivity, mActivity.getTerminalInputView());
             mKeyboard.finishReturn();
             if (!mActivity.getProperties().shouldSoftKeyboardBeHiddenOnStartup())
-                KeyboardUtils.setSoftInputModeAdjustResize(mActivity);
+                KeyboardUtils.useImeInsetsForLayout(mActivity);
         });
     }
 
     private void setKeyboardHiddenOnWindowFocus() {
-        mActivity.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE |
+        mActivity.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING |
             WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
     }
 
@@ -920,7 +905,7 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
                 mKeyboard.delayNextShow = true;
         } else {
             // Set flag to automatically push up TerminalView when keyboard is opened instead of showing over it
-            KeyboardUtils.setSoftInputModeAdjustResize(mActivity);
+            KeyboardUtils.useImeInsetsForLayout(mActivity);
 
             // Clear any previous flags to disable soft keyboard in case setting updated
             KeyboardUtils.clearDisableSoftKeyboardFlags(mActivity);
@@ -1035,18 +1020,6 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
             LinkedHashSet<CharSequence> urlSet = TermuxUrlUtils.extractUrls(text);
             if (mBackgroundGeneration.get() != generation || mUrlSelectionRequestId.get() != requestId
                 || Thread.currentThread().isInterrupted()) return;
-            if (urlSet.isEmpty()) {
-                mMainHandler.post(() -> {
-                    if (!canPresentForegroundUi(generation)
-                        || mUrlSelectionRequestId.get() != requestId
-                        || mActivity.getCurrentSession() != session) return;
-                    showTrackedDialog(new AlertDialog.Builder(mActivity)
-                        .setMessage(R.string.title_select_url_none_found)
-                        .create());
-                });
-                return;
-            }
-
             final CharSequence[] urls = urlSet.toArray(new CharSequence[0]);
             Collections.reverse(Arrays.asList(urls)); // Latest first.
 
@@ -1054,25 +1027,7 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
                 if (!canPresentForegroundUi(generation)
                     || mUrlSelectionRequestId.get() != requestId
                     || mActivity.getCurrentSession() != session) return;
-
-                // Click to copy url to clipboard:
-                final AlertDialog dialog = new AlertDialog.Builder(mActivity).setItems(urls, (di, which) -> {
-                    String url = (String) urls[which];
-                    ShareUtils.copyTextToClipboard(mActivity, url, mActivity.getString(R.string.msg_select_url_copied_to_clipboard));
-                }).setTitle(R.string.title_select_url_dialog).create();
-
-                // Long press to open URL:
-                dialog.setOnShowListener(di -> {
-                    ListView lv = dialog.getListView(); // this is a ListView with your "buds" in it
-                    lv.setOnItemLongClickListener((parent, view, position, id) -> {
-                        dialog.dismiss();
-                        String url = (String) urls[position];
-                        ShareUtils.openUrl(mActivity, url);
-                        return true;
-                    });
-                });
-
-                showTrackedDialog(dialog);
+                showTrackedDialog(TermuxTerminalDialogs.selectUrl(mActivity, urls));
             });
         });
         synchronized (mBackgroundLock) {
@@ -1089,108 +1044,25 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
         final String transcriptText = ShellUtils.getTerminalSessionTranscriptText(session, false, true);
         if (transcriptText == null) return;
 
-        AlertDialog dialog = createReportConfirmationDialog(
-            TermuxConstants.TERMUX_APP_NAME + " Report Issue",
-            mActivity.getString(R.string.msg_add_termux_debug_info),
-            mActivity.getString(com.termux.shared.R.string.action_yes), (d, which) -> reportIssueFromTranscript(transcriptText, true),
-            mActivity.getString(com.termux.shared.R.string.action_no), (d, which) -> reportIssueFromTranscript(transcriptText, false));
-        showTrackedDialog(dialog);
-    }
-
-    private AlertDialog createReportConfirmationDialog(String titleText, String messageText,
-                                                       String positiveText, DialogInterface.OnClickListener onPositive,
-                                                       String negativeText, DialogInterface.OnClickListener onNegative) {
-        AlertDialog.Builder builder = new AlertDialog.Builder(mActivity, com.termux.shared.R.style.Theme_MessageDialog_DayNight);
-        View view = LayoutInflater.from(builder.getContext()).inflate(com.termux.shared.R.layout.dialog_show_message, null);
-        if (view != null) {
-            builder.setView(view);
-            TextView titleView = view.findViewById(com.termux.shared.R.id.dialog_title);
-            if (titleView != null) titleView.setText(titleText);
-            TextView messageView = view.findViewById(com.termux.shared.R.id.dialog_message);
-            if (messageView != null) messageView.setText(messageText);
-        }
-        builder.setPositiveButton(positiveText, onPositive);
-        builder.setNegativeButton(negativeText, onNegative);
-
-        AlertDialog dialog = builder.create();
-        dialog.setOnShowListener(d -> applyDialogButtonTextColors(dialog));
-        return dialog;
-    }
-
-    private static void applyDialogButtonTextColors(AlertDialog dialog) {
-        TypedArray ta = dialog.getContext().obtainStyledAttributes(new int[]{android.R.attr.textColorPrimary});
-        ColorStateList textColors = ta.getColorStateList(0);
-        int fallbackColor = ta.getColor(0, 0xFF000000);
-        ta.recycle();
-
-        for (int which : new int[]{AlertDialog.BUTTON_POSITIVE, AlertDialog.BUTTON_NEGATIVE}) {
-            Button button = dialog.getButton(which);
-            if (button == null) continue;
-            if (textColors != null) button.setTextColor(textColors);
-            else button.setTextColor(fallbackColor);
-        }
+        showTrackedDialog(TermuxTerminalDialogs.confirmReport(mActivity,
+            addTermuxDebugInfo -> reportIssueFromTranscript(transcriptText, addTermuxDebugInfo)));
     }
 
     private void reportIssueFromTranscript(String transcriptText, boolean addTermuxDebugInfo) {
         Logger.showToast(mActivity, mActivity.getString(R.string.msg_generating_report), true);
 
         final Context appContext = mActivity.getApplicationContext();
-        final String title = TermuxConstants.TERMUX_APP_NAME + " Report Issue";
-        final String userActionName = UserAction.REPORT_ISSUE_FROM_TRANSCRIPT.getName();
-        final String savePath = Environment.getExternalStorageDirectory() + "/" +
-            FileUtils.sanitizeFileName(TermuxConstants.TERMUX_APP_NAME + "-" + userActionName + ".log", true, true);
         final long generation = mBackgroundGeneration.get();
 
         runBackground(() -> {
-            ReportInfo reportInfo = buildTranscriptReportInfo(appContext, transcriptText, addTermuxDebugInfo,
-                title, userActionName, savePath, mBackgroundGeneration, generation);
+            ReportInfo reportInfo = TermuxTerminalDialogs.buildTranscriptReportInfo(appContext, transcriptText,
+                addTermuxDebugInfo, () -> mBackgroundGeneration.get() != generation || Thread.currentThread().isInterrupted());
             if (reportInfo == null) return;
             mMainHandler.post(() -> {
                 if (!canPresentForegroundUi(generation)) return;
                 ReportActivity.startReportActivity(mActivity, reportInfo);
             });
         });
-    }
-
-    private static ReportInfo buildTranscriptReportInfo(Context appContext, String transcriptText,
-                                                        boolean addTermuxDebugInfo, String title,
-                                                        String userActionName, String savePath,
-                                                        AtomicLong generationCounter, long generation) {
-        if (generationCounter.get() != generation || Thread.currentThread().isInterrupted()) return null;
-
-        StringBuilder reportString = new StringBuilder();
-        reportString.append("## Transcript\n");
-        reportString.append("\n").append(MarkdownUtils.getMarkdownCodeForString(transcriptText, true));
-        reportString.append("\n##\n");
-
-        if (addTermuxDebugInfo) {
-            reportString.append("\n\n").append(TermuxUtils.getAppInfoMarkdownString(appContext, TermuxUtils.AppInfoMode.TERMUX_AND_PLUGIN_PACKAGES));
-        } else {
-            reportString.append("\n\n").append(TermuxUtils.getAppInfoMarkdownString(appContext, TermuxUtils.AppInfoMode.TERMUX_PACKAGE));
-        }
-
-        if (generationCounter.get() != generation || Thread.currentThread().isInterrupted()) return null;
-
-        reportString.append("\n\n").append(AndroidUtils.getDeviceInfoMarkdownString(appContext, true));
-
-        String termuxAptInfo = TermuxUtils.geAPTInfoMarkdownString(appContext);
-        if (termuxAptInfo != null)
-            reportString.append("\n\n").append(termuxAptInfo);
-
-        if (addTermuxDebugInfo) {
-            if (generationCounter.get() != generation || Thread.currentThread().isInterrupted()) return null;
-            String termuxDebugInfo = TermuxUtils.getTermuxDebugMarkdownString(appContext);
-            if (termuxDebugInfo != null)
-                reportString.append("\n\n").append(termuxDebugInfo);
-        }
-
-        if (generationCounter.get() != generation || Thread.currentThread().isInterrupted()) return null;
-
-        ReportInfo reportInfo = new ReportInfo(userActionName,
-            TermuxConstants.TERMUX_APP.TERMUX_ACTIVITY_NAME, title);
-        reportInfo.setReportString(reportString.toString());
-        reportInfo.setReportSaveFileLabelAndPath(userActionName, savePath);
-        return reportInfo;
     }
 
     public void doPaste() {

@@ -4,10 +4,12 @@ import android.Manifest;
 import android.app.AlertDialog;
 import android.app.Application;
 import android.app.Dialog;
+import android.content.BroadcastReceiver;
 import android.content.ComponentName;
+import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.ActivityInfo;
-import android.content.pm.ResolveInfo;
 import android.content.pm.ServiceInfo;
 import android.content.res.Configuration;
 import android.os.Bundle;
@@ -176,6 +178,7 @@ public class DialogApiTest {
             var recognizer = shadowOf(ShadowSpeechRecognizer.getLatestSpeechRecognizer());
             recognizer.triggerOnError(SpeechRecognizer.ERROR_AUDIO);
             idle();
+            assertTrue(controller.get().isFinishing());
             assertTrue(recognizer.isDestroyed());
             assertEquals("ERROR_AUDIO", result(0).getString("error"));
         }
@@ -296,16 +299,20 @@ public class DialogApiTest {
 
     private static void installSpeechService() {
         var packageManager = shadowOf(RuntimeEnvironment.getApplication().getPackageManager());
-        ResolveInfo service = new ResolveInfo();
-        service.serviceInfo = new ServiceInfo();
-        service.serviceInfo.packageName = "com.example.recognizer";
-        service.serviceInfo.name = "com.example.recognizer.RecognizerService";
-        packageManager.addResolveInfoForIntent(new Intent(RecognitionService.SERVICE_INTERFACE), service);
-        ResolveInfo activity = new ResolveInfo();
-        activity.activityInfo = new ActivityInfo();
-        activity.activityInfo.packageName = "com.example.recognizer";
-        activity.activityInfo.name = "com.example.recognizer.RecognizerActivity";
-        packageManager.addResolveInfoForIntent(new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH), activity);
+        ServiceInfo serviceInfo = new ServiceInfo();
+        serviceInfo.packageName = "com.example.recognizer";
+        serviceInfo.name = "com.example.recognizer.RecognizerService";
+        packageManager.addOrUpdateService(serviceInfo);
+        packageManager.addIntentFilterForService(
+            new ComponentName(serviceInfo.packageName, serviceInfo.name),
+            new IntentFilter(RecognitionService.SERVICE_INTERFACE));
+        ActivityInfo activityInfo = new ActivityInfo();
+        activityInfo.packageName = "com.example.recognizer";
+        activityInfo.name = "com.example.recognizer.RecognizerActivity";
+        packageManager.addOrUpdateActivity(activityInfo);
+        packageManager.addIntentFilterForActivity(
+            new ComponentName(activityInfo.packageName, activityInfo.name),
+            new IntentFilter(RecognizerIntent.ACTION_RECOGNIZE_SPEECH));
     }
 
     private static Intent request(String inputMethod) {
@@ -332,8 +339,8 @@ public class DialogApiTest {
     public static class DeferredResult {
         static ResultReturner.ResultWriter writer;
 
-        @Implementation protected static void returnData(Object context, Intent intent,
-                ResultReturner.ResultWriter pending) {
+        @Implementation protected static void returnData(BroadcastReceiver receiver, Context context, Intent intent,
+                ResultReturner.ResultWriter pending, Runnable onFinished) {
             assertNull("Dialog submitted more than one result", writer);
             writer = pending;
         }

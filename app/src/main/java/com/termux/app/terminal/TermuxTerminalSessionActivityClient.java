@@ -1,6 +1,5 @@
 package com.termux.app.terminal;
 
-import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.graphics.Typeface;
@@ -411,13 +410,13 @@ public class TermuxTerminalSessionActivityClient extends TermuxTerminalSessionCl
         AlertDialog dialog = new AlertDialog.Builder(mActivity)
             .setIcon(android.R.drawable.ic_dialog_alert)
             .setMessage(R.string.title_confirm_kill_process)
-            .setPositiveButton(android.R.string.yes, (d, id) -> {
+            .setPositiveButton(com.termux.shared.R.string.action_yes, (d, id) -> {
                 if (removeAfterExit)
                     exitSession(session);
                 else
                     session.finishIfRunning();
             })
-            .setNegativeButton(android.R.string.no, null)
+            .setNegativeButton(com.termux.shared.R.string.action_no, null)
             .create();
         showTrackedDialog(dialog);
     }
@@ -427,7 +426,6 @@ public class TermuxTerminalSessionActivityClient extends TermuxTerminalSessionCl
         if (service != null) service.requestSessionRemoval(session);
     }
 
-    @SuppressLint("InflateParams")
     public void renameSession(final TerminalSession sessionToRename) {
         if (sessionToRename == null || mActivity.isFinishing() || mActivity.isDestroyed()) return;
 

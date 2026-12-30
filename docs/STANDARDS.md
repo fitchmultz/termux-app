@@ -1,21 +1,24 @@
 # Engineering Standards
 
-This repository is a personal single-owner fork of `termux/termux-app` (`main`) targeting Mitch's Samsung Z Fold 8 (`SM-F971U1`, Android 17 / API 37). Apply these standards to all fork-owned and modified code; avoid gratuitous churn on untouched upstream files, but never let upstream alignment block deleting dead code or modernizing code we touch.
+This repository is a personal single-owner fork of `termux/termux-app` (`main`) targeting Mitch's Samsung Z Fold 8 (`SM-F971U1`, Android 17 / API 37). Because upstream sync is retired (`upstream` is a selective reference only), active fork modules have graduated to Tier 2 ownership. Avoid gratuitous churn on untouched upstream files, but never let upstream alignment block deleting dead code or modernizing code we touch.
 
-## Canonical Standards
+## Canonical Standards & Repository Record
 
 - [Agentic Engineering Baseline](https://fitchhub.com/standards/agent-baseline.md)
 - [Python Engineering Standard](https://fitchhub.com/standards/python.md)
 - [Strict Oxlint and Oxfmt Engineering Standard](https://fitchhub.com/standards/oxlint-oxfmt.md)
 - [ISO C23 Engineering Standard](https://fitchhub.com/standards/c23.md)
 
+Pinned standard versions, owner-approved standing waivers (including the Fold 8 `targetSdkVersion=28` / `NewApi` / `InlinedApi` waiver), and any finite `sizeOverrides` live in [`.fitchhub/standards-record.json`](../.fitchhub/standards-record.json). Executable configs (`ruff.toml`, `ty.toml`, `tools/ci/.oxlintrc.json`, `tools/ci/.oxfmtrc.json`, `tools/ci/tsconfig.json`, `.clang-format`, `.github/actionlint.yaml`) own per-tool rules; do not duplicate rule lists in documentation.
+
 ## Active Quality Gates
 
-- **Python (`tools/bootstrap/*.py`, `tools/ci/*.py`):** Python `3.15.3` (`.python-version`), `ruff` (`py315` target in `ruff.toml`), `ty` (`ty.toml`, `respect-type-ignore-comments = false` with strict error rules), and standard-library `unittest` tests. Narrow `ruff.toml` exemptions: omits `PT` (`unittest`-only repo), exempts `S101` and `ANN` in `tools/bootstrap/test_*.py`, and exempts `T20` (`print`) in CLI scripts.
-- **JavaScript (`tools/ci/generate-pi-kitty-fixture.mjs`):** Node.js 26 with `oxlint`, `oxfmt`, and `tsc` (`allowJs` + `checkJs`) configured under `tools/ci/`.
-- **C and C++ (production JNI + host harnesses):** `.clang-format`, ISO C23 for `tools/ci/jni_cleanup_harness.c`, and ISO C++23 for `local-socket.cpp` and `termux-shared/src/test/cpp/local-socket-test.cpp`. Both Linux gates use Clang static analysis, fatal ASan/LSan/UBSan, and an `-O2` runtime pass. JNI also enables Clang's function sanitizer; sockets run a separate fatal TSan pass. Before running sanitized harnesses, the gates verify that each runtime detects its injected fault and exits nonzero.
-- **Shell & GitHub Actions:** Checksum-pinned ShellCheck `0.12.0` on fork-owned `.sh` scripts and `gradlew`, plus `actionlint` on `.github/workflows/*.yml`. External actions use 40-character commit SHAs, container images use SHA-256 digests, manually downloaded quality tools (`ruff`, `ty`, `actionlint`, `shellcheck`) and `gh` CLI verify pinned SHA-256 checksums, and Android command-line tools are fetched by pinned archive ID (`17093898`) via `android-actions/setup-android`.
-- **Java & Documentation:** Fork-owned and modified Java code across `app/`, `terminal-emulator/`, `terminal-view/`, `termux-shared/`, and `termux-api/` enforces Baseline Axes 1 to 4 and [docs/OWNERSHIP.md](OWNERSHIP.md).
+- **Repository record, file sizes & supply-chain pins:** `tools/ci/check-waivers.mjs --probe` validates [`.fitchhub/standards-record.json`](../.fitchhub/standards-record.json), `tools/check-size.sh` enforces cross-language byte and line ceilings (synchronized with `.gitattributes` and `.ignore`), `tools/ci/check-java-size.sh` enforces Java module file-size ceilings, and `tools/ci/check_action_pins.py` enforces commit-SHA action pins and digest-pinned container images in `.github/workflows/`.
+- **Python (v1.6):** `ruff` (lint and format), `ty` (strict type checking), and standard-library `unittest` run with `-W error`, configured by `.python-version`, `ruff.toml`, and `ty.toml`.
+- **JavaScript (Oxlint/Oxfmt v6.4):** `oxlint`, `oxfmt`, `tsrs`, `tsc`, and `npm audit` configured under `tools/ci/`.
+- **C23 (v1.4) & C++23:** Production C++23 builds with `-fno-exceptions -fno-rtti`, `clang-format` enforces `.clang-format` across all 9 native C/C++ source and header files, and Linux native gates (`tools/ci/check-jni-cleanup.py` and `tools/ci/check-local-sockets.py`) run host and Android NDK Clang Static Analyzer plus fatal ASan/LSan/UBSan/TSan and `-O2` harnesses with upfront fault-injection sanitizer probes.
+- **Shell & GitHub Actions:** Checksum-pinned ShellCheck on tracked shell scripts and `gradlew`, plus `actionlint` (with `.github/actionlint.yaml`) on `.github/workflows/*.yml`.
+- **Java & Android:** `javac -Xlint:all -Werror` and full Android `lintDebug` (`abortOnError = true`, `warningsAsErrors = true`) across all modules, enforcing Baseline Axes 1 to 4 and [docs/OWNERSHIP.md](OWNERSHIP.md).
 
 ## Running Verification
 

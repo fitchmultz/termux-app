@@ -464,7 +464,7 @@ public class TerminalViewTest {
     }
 
     @Test public void accessibilityTracksIndependentRowsButIgnoresCursorMovement() {
-        ReflectionHelpers.setField(view, "mAccessibilityEnabled", true);
+        view.mAccessibility.onAccessibilityStateChanged(true);
         Canvas canvas = new Canvas();
         append(view.mEmulator, "many edits\r\nsecond");
         view.onScreenUpdated();

@@ -19,7 +19,6 @@ import android.util.SizeF;
 
 import com.termux.api.TermuxApiReceiver;
 import com.termux.api.apis.LocationServiceTransportTest.BlockingLocalSocketShadow;
-import com.termux.api.util.ResultReturner;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -61,7 +60,6 @@ public class AudioCameraAndInfraredApiTest {
     private final TermuxApiReceiver receiver = new TermuxApiReceiver();
 
     @Before public void setUp() {
-        ResultReturner.setContext(app);
         TrackBuilderHal.created.clear();
     }
 

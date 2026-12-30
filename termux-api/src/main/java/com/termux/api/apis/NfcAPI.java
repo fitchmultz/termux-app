@@ -80,13 +80,19 @@ public class NfcAPI {
             foregroundDispatchEnabled = true;
         }
 
+        // Foreground dispatch still delivers ACTION_TAG_DISCOVERED for unformatted tags.
+        @SuppressWarnings("deprecation")
+        private static boolean isNfcDiscoveryAction(@Nullable String action) {
+            return NfcAdapter.ACTION_TAG_DISCOVERED.equals(action)
+                    || NfcAdapter.ACTION_NDEF_DISCOVERED.equals(action)
+                    || NfcAdapter.ACTION_TECH_DISCOVERED.equals(action);
+        }
+
         @Override
         protected void onNewIntent(Intent intent) {
             super.onNewIntent(intent);
             String action = intent.getAction();
-            if (NfcAdapter.ACTION_TAG_DISCOVERED.equals(action)
-                    || NfcAdapter.ACTION_NDEF_DISCOVERED.equals(action)
-                    || NfcAdapter.ACTION_TECH_DISCOVERED.equals(action)) {
+            if (isNfcDiscoveryAction(action)) {
                 if (requestIntent == null) return;
                 Intent request = requestIntent;
                 requestIntent = null;

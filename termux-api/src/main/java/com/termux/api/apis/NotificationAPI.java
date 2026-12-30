@@ -49,7 +49,7 @@ public class NotificationAPI {
     public static void onReceiveShowNotification(TermuxApiReceiver apiReceiver, final Context context, final Intent intent) {
         Logger.logDebug(LOG_TAG, "onReceiveShowNotification");
 
-        ResultReturner.returnData(apiReceiver, intent, new ResultReturner.WithStringInput() {
+        ResultReturner.returnData(apiReceiver, context, intent, new ResultReturner.WithStringInput() {
             @Override
             public void writeResult(PrintWriter out) {
                 NotificationManager manager = context.getSystemService(NotificationManager.class);
@@ -93,27 +93,27 @@ public class NotificationAPI {
             String channelName = intent.getStringExtra("name");
 
             if (channelId == null || channelId.equals("")) {
-                ResultReturner.returnData(apiReceiver, intent, out -> out.println("Channel id not specified."));
+                ResultReturner.returnData(apiReceiver, context, intent, out -> out.println("Channel id not specified."));
                 return;
             }
 
             if (intent.getBooleanExtra("delete",false)) {
                 m.deleteNotificationChannel(channelId);
-                ResultReturner.returnData(apiReceiver, intent, out -> out.println("Deleted channel with id \""+channelId+"\"."));
+                ResultReturner.returnData(apiReceiver, context, intent, out -> out.println("Deleted channel with id \""+channelId+"\"."));
                 return;
             }
 
             if (channelName == null || channelName.equals("")) {
-                ResultReturner.returnData(apiReceiver, intent, out -> out.println("Cannot create a channel without a name."));
+                ResultReturner.returnData(apiReceiver, context, intent, out -> out.println("Cannot create a channel without a name."));
                 return;
             }
 
             NotificationChannel c = new NotificationChannel(channelId, channelName, priorityFromIntent(intent));
             m.createNotificationChannel(c);
-            ResultReturner.returnData(apiReceiver, intent, out -> out.println("Created channel with id \""+channelId+"\" and name \""+channelName+"\"."));
+            ResultReturner.returnData(apiReceiver, context, intent, out -> out.println("Created channel with id \""+channelId+"\" and name \""+channelName+"\"."));
         } catch (Exception e) {
             e.printStackTrace();
-            ResultReturner.returnData(apiReceiver, intent, out -> out.println("Could not create/delete channel."));
+            ResultReturner.returnData(apiReceiver, context, intent, out -> out.println("Could not create/delete channel."));
         }
     }
 
@@ -143,28 +143,52 @@ public class NotificationAPI {
         return buildNotification(context, intent, channel == null ? CHANNEL_ID : channel, null);
     }
 
-    private static Pair<Notification.Builder, String> buildNotification(Context context, Intent intent,
-                                                                        String channel, String body) {
+    // Legacy Notification.Builder priority setter preserves termux-notification --priority CLI behavior.
+    @SuppressWarnings("deprecation")
+    private static void applyLegacyPriority(Notification.Builder notification, Intent intent) {
         String priorityExtra = intent.getStringExtra("priority");
         if (priorityExtra == null) priorityExtra = "default";
-        int priority;
-        switch (priorityExtra) {
-            case "high":
-                priority = Notification.PRIORITY_HIGH;
-                break;
-            case "low":
-                priority = Notification.PRIORITY_LOW;
-                break;
-            case "max":
-                priority = Notification.PRIORITY_MAX;
-                break;
-            case "min":
-                priority = Notification.PRIORITY_MIN;
-                break;
-            default:
-                priority = Notification.PRIORITY_DEFAULT;
+        int priority = switch (priorityExtra) {
+            case "high" -> Notification.PRIORITY_HIGH;
+            case "low" -> Notification.PRIORITY_LOW;
+            case "max" -> Notification.PRIORITY_MAX;
+            case "min" -> Notification.PRIORITY_MIN;
+            default -> Notification.PRIORITY_DEFAULT;
+        };
+        notification.setPriority(priority);
+    }
+
+    // Legacy Notification.Builder alert setters preserve termux-notification CLI fields and channel precedence.
+    @SuppressWarnings("deprecation")
+    private static void applyLegacyAlertOptions(Notification.Builder notification, String channel,
+                                                int ledColor, int ledOnMs, int ledOffMs,
+                                                long[] vibratePattern, boolean useSound) {
+        if (ledColor != 0) {
+            notification.setLights(ledColor, ledOnMs, ledOffMs);
+
+            if (vibratePattern == null) {
+                // Hack to make led work without vibrating.
+                vibratePattern = new long[]{0};
+            }
         }
 
+        if (vibratePattern != null) {
+            // Do not force the user to specify a delay first element, let it be 0.
+            long[] vibrateArg = new long[vibratePattern.length + 1];
+            System.arraycopy(vibratePattern, 0, vibrateArg, 1, vibratePattern.length);
+            notification.setVibrate(vibrateArg);
+        }
+
+        if (useSound) notification.setSound(Settings.System.DEFAULT_NOTIFICATION_URI);
+
+        // As in Compat, the channel takes precedence over legacy per-notification alert values.
+        if (!channel.isEmpty()) {
+            notification.setSound(null).setDefaults(0).setLights(0, 0, 0).setVibrate(null);
+        }
+    }
+
+    private static Pair<Notification.Builder, String> buildNotification(Context context, Intent intent,
+                                                                        String channel, String body) {
         String title = intent.getStringExtra("title");
 
         String lightsArgbExtra = intent.getStringExtra("led-color");
@@ -197,7 +221,7 @@ public class NotificationAPI {
         notification.setSmallIcon(R.drawable.ic_event_note_black_24dp);
         notification.setColor(0xFF000000);
         notification.setContentTitle(title);
-        notification.setPriority(priority);
+        applyLegacyPriority(notification, intent);
         notification.setOngoing(ongoing);
         notification.setOnlyAlertOnce(alertOnce);
         notification.setWhen(System.currentTimeMillis());
@@ -213,6 +237,7 @@ public class NotificationAPI {
             String smallIconResourceName = String.format("ic_%1s_black_24dp", smallIconName);
             Integer smallIconResourceId = null;
             try {
+                // Dynamic drawable lookup by CLI --icon name requires getIdentifier().
                 //noinspection DiscouragedApi
                 smallIconResourceId = context.getResources().getIdentifier(smallIconResourceName, "drawable", context.getPackageName());
                 if (smallIconResourceId == 0) {
@@ -277,28 +302,7 @@ public class NotificationAPI {
             }
         }
 
-        if (ledColor != 0) {
-            notification.setLights(ledColor, ledOnMs, ledOffMs);
-
-            if (vibratePattern == null) {
-                // Hack to make led work without vibrating.
-                vibratePattern = new long[]{0};
-            }
-        }
-
-        if (vibratePattern != null) {
-            // Do not force the user to specify a delay first element, let it be 0.
-            long[] vibrateArg = new long[vibratePattern.length + 1];
-            System.arraycopy(vibratePattern, 0, vibrateArg, 1, vibratePattern.length);
-            notification.setVibrate(vibrateArg);
-        }
-
-        if (useSound) notification.setSound(Settings.System.DEFAULT_NOTIFICATION_URI);
-
-        // As in Compat, the channel takes precedence over legacy per-notification alert values.
-        if (!channel.isEmpty()) {
-            notification.setSound(null).setDefaults(0).setLights(0, 0, 0).setVibrate(null);
-        }
+        applyLegacyAlertOptions(notification, channel, ledColor, ledOnMs, ledOffMs, vibratePattern, useSound);
 
         notification.setAutoCancel(true);
 
@@ -354,7 +358,7 @@ public class NotificationAPI {
     public static void onReceiveRemoveNotification(TermuxApiReceiver apiReceiver, final Context context, final Intent intent) {
         Logger.logDebug(LOG_TAG, "onReceiveRemoveNotification");
 
-        ResultReturner.noteDone(apiReceiver, intent);
+        ResultReturner.noteDone(apiReceiver, context, intent);
         String notificationId = intent.getStringExtra("id");
         if (notificationId != null) {
             NotificationManager manager = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);

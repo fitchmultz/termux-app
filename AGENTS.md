@@ -8,7 +8,7 @@ This fork adds native terminal splits, adaptive controls, per-session drafts, an
 2. For user interactions, read [FOLD_WORKBENCH.md](FOLD_WORKBENCH.md). Trace splits and file staging in `app/src/main/java/com/termux/app/terminal/` (`TerminalPaneLayout.java`, `EvidenceDock.java`).
 3. For session and resource lifetimes, read [docs/OWNERSHIP.md](docs/OWNERSHIP.md). For Android process limits, boot scripts, and cleanup, see [docs/ANDROID_BACKGROUND.md](docs/ANDROID_BACKGROUND.md).
 4. For offline packages, see [tools/bootstrap/README.md](tools/bootstrap/README.md). The separately signed Android companion is covered in [docs/TERMUX_API_COMPANION.md](docs/TERMUX_API_COMPANION.md).
-5. For verification workflows and signed updates, see [docs/CI_RUNNER.md](docs/CI_RUNNER.md). For active engineering standards and quality gates, see [docs/STANDARDS.md](docs/STANDARDS.md).
+5. For verification workflows and signed updates, see [docs/CI_RUNNER.md](docs/CI_RUNNER.md). For active engineering standards, pinned versions, and standing waivers, see [docs/STANDARDS.md](docs/STANDARDS.md) and [.fitchhub/standards-record.json](.fitchhub/standards-record.json).
 
 ## Maintenance rules
 
@@ -20,7 +20,9 @@ This fork adds native terminal splits, adaptive controls, per-session drafts, an
 
 ## Fork Engineering Baseline
 
-Apply the [Agentic Engineering Baseline](https://fitchhub.com/standards/agent-baseline.md) (Axes 1 to 4) and language standards ([Python](https://fitchhub.com/standards/python.md), [Oxlint/Oxfmt](https://fitchhub.com/standards/oxlint-oxfmt.md), [ISO C23](https://fitchhub.com/standards/c23.md)) plus [ownership contracts](docs/OWNERSHIP.md) to fork-owned and modified code ([docs/STANDARDS.md](docs/STANDARDS.md)). Avoid gratuitous churn on untouched upstream files, but never let upstream alignment block deleting dead code or modernizing code we touch.
+Because upstream sync is retired (`upstream` is a selective reference only), active fork modules have graduated to Tier 2 ownership under the [Agentic Engineering Baseline](https://fitchhub.com/standards/agent-baseline.md) (Axes 1 to 4) and linked language standards ([Python](https://fitchhub.com/standards/python.md), [Oxlint/Oxfmt](https://fitchhub.com/standards/oxlint-oxfmt.md), [ISO C23](https://fitchhub.com/standards/c23.md)), plus [ownership contracts](docs/OWNERSHIP.md) ([docs/STANDARDS.md](docs/STANDARDS.md)). Pinned standard versions, owner-approved standing waivers, and any per-file size overrides live in [.fitchhub/standards-record.json](.fitchhub/standards-record.json); do not duplicate standard rule sets here. Avoid gratuitous churn on untouched upstream files, but never let upstream alignment block deleting dead code or modernizing code we touch.
+
+Before writing new code, search the repository for existing functions that already do what you need, and call them instead of writing your own.
 
 **No pointless tests:** Never add or keep tautological, always-passing, constant-echo, mock-echo, or ceremonial tests. Every test must falsifiably fail on a realistic Fold 8, Android 17, VT, native, lifecycle, or bootstrap defect.
 

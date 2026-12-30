@@ -19,10 +19,14 @@ public class TerminalEmulatorHardeningTest extends TerminalTestCase {
         mTerminal.append(bytes, bytes.length);
     }
 
-    private Object emulatorField(String name) throws ReflectiveOperationException {
-        var field = TerminalEmulator.class.getDeclaredField(name);
-        field.setAccessible(true);
-        return field.get(mTerminal);
+    private Object emulatorField(String... path) throws ReflectiveOperationException {
+        Object value = mTerminal;
+        for (String name : path) {
+            var field = value.getClass().getDeclaredField(name);
+            field.setAccessible(true);
+            value = field.get(value);
+        }
+        return value;
     }
 
     public void testInvalidUtf8ScalarsAndOverlongBoundariesAreReplaced() {
@@ -114,14 +118,14 @@ public class TerminalEmulatorHardeningTest extends TerminalTestCase {
 
     public void testInvalidResizePreservesCellSizeAndInFlightImage() throws Exception {
         withTerminalSized(8, 3).enterString(OSC + "1337;MultipartFile=inline=1" + BEL);
-        Object pending = emulatorField("mITermImage");
+        Object pending = emulatorField("mEscapeParser", "mOsc", "mITermImage");
         assertNotNull(pending);
         for (int[] dimensions : new int[][]{{1, 3}, {8, 1}}) {
             try {
                 mTerminal.resize(dimensions[0], dimensions[1], 22, 23);
                 fail("The terminal must be at least 2 by 2");
             } catch (IllegalArgumentException expected) {
-                assertSame(pending, emulatorField("mITermImage"));
+                assertSame(pending, emulatorField("mEscapeParser", "mOsc", "mITermImage"));
                 assertEnteringStringGivesResponse(CSI + "16t", CSI + "6;15;13t");
             }
         }
@@ -144,19 +148,19 @@ public class TerminalEmulatorHardeningTest extends TerminalTestCase {
 
     public void testInvalidSixelRasterDoesNotPreallocateFromDimensions() throws Exception {
         withTerminalSized(8, 3).enterString(DCS + "q\"1;1;1000000;1#");
-        assertTrue(((StringBuilder) emulatorField("mTerminalControlArgs")).capacity() < 8192);
+        assertTrue(((StringBuilder) emulatorField("mEscapeParser", "mTerminalControlArgs")).capacity() < 8192);
         enterString("1" + ST + "OK").assertLinesAre("OK      ", "        ", "        ");
     }
 
     public void testSixelReusesArgsBufferAcrossCommandAndDataFlushes() throws Exception {
         withTerminalSized(8, 3).enterString(DCS + "q#1;2;100;100;100????");
-        Object buffer = emulatorField("mTerminalControlArgs");
+        Object buffer = emulatorField("mEscapeParser", "mTerminalControlArgs");
         enterString("#1");
-        assertSame(buffer, emulatorField("mTerminalControlArgs"));
+        assertSame(buffer, emulatorField("mEscapeParser", "mTerminalControlArgs"));
         enterString("?".repeat(8192));
-        assertSame(buffer, emulatorField("mTerminalControlArgs"));
+        assertSame(buffer, emulatorField("mEscapeParser", "mTerminalControlArgs"));
         enterString(ST);
-        assertNotSame(buffer, emulatorField("mTerminalControlArgs"));
+        assertNotSame(buffer, emulatorField("mEscapeParser", "mTerminalControlArgs"));
     }
 
     public void testSgrMouseReportUsesAsciiDigitsInArabicLocale() {
@@ -183,7 +187,7 @@ public class TerminalEmulatorHardeningTest extends TerminalTestCase {
 
     public void testOverflowingOscPrefixCannotSelectLargerImageLimit() throws Exception {
         withTerminalSized(8, 3).enterString(OSC + "4294968633;");
-        assertEquals(8192, emulatorField("mTerminalControlArgsMaxLength"));
+        assertEquals(8192, emulatorField("mEscapeParser", "mTerminalControlArgsMaxLength"));
     }
 
     public void testOverflowingOscPaletteIndexDoesNotAliasValidColor() {
@@ -230,10 +234,10 @@ public class TerminalEmulatorHardeningTest extends TerminalTestCase {
     public void testMalformedOscReleasesArgsAndPendingMultipartImage() throws Exception {
         for (String malformed : List.of("bad;ignored", "4;abc;?", "4;256;?", "1337", "1337;")) {
             withTerminalSized(8, 2).enterString(OSC + "1337;MultipartFile=inline=1" + BEL);
-            assertNotNull(emulatorField("mITermImage"));
+            assertNotNull(emulatorField("mEscapeParser", "mOsc", "mITermImage"));
             enterString(OSC + malformed + BEL + "OK").assertLinesAre("OK      ", "        ");
-            assertNull("Retained multipart image after " + malformed, emulatorField("mITermImage"));
-            assertEquals(0, ((StringBuilder) emulatorField("mTerminalControlArgs")).length());
+            assertNull("Retained multipart image after " + malformed, emulatorField("mEscapeParser", "mOsc", "mITermImage"));
+            assertEquals(0, ((StringBuilder) emulatorField("mEscapeParser", "mTerminalControlArgs")).length());
         }
     }
 
@@ -287,7 +291,7 @@ public class TerminalEmulatorHardeningTest extends TerminalTestCase {
         assertEquals("https://alt.example", mTerminal.getHyperlinkUri(altLink));
         enterString("\033c");
         assertNull(mTerminal.getHyperlinkUri(altLink));
-        assertEquals(0, emulatorField("mHyperlinkOpensSinceSweep"));
+        assertEquals(0, emulatorField("mHyperlinks", "mHyperlinkOpensSinceSweep"));
         enterString(CSI + "?1049l");
         assertEquals("https://main.example", mTerminal.getHyperlinkAt(0, 0));
     }

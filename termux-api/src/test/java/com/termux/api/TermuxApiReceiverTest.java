@@ -6,8 +6,10 @@ import android.app.Application;
 import android.app.Notification;
 import android.app.NotificationManager;
 import android.app.RemoteInput;
+import android.content.BroadcastReceiver;
 import android.content.ClipboardManager;
 import android.content.ComponentName;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.content.pm.ApplicationInfo;
@@ -78,14 +80,9 @@ public class TermuxApiReceiverTest {
         static boolean deferOnFinished;
         static Runnable lastOnFinished;
 
-        @Implementation protected static void returnData(Object context, Intent intent,
-                ResultReturner.ResultWriter writer) throws Exception {
-            returnData(context, intent, writer, null);
-        }
-
-        @Implementation protected static void returnData(Object context, Intent intent,
+        @Implementation protected static void returnData(BroadcastReceiver receiver, Context context, Intent intent,
                 ResultReturner.ResultWriter writer, Runnable onFinished) throws Exception {
-            lastOwner = context;
+            lastOwner = receiver != null ? receiver : context;
             lastOnFinished = onFinished;
             if (writer instanceof ResultReturner.WithInput input) {
                 input.setInput(new ByteArrayInputStream(stdin.getBytes(StandardCharsets.UTF_8)));
@@ -115,8 +112,14 @@ public class TermuxApiReceiverTest {
         assertEquals(text, dispatch("Clipboard", new Intent().putExtra("api_version", "2"), ""));
     }
 
+    // Robolectric requires sendStickyBroadcast() to populate sticky ACTION_BATTERY_CHANGED broadcasts.
+    @SuppressWarnings("deprecation")
+    private void sendStickyBatteryBroadcast(Intent intent) {
+        app.sendStickyBroadcast(intent);
+    }
+
     @Test public void batteryStatusWritesJson() throws Exception {
-        app.sendStickyBroadcast(new Intent(Intent.ACTION_BATTERY_CHANGED)
+        sendStickyBatteryBroadcast(new Intent(Intent.ACTION_BATTERY_CHANGED)
             .putExtra(BatteryManager.EXTRA_TEMPERATURE, 255)
             .putExtra(BatteryManager.EXTRA_STATUS, BatteryManager.BATTERY_STATUS_CHARGING)
             .putExtra(BatteryManager.EXTRA_PLUGGED, BatteryManager.BATTERY_PLUGGED_USB));
@@ -255,11 +258,12 @@ public class TermuxApiReceiverTest {
             assertFalse("KeepAliveService must not remain in manifest", service.name.endsWith("KeepAliveService"));
         }
 
-        // R13-20: 6 dead permissions removed
+        // R13-20: dead permissions remain removed; RECEIVE_BOOT_COMPLETED is required by JobSchedulerAPI.setPersisted().
         Set<String> requested = new HashSet<>(Arrays.asList(info.requestedPermissions));
+        assertTrue("JobSchedulerAPI.setPersisted() requires RECEIVE_BOOT_COMPLETED",
+            requested.contains("android.permission.RECEIVE_BOOT_COMPLETED"));
         for (String deadPerm : new String[]{
             "android.permission.READ_PRIVILEGED_PHONE_STATE",
-            "android.permission.RECEIVE_BOOT_COMPLETED",
             "android.permission.REQUEST_DELETE_PACKAGES",
             "android.permission.REQUEST_INSTALL_PACKAGES",
             "android.permission.DUMP",

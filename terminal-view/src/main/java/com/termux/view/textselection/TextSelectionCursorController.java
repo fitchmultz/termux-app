@@ -18,7 +18,7 @@ import com.termux.terminal.TerminalRow;
 import com.termux.view.R;
 import com.termux.view.TerminalView;
 
-public class TextSelectionCursorController implements CursorController {
+public final class TextSelectionCursorController implements CursorController {
 
     private final TerminalView terminalView;
     private final TextSelectionHandleView mStartHandle, mEndHandle;

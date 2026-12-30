@@ -2,6 +2,8 @@ package com.termux.api.apis;
 
 import android.app.Application;
 import android.app.NotificationManager;
+import android.content.BroadcastReceiver;
+import android.content.Context;
 import android.content.Intent;
 import android.media.AudioManager;
 import android.media.MediaPlayer;
@@ -59,7 +61,7 @@ public class MediaMicVolumeVibrateHardeningTest {
     }
 
     @Test public void failedStopAndResetStillReleaseRecorderAndClearRecording() {
-        MediaRecorder recorder = new MediaRecorder();
+        MediaRecorder recorder = new MediaRecorder(app);
         mediaRecorder = recorder;
         isRecording = true;
         file = new File("recording.m4a");
@@ -78,7 +80,7 @@ public class MediaMicVolumeVibrateHardeningTest {
     @Test public void secondRecordDoesNotReplaceActiveFile() throws Exception {
         File active = new File(temp.getRoot(), "active.m4a");
         File existing = temp.newFile("existing.m4a");
-        mediaRecorder = new MediaRecorder();
+        mediaRecorder = new MediaRecorder(app);
 
         assertNull(recordHandler.handle(app, new Intent().putExtra("file", active.getPath())).error);
         assertEquals("Recording already in progress!",
@@ -275,12 +277,13 @@ public class MediaMicVolumeVibrateHardeningTest {
         static Object owner;
         static String stdout;
 
-        @Implementation protected static void returnData(Object context, Intent intent,
-                ResultReturner.ResultWriter writer) throws Exception {
-            owner = context;
+        @Implementation protected static void returnData(BroadcastReceiver receiver, Context context, Intent intent,
+                ResultReturner.ResultWriter writer, Runnable onFinished) throws Exception {
+            owner = receiver != null ? receiver : context;
             StringWriter output = new StringWriter();
             if (writer != null) writer.writeResult(new PrintWriter(output));
             stdout = output.toString();
+            if (onFinished != null) onFinished.run();
         }
     }
 

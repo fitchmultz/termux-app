@@ -10,8 +10,10 @@ java {
 
 android {
     lint {
-        // Personal Fold 8 runs Android 17 (API 37); targetSdk 28 keeps prefix execve() working.
-        disable 'NewApi'
+        abortOnError = true
+        warningsAsErrors = true
+        // Standing waiver android-target-sdk-28-fold8 (.fitchhub/standards-record.json).
+        disable 'NewApi', 'InlinedApi'
     }
 
     namespace = "com.termux.shared"
@@ -30,7 +32,13 @@ android {
         }
         externalNativeBuild {
             ndkBuild {
-                cppFlags.addAll(["-std=c++23", "-Wall", "-Wextra", "-Werror", "-Os", "-ffunction-sections", "-fdata-sections"])
+                cppFlags.addAll([
+                    "-std=c++23", "-fno-exceptions", "-fno-rtti",
+                    "-Wall", "-Wextra", "-Werror", "-Wpedantic",
+                    "-Wswitch-enum", "-Wformat=2", "-Wundef",
+                    "-Wconversion", "-Wsign-conversion", "-Wshadow",
+                    "-Os", "-ffunction-sections", "-fdata-sections"
+                ])
             }
         }
     }

@@ -9,7 +9,7 @@
   "endOfLine": "lf",
   "insertFinalNewline": true,
   "sortImports": false,
-  "sortPackageJson": true,
+  "sortPackageJson": false,
   "sortTailwindcss": false,
   "jsdoc": false
 }

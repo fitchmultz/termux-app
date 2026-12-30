@@ -1,12 +1,15 @@
-"""Shared host toolchain lookup and command execution helpers for Linux native CI gates."""
+"""Compiler, source policy, analyzer, and sanitizer checks shared by native CI gates."""
 
 from __future__ import annotations
 
 import os
+import platform
+import re
 import shlex
 import shutil
 import subprocess
 import sys
+from itertools import pairwise
 from pathlib import Path
 
 ASAN_PROBE = """\
@@ -25,6 +28,10 @@ int main(int argc, char **argv) {
         volatile char *p = (char *)malloc(32);
         if (p == NULL) return 0;
         *p = 1;
+    } else if (argv[1][0] == 'f') {
+        volatile double zero = 0.0;
+        volatile double quotient = 1.0 / zero;
+        (void)quotient;
     } else {
         volatile int max = INT_MAX;
         volatile int overflow = max + 1;
@@ -47,21 +54,44 @@ static void *write_shared(void *arg) {
     shared = 1;
     __atomic_store_n(&writer_done, 1, __ATOMIC_RELAXED);
     while (__atomic_load_n(&reader_done, __ATOMIC_RELAXED) == 0) {}
-    return NULL;
+    return nullptr;
 }
 
 int main(int argc, char **argv) {
     (void)argv;
     if (argc == 1) return 0;
     pthread_t writer;
-    if (pthread_create(&writer, NULL, write_shared, NULL) != 0) return 0;
+    if (pthread_create(&writer, nullptr, write_shared, nullptr) != 0) return 0;
     // Keep both threads alive during the race, without a happens-before edge.
     while (__atomic_load_n(&writer_done, __ATOMIC_RELAXED) == 0) {}
     (void)shared;
     __atomic_store_n(&reader_done, 1, __ATOMIC_RELAXED);
-    return pthread_join(writer, NULL);
+    return pthread_join(writer, nullptr);
 }
 """
+
+_C_TOKENS = re.compile(
+    r'//[^\n]*|/\*[\s\S]*?\*/|R"(?P<raw>[^\s()\\]{0,16})\([\s\S]*?\)(?P=raw)"|'
+    r'"(?:\\[\s\S]|[^"\\])*"|\b\d[\w\']*|\'(?:\\[\s\S]|[^\'\\])*\'|[A-Za-z_]\w*|\S',
+)
+_BANNED_CALLS = {
+    "alloca",
+    "gets",
+    "strcpy",
+    "strcat",
+    "sprintf",
+    "vsprintf",
+    "strerror",
+}
+_SCANF_FORMAT_ARGS = {
+    "scanf": 0,
+    "vscanf": 0,
+    "fscanf": 1,
+    "sscanf": 1,
+    "vfscanf": 1,
+    "vsscanf": 1,
+}
+_SCANF_STRINGS = re.compile(r"%%|%(?:l)?s")
 
 
 def find_executable(explicit: str | None, candidates: tuple[str, ...]) -> str | None:
@@ -75,13 +105,11 @@ def find_executable(explicit: str | None, candidates: tuple[str, ...]) -> str | 
 
 
 def is_clang(compiler: str) -> bool:
-    result = subprocess.run(
+    result = run(
         [compiler, "-E", "-x", "c", "-"],
-        input="#ifdef __clang__\ntermux_clang\n#endif\n",
-        check=True,
+        stdin="#ifdef __clang__\ntermux_clang\n#endif\n",
         timeout=15,
-        capture_output=True,
-        text=True,
+        capture=True,
     )
     return "termux_clang" in result.stdout.splitlines()
 
@@ -101,10 +129,26 @@ def sanitizer_env(*, thread: bool = False) -> dict[str, str]:
     return env
 
 
-def run(command: list[str], *, env: dict[str, str], timeout: int = 90) -> None:
+def run(
+    command: list[str],
+    *,
+    env: dict[str, str] | None = None,
+    timeout: int = 90,
+    check: bool = True,
+    capture: bool = False,
+    stdin: str | None = None,
+) -> subprocess.CompletedProcess[str]:
     sys.stdout.write("+ " + shlex.join(command) + "\n")
     sys.stdout.flush()
-    subprocess.run(command, env=env, check=True, timeout=timeout)
+    return subprocess.run(  # noqa: S603 -- validated compiler/harness argv
+        command,
+        env=env,
+        check=check,
+        timeout=timeout,
+        capture_output=capture,
+        input=stdin,
+        text=True,
+    )
 
 
 def check_sanitizer_runtime(
@@ -129,16 +173,144 @@ def check_sanitizer_runtime(
             ("uaf", "AddressSanitizer: heap-use-after-free"),
             ("leak", "LeakSanitizer: detected memory leaks"),
             ("overflow", "runtime error: signed integer overflow"),
+            ("float-divide-by-zero", "runtime error: division by zero"),
         )
     )
     for fault, diagnostic in faults:
-        command = [str(binary), fault]
-        print("+ " + shlex.join(command), flush=True)
-        result = subprocess.run(
-            command, env=env, check=False, capture_output=True, text=True, timeout=20
+        result = run(
+            [str(binary), fault], env=env, timeout=20, check=False, capture=True
         )
         if result.returncode == 0 or diagnostic not in result.stderr:
             sys.exit(
                 f"{name}: expected fatal {fault} (status {result.returncode}); "
-                f"diagnostic: {diagnostic}\n{result.stdout}{result.stderr}"
+                f"diagnostic: {diagnostic}\n{result.stdout}{result.stderr}",
             )
+
+
+def _has_unbounded_scanf(tokens: list[str], open_paren: int, format_arg: int) -> bool:
+    depth = 0
+    arg = 0
+    literal: list[str] = []
+    for item in tokens[open_paren + 1 :]:
+        if item in (")", ",") and depth == 0:
+            if arg == format_arg or item == ")":
+                break
+            arg += 1
+        elif item == "(":
+            depth += 1
+        elif item == ")":
+            depth -= 1
+        elif arg == format_arg and item.startswith('"'):
+            literal.append(item[1:-1])
+    return any(match != "%%" for match in _SCANF_STRINGS.findall("".join(literal)))
+
+
+def _check_source_calls(path: Path) -> None:
+    source = path.read_text(encoding="utf-8").replace("\\\n", "")
+    matches = [
+        match
+        for match in _C_TOKENS.finditer(source)
+        if not match[0].startswith(("//", "/*"))
+    ]
+    tokens = [match[0] for match in matches]
+    for index, (name, following) in enumerate(pairwise(tokens)):
+        if following != "(":
+            continue
+        format_arg = _SCANF_FORMAT_ARGS.get(name)
+        if name in _BANNED_CALLS or (
+            format_arg is not None
+            and _has_unbounded_scanf(tokens, index + 1, format_arg)
+        ):
+            line = source.count("\n", 0, matches[index].start()) + 1
+            sys.exit(f"{path}:{line}: prohibited or unbounded call to {name}")
+
+
+def check_native_sources(
+    build: list[str],
+    sources: tuple[Path, ...],
+    headers: tuple[Path, ...],
+    *,
+    language: str,
+    env: dict[str, str],
+    fallback: bool = False,
+) -> None:
+    for path in (*sources, *headers):
+        _check_source_calls(path)
+    syntax = [*build, "-Werror=vla", "-fsyntax-only"]
+    for source in sources:
+        run([*syntax, str(source)], env=env)
+        if fallback:
+            run([*syntax, "-DCOMPAT_C23_FORCE_FALLBACK", str(source)], env=env)
+    for header in headers:
+        run([*syntax, "-x", language, "-include", str(header), "/dev/null"], env=env)
+
+
+def check_static_analyzer(
+    build: list[str],
+    sources: tuple[Path, ...],
+    *,
+    env: dict[str, str],
+) -> None:
+    for source in sources:
+        run(
+            [
+                *build,
+                "-O2",
+                "-DNDEBUG",
+                "--analyze",
+                "-Xanalyzer",
+                "-analyzer-output=text",
+                "-Xanalyzer",
+                "-analyzer-werror",
+                str(source),
+                "-o",
+                "/dev/null",
+            ],
+            env=env,
+        )
+
+
+def android_analyzer(language: str, env: dict[str, str]) -> list[str] | None:
+    ndk_home = env.get("ANDROID_NDK_HOME")
+    sdk_home = env.get("ANDROID_HOME")
+    if ndk_home:
+        candidates = [Path(ndk_home)]
+    elif sdk_home:
+        sdk = Path(sdk_home)
+        versions = [
+            path
+            for path in (sdk / "ndk").glob("*")
+            if re.fullmatch(r"\d+(\.\d+)*", path.name)
+        ]
+        candidates = [
+            *sorted(
+                versions,
+                key=lambda path: tuple(map(int, path.name.split("."))),
+                reverse=True,
+            ),
+            sdk / "ndk-bundle",
+        ]
+    else:
+        return None
+
+    if sys.platform == "darwin":
+        host = "darwin-x86_64"
+    elif sys.platform.startswith("linux") and platform.machine() in {"x86_64", "amd64"}:
+        host = "linux-x86_64"
+    else:
+        return None
+    for ndk in candidates:
+        toolchain = ndk / "toolchains/llvm/prebuilt" / host
+        compiler = toolchain / "bin" / ("clang" if language == "c" else "clang++")
+        sysroot = toolchain / "sysroot"
+        if compiler.is_file() and sysroot.is_dir():
+            return [
+                str(compiler),
+                "--target=aarch64-linux-android28",
+                f"--sysroot={sysroot}",
+            ]
+    if ndk_home:
+        sys.exit(
+            f"Android NDK compiler and sysroot unavailable in ANDROID_NDK_HOME: {ndk_home}"
+        )
+    return None

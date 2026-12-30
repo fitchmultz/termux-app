@@ -16,6 +16,7 @@ import android.widget.EditText;
 
 import com.termux.R;
 import com.termux.app.TermuxActivity;
+import com.termux.app.TermuxActivityTestBridge;
 import com.termux.app.TermuxApplication;
 import com.termux.app.TermuxService;
 import com.termux.app.terminal.io.TermuxTerminalExtraKeys;
@@ -277,8 +278,6 @@ public class KeyboardNavigationTest extends KeyboardNavigationFixture {
         TermuxActivity activity = controller.get();
         TermuxService service = activity.getTermuxService();
         NotificationManager manager = app.getSystemService(NotificationManager.class);
-        assertEquals(NotificationManager.IMPORTANCE_LOW,
-            manager.getNotificationChannel(TermuxConstants.TERMUX_APP_NOTIFICATION_CHANNEL_ID).getImportance());
         assertSame(active, activity.getCurrentSession());
         TestSessions.markShell(failed, -1);
         ReflectionHelpers.setField(failed, "mShellExitStatus", 7);
@@ -286,8 +285,9 @@ public class KeyboardNavigationTest extends KeyboardNavigationFixture {
         Notification notification = Shadows.shadowOf(manager).getNotification(TermuxConstants.TERMUX_APP_NOTIFICATION_ID);
         assertTrue(notification.extras.getCharSequence(Notification.EXTRA_TEXT).toString().contains("exited (7)"));
         assertTrue((notification.flags & Notification.FLAG_ONLY_ALERT_ONCE) != 0);
-        assertNull(notification.sound);
-        assertNull(notification.vibrate);
+        var channel = manager.getNotificationChannel(notification.getChannelId());
+        assertEquals(NotificationManager.IMPORTANCE_LOW, channel.getImportance());
+        assertFalse(channel.shouldVibrate());
         Intent tap = new Intent(Shadows.shadowOf(notification.contentIntent).getSavedIntent());
         controller.newIntent(tap);
         assertSame(failed, activity.getCurrentSession());
@@ -352,13 +352,13 @@ public class KeyboardNavigationTest extends KeyboardNavigationFixture {
         assertFalse("Hiding toolbar must collapse Evidence Dock", activity.isEvidenceDockVisible());
         assertEquals(View.GONE, activity.findViewById(com.termux.R.id.terminal_toolbar_stacked_text_input_row).getVisibility());
 
-        // Hiding startup keyboard must preserve SOFT_INPUT_ADJUST_RESIZE.
-        com.termux.shared.view.KeyboardUtils.setSoftInputModeAdjustResize(activity);
+        // Hiding the startup keyboard must leave IME inset handling to the activity.
+        com.termux.shared.view.KeyboardUtils.useImeInsetsForLayout(activity);
         com.termux.shared.view.KeyboardUtils.setSoftKeyboardAlwaysHiddenFlags(activity);
         int softInputMode = activity.getWindow().getAttributes().softInputMode;
         assertEquals(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN,
             softInputMode & android.view.WindowManager.LayoutParams.SOFT_INPUT_MASK_STATE);
-        assertEquals(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE,
+        assertEquals(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING,
             softInputMode & android.view.WindowManager.LayoutParams.SOFT_INPUT_MASK_ADJUST);
 
     }
@@ -374,8 +374,7 @@ public class KeyboardNavigationTest extends KeyboardNavigationFixture {
         try {
             androidx.viewpager.widget.ViewPager pager = activity.getTerminalToolbarViewPager();
             pager.clearOnPageChangeListeners();
-            ReflectionHelpers.callInstanceMethod(activity, "setTerminalToolbarView",
-                ClassParameter.from(android.os.Bundle.class, null));
+            TermuxActivityTestBridge.initializeToolbar(activity);
             View root = activity.findViewById(com.termux.R.id.activity_termux_root_view);
             TestActivities.size(root, 900, 650);
             activity.getTerminalPanes().openBeside(first);

@@ -1,5 +1,18 @@
-*           text=auto
-*.bat       text eol=crlf
-*.gradle    text eol=lf
-*.mk        text eol=lf
-*.sh        text eol=lf
+*                                             text=auto
+*.bat                                         text eol=crlf
+*.gradle                                      text eol=lf
+*.mk                                          text eol=lf
+*.sh                                          text eol=lf
+
+# Generated, vendored, and frozen artifacts (synchronized with .ignore)
+gradlew                                       text eol=lf linguist-generated=true
+gradlew.bat                                   text eol=crlf linguist-generated=true
+gradle/wrapper/gradle-wrapper.jar             linguist-vendored=true binary
+tools/bootstrap/bootstrap.lock.json           linguist-generated=true
+tools/bootstrap/bootstrap.lock.InRelease      linguist-vendored=true
+tools/ci/package-lock.json                    linguist-generated=true
+app/src/test/resources/pi-iterm2-preview.ansi linguist-generated=true
+app/src/test/resources/pi-kitty-preview.ansi  linguist-generated=true
+app/src/main/baseline-prof.txt                linguist-generated=true
+termux-api/src/main/res/drawable/ic_*.xml     linguist-vendored=true
+site/assets/sponsors/*.png                    linguist-vendored=true binary

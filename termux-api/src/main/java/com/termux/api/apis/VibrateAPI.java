@@ -20,7 +20,7 @@ public class VibrateAPI {
     public static void onReceive(TermuxApiReceiver apiReceiver, Context context, Intent intent) {
         Logger.logDebug(LOG_TAG, "onReceive");
 
-        ResultReturner.returnData(apiReceiver, intent, out -> {
+        ResultReturner.returnData(apiReceiver, context, intent, out -> {
             if (!intent.getBooleanExtra("force", false)) {
                 AudioManager audio = context.getSystemService(AudioManager.class);
                 NotificationManager notifications = context.getSystemService(NotificationManager.class);

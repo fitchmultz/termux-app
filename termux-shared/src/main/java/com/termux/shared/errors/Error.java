@@ -14,6 +14,8 @@ import java.util.List;
 
 public class Error implements Serializable {
 
+    private static final long serialVersionUID = 1L;
+
     /** The optional error label. */
     private String label;
     /** The error type. */
@@ -23,7 +25,7 @@ public class Error implements Serializable {
     /** The error message. */
     private String message;
     /** The error exceptions. */
-    private List<Throwable> throwablesList;
+    private ArrayList<Throwable> throwablesList;
 
     private static final String LOG_TAG = "Error";
 
@@ -84,12 +86,12 @@ public class Error implements Serializable {
         this.throwablesList = copyThrowables(throwablesList);
     }
 
-    private static List<Throwable> copyThrowables(List<Throwable> throwables) {
-        if (throwables == null || throwables.isEmpty()) return Collections.emptyList();
-        List<Throwable> copy = new ArrayList<>();
+    private static ArrayList<Throwable> copyThrowables(List<Throwable> throwables) {
+        ArrayList<Throwable> copy = new ArrayList<>();
+        if (throwables == null || throwables.isEmpty()) return copy;
         for (Throwable throwable : throwables)
             if (throwable != null) copy.add(throwable);
-        return copy.isEmpty() ? Collections.emptyList() : Collections.unmodifiableList(copy);
+        return copy;
     }
 
     public synchronized Error setLabel(String label) {
@@ -125,7 +127,9 @@ public class Error implements Serializable {
     }
 
     public synchronized List<Throwable> getThrowablesList() {
-        return throwablesList;
+        return throwablesList == null || throwablesList.isEmpty()
+            ? Collections.emptyList()
+            : Collections.unmodifiableList(throwablesList);
     }
 
 

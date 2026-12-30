@@ -69,14 +69,14 @@ public class TermuxServiceCompletionTest {
         command.resultConfig.resultPendingIntent = PendingIntent.getBroadcast(service, 1,
             new Intent("test.plugin.result"), 0);
         service.unsetTermuxTerminalSessionClient();
-        int before = Shadows.shadowOf((Application) service.getApplication()).getBroadcastIntents().size();
+        int before = Shadows.shadowOf(service.getApplication()).getBroadcastIntents().size();
         exited(7);
         assertTrue(manager.mTermuxSessions.isEmpty());
         assertEquals(7, command.resultData.exitCode.intValue());
-        assertEquals(before + 1, Shadows.shadowOf((Application) service.getApplication()).getBroadcastIntents().size());
+        assertEquals(before + 1, Shadows.shadowOf(service.getApplication()).getBroadcastIntents().size());
         service.getTermuxTerminalSessionClient().onSessionFinished(terminal);
         service.onTermuxSessionExited(session);
-        assertEquals(before + 1, Shadows.shadowOf((Application) service.getApplication()).getBroadcastIntents().size());
+        assertEquals(before + 1, Shadows.shadowOf(service.getApplication()).getBroadcastIntents().size());
     }
 
     @Test public void requestedKillSurvivesActivityClientReplacement() {
@@ -132,14 +132,12 @@ public class TermuxServiceCompletionTest {
         ReflectionHelpers.callInstanceMethod(service, "killAllTermuxExecutionCommands");
     }
 
-    @SuppressWarnings({"rawtypes", "unchecked"})
     private void requestUserStop() {
-        Class stopRequest = ReflectionHelpers.getField(service, "mStopRequest").getClass();
-        ReflectionHelpers.setField(service, "mStopRequest", Enum.valueOf(stopRequest, "USER"));
+        service.requestUserStopForTest();
     }
 
     private int results() {
-        return Shadows.shadowOf((Application) service.getApplication()).getBroadcastIntents().size();
+        return Shadows.shadowOf(service.getApplication()).getBroadcastIntents().size();
     }
 
     @Test public void userShutdownRetiresCancelledNonPluginOnlyAfterNativeExit() {
@@ -207,8 +205,8 @@ public class TermuxServiceCompletionTest {
         try {
             assertThrows(SecurityException.class,
                 () -> ReflectionHelpers.callInstanceMethod(service, "actionAcquireWakeLock"));
-            assertEquals("Must preserve WIFI_MODE_FULL_HIGH_PERF for background/screen-off sessions",
-                WifiManager.WIFI_MODE_FULL_HIGH_PERF, FailingWifiLockShadow.lastLockType);
+            assertEquals("Use the lock mode Android 14+ maps the former high-performance mode to",
+                WifiManager.WIFI_MODE_FULL_LOW_LATENCY, FailingWifiLockShadow.lastLockType);
             PowerManager.WakeLock latest = ShadowPowerManager.getLatestWakeLock();
             assertNotNull(latest);
             assertFalse("Power wake lock must be released when Wi-Fi lock acquisition throws", latest.isHeld());

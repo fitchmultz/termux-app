@@ -2,14 +2,15 @@ package com.termux.api.apis;
 
 import android.Manifest;
 import android.app.Application;
-import android.app.IntentService;
 import android.app.Service;
+import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.hardware.Sensor;
 import android.hardware.SensorManager;
 import android.net.LocalSocket;
 import android.net.LocalSocketAddress;
+import android.os.IBinder;
 
 import com.termux.api.util.ResultReturner;
 
@@ -22,7 +23,7 @@ import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
 import org.robolectric.annotation.Implementation;
 import org.robolectric.annotation.Implements;
-import org.robolectric.shadows.ShadowSensor;
+import org.robolectric.shadows.SensorBuilder;
 import org.robolectric.shadows.ShadowSensorManager;
 import org.robolectric.shadows.ShadowService;
 import org.robolectric.util.ReflectionHelpers;
@@ -45,7 +46,7 @@ import static org.robolectric.Shadows.shadowOf;
 
 /**
  * Exercises production {@link ResultReturner} (no ResultReturner shadow) across failed socket
- * connection and synchronous {@link IntentService} ownership boundaries.
+ * connection and synchronous {@link ResultReturner.SynchronousWorker} ownership boundaries.
  */
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 37, application = Application.class)
@@ -237,13 +238,11 @@ public class LocationServiceTransportTest {
         }
     }
 
-    public static class DummyIntentService extends IntentService {
-        public DummyIntentService() {
-            super("DummyIntentService");
-        }
-
+    public static class DummySynchronousService extends Service implements ResultReturner.SynchronousWorker {
         @Override
-        protected void onHandleIntent(Intent intent) {}
+        public IBinder onBind(Intent intent) {
+            return null;
+        }
     }
 
     @Test
@@ -251,7 +250,6 @@ public class LocationServiceTransportTest {
         Application app = RuntimeEnvironment.getApplication();
         shadowOf(app).grantPermissions(Manifest.permission.ACCESS_BACKGROUND_LOCATION,
             Manifest.permission.ACCESS_FINE_LOCATION);
-        ResultReturner.setContext(app);
 
         InstrumentedLocationService service = Robolectric.buildService(InstrumentedLocationService.class)
             .create().get();
@@ -277,7 +275,6 @@ public class LocationServiceTransportTest {
     @Config(shadows = CountingServiceShadow.class)
     public void wallpaperServiceStopsSelfOnceWhenProductionConnectFails() throws Exception {
         Application app = RuntimeEnvironment.getApplication();
-        ResultReturner.setContext(app);
 
         InstrumentedWallpaperService service = Robolectric.buildService(InstrumentedWallpaperService.class)
             .create().get();
@@ -302,9 +299,8 @@ public class LocationServiceTransportTest {
     @Test
     public void synchronousIntentServicePathInvokesOnFinishedExactlyOnceEvenWhenOnFinishedThrowsError() {
         Application app = RuntimeEnvironment.getApplication();
-        ResultReturner.setContext(app);
 
-        DummyIntentService intentService = Robolectric.buildService(DummyIntentService.class).create().get();
+        DummySynchronousService intentService = Robolectric.buildService(DummySynchronousService.class).create().get();
         AtomicBoolean writerEntered = new AtomicBoolean(false);
         AtomicInteger onFinishedCalls = new AtomicInteger(0);
 
@@ -327,7 +323,6 @@ public class LocationServiceTransportTest {
     @Config(shadows = BlockingLocalSocketShadow.class)
     public void sensorOneShotWaitsForDelayedTransportThenStopsCleanly() throws Exception {
         Application app = RuntimeEnvironment.getApplication();
-        ResultReturner.setContext(app);
 
         CountDownLatch connectEntered = new CountDownLatch(1);
         CountDownLatch releaseConnect = new CountDownLatch(1);
@@ -361,7 +356,6 @@ public class LocationServiceTransportTest {
     @Config(shadows = BlockingLocalSocketShadow.class)
     public void sensorDestroyedInstanceLateTransportDoesNotStopReplacementInstance() throws Exception {
         Application app = RuntimeEnvironment.getApplication();
-        ResultReturner.setContext(app);
 
         CountDownLatch entered1 = new CountDownLatch(1);
         CountDownLatch release1 = new CountDownLatch(1);
@@ -417,7 +411,6 @@ public class LocationServiceTransportTest {
     @Config(shadows = BlockingLocalSocketShadow.class)
     public void mediaIdleCommandWaitsForDelayedFailedTransportThenStopsCleanly() throws Exception {
         Application app = RuntimeEnvironment.getApplication();
-        ResultReturner.setContext(app);
 
         CountDownLatch connectEntered = new CountDownLatch(1);
         CountDownLatch releaseConnect = new CountDownLatch(1);
@@ -451,11 +444,10 @@ public class LocationServiceTransportTest {
     @Config(shadows = BlockingLocalSocketShadow.class)
     public void sensorWriterCancelledBeforeRunStillConnectsAndClosesCleanly() throws Exception {
         Application app = RuntimeEnvironment.getApplication();
-        ResultReturner.setContext(app);
 
         SensorManager sensorManager = (SensorManager) app.getSystemService(Context.SENSOR_SERVICE);
         ShadowSensorManager shadowSensorManager = shadowOf(sensorManager);
-        Sensor accelerometer = ShadowSensor.newInstance(Sensor.TYPE_ACCELEROMETER);
+        Sensor accelerometer = SensorBuilder.newBuilder().setType(Sensor.TYPE_ACCELEROMETER).build();
         ReflectionHelpers.setField(accelerometer, "mName", "Goldfish Accelerometer");
         shadowSensorManager.addSensor(accelerometer);
 
@@ -463,9 +455,9 @@ public class LocationServiceTransportTest {
         CountDownLatch allowWriter1Run = new CountDownLatch(1);
         AtomicReference<SensorAPI.SensorReaderService.SensorOutputWriter> writer1Ref = new AtomicReference<>();
 
-        SensorAPI.SensorReaderService.writerFactory = addr -> {
+        SensorAPI.SensorReaderService.writerFactory = (ctx, addr) -> {
             SensorAPI.SensorReaderService.SensorOutputWriter w =
-                new SensorAPI.SensorReaderService.SensorOutputWriter(addr) {
+                new SensorAPI.SensorReaderService.SensorOutputWriter(ctx, addr) {
                     @Override
                     public void run() {
                         writer1EnteredRun.countDown();
@@ -563,11 +555,10 @@ public class LocationServiceTransportTest {
     @Config(shadows = BlockingLocalSocketShadow.class)
     public void sensorDestroyedInstanceWriterFinishDoesNotAffectReplacementInstance() throws Exception {
         Application app = RuntimeEnvironment.getApplication();
-        ResultReturner.setContext(app);
 
         SensorManager sensorManager = (SensorManager) app.getSystemService(Context.SENSOR_SERVICE);
         ShadowSensorManager shadowSensorManager = shadowOf(sensorManager);
-        Sensor accelerometer = ShadowSensor.newInstance(Sensor.TYPE_ACCELEROMETER);
+        Sensor accelerometer = SensorBuilder.newBuilder().setType(Sensor.TYPE_ACCELEROMETER).build();
         ReflectionHelpers.setField(accelerometer, "mName", "Goldfish Accelerometer");
         shadowSensorManager.addSensor(accelerometer);
 
@@ -575,10 +566,10 @@ public class LocationServiceTransportTest {
         CountDownLatch allowWriter1Run = new CountDownLatch(1);
         AtomicReference<SensorAPI.SensorReaderService.SensorOutputWriter> writer1Ref = new AtomicReference<>();
 
-        SensorAPI.SensorReaderService.writerFactory = addr -> {
+        SensorAPI.SensorReaderService.writerFactory = (ctx, addr) -> {
             if ("sensor-old-inst".equals(addr)) {
                 SensorAPI.SensorReaderService.SensorOutputWriter w =
-                    new SensorAPI.SensorReaderService.SensorOutputWriter(addr) {
+                    new SensorAPI.SensorReaderService.SensorOutputWriter(ctx, addr) {
                         @Override
                         public void run() {
                             writer1EnteredRun.countDown();
@@ -602,7 +593,7 @@ public class LocationServiceTransportTest {
                 writer1Ref.set(w);
                 return w;
             }
-            return new SensorAPI.SensorReaderService.SensorOutputWriter(addr);
+            return new SensorAPI.SensorReaderService.SensorOutputWriter(ctx, addr);
         };
 
         InstrumentedSensorService service1 = Robolectric.buildService(InstrumentedSensorService.class).create().get();
@@ -644,19 +635,18 @@ public class LocationServiceTransportTest {
     @Config(shadows = {BlockingLocalSocketShadow.class, CountingServiceShadow.class})
     public void sensorWriterConnectErrorCompletesAndStopsServiceExactlyOnce() throws Exception {
         Application app = RuntimeEnvironment.getApplication();
-        ResultReturner.setContext(app);
 
         SensorManager sensorManager = (SensorManager) app.getSystemService(Context.SENSOR_SERVICE);
         ShadowSensorManager shadowSensorManager = shadowOf(sensorManager);
-        Sensor accelerometer = ShadowSensor.newInstance(Sensor.TYPE_ACCELEROMETER);
+        Sensor accelerometer = SensorBuilder.newBuilder().setType(Sensor.TYPE_ACCELEROMETER).build();
         ReflectionHelpers.setField(accelerometer, "mName", "Goldfish Accelerometer");
         shadowSensorManager.addSensor(accelerometer);
 
         BlockingLocalSocketShadow.failOnConnect = true;
         AtomicReference<SensorAPI.SensorReaderService.SensorOutputWriter> writerRef = new AtomicReference<>();
-        SensorAPI.SensorReaderService.writerFactory = addr -> {
+        SensorAPI.SensorReaderService.writerFactory = (ctx, addr) -> {
             SensorAPI.SensorReaderService.SensorOutputWriter w =
-                new SensorAPI.SensorReaderService.SensorOutputWriter(addr);
+                new SensorAPI.SensorReaderService.SensorOutputWriter(ctx, addr);
             writerRef.set(w);
             return w;
         };
@@ -688,7 +678,6 @@ public class LocationServiceTransportTest {
     @Config(shadows = {BlockingLocalSocketShadow.class, CountingServiceShadow.class})
     public void wallpaperBlockedResultTransportDoesNotBlockSubsequentRequestAndDelaysStop() throws Exception {
         Application app = RuntimeEnvironment.getApplication();
-        ResultReturner.setContext(app);
 
         CountDownLatch entered1 = new CountDownLatch(1);
         CountDownLatch release1 = new CountDownLatch(1);
@@ -750,7 +739,6 @@ public class LocationServiceTransportTest {
     @Test
     public void resultReturnerInvokesOnFinishedOnceOnPreTransportThrow() {
         Application app = RuntimeEnvironment.getApplication();
-        ResultReturner.setContext(app);
 
         AtomicInteger onFinishedCalls = new AtomicInteger(0);
         Intent failingIntent = new Intent() {
@@ -781,7 +769,7 @@ public class LocationServiceTransportTest {
         }
 
         @Implementation
-        protected static void returnData(Object context, Intent intent,
+        protected static void returnData(BroadcastReceiver receiver, Context context, Intent intent,
                                          ResultReturner.ResultWriter writer, Runnable onFinished) {
             String sock = intent.getStringExtra("socket_output");
             if ("wp-hold-1".equals(sock)) {
@@ -809,7 +797,6 @@ public class LocationServiceTransportTest {
     @Config(shadows = {StartFailureResultReturnerShadow.class, CountingServiceShadow.class})
     public void wallpaperStartFailureDoesNotConsumeAnotherOutstandingRequestCount() throws Exception {
         Application app = RuntimeEnvironment.getApplication();
-        ResultReturner.setContext(app);
         StartFailureResultReturnerShadow.reset();
 
         CountDownLatch hold1Started = new CountDownLatch(1);

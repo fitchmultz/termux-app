@@ -7,6 +7,7 @@ import android.content.Intent;
 import android.os.Bundle;
 import android.os.Looper;
 import android.view.ContextMenu;
+import android.view.MenuItem;
 import android.view.autofill.AutofillManager;
 import android.widget.EditText;
 
@@ -81,9 +82,11 @@ public class TermuxActivityTestLifecycle {
             activity.saveInstanceState(state);
         }
         try (var restored = start(new Intent(shortcut), state)) {
+            assertFalse(restored.get().isFinishing());
             assertEquals(2, manager.mTermuxSessions.size());
         }
         try (var restored = start(shortcut("new-launch"), state)) {
+            assertFalse(restored.get().isFinishing());
             assertEquals(3, manager.mTermuxSessions.size());
         }
     }
@@ -127,10 +130,10 @@ public class TermuxActivityTestLifecycle {
             var menu = createContextMenu(activity, origin);
             activity.getTerminalPanes().activate(secondary);
             assertSame(other, activity.getCurrentSession());
-            activity.onContextItemSelected(menu.findItem(menuId("CONTEXT_MENU_RESET_TERMINAL_ID")));
+            activity.onContextItemSelected(findMenuItem(activity, menu, R.string.action_reset_terminal));
             assertFalse(original.getEmulator().isBracketedPasteModeEnabled());
             assertTrue(other.getEmulator().isBracketedPasteModeEnabled());
-            activity.onContextItemSelected(menu.findItem(menuId("CONTEXT_MENU_STAGE_EVIDENCE")));
+            activity.onContextItemSelected(findMenuItem(activity, menu, R.string.evidence_selection));
             assertSame(original, activity.getCurrentSession());
             EvidenceStore store = ((TestApplication) app).getEvidenceStore();
             assertEquals("origin selection", store.get(original.mHandle).text);
@@ -166,7 +169,7 @@ public class TermuxActivityTestLifecycle {
             assertFalse(origin.isTerminalCursorBlinkerRunning());
             assertFalse(secondary.isTerminalCursorBlinkerRunning());
 
-            assertTrue(activity.onContextItemSelected(menu.findItem(menuId("CONTEXT_MENU_RESET_TERMINAL_ID"))));
+            assertTrue(activity.onContextItemSelected(findMenuItem(activity, menu, R.string.action_reset_terminal)));
 
             assertSame(secondary, activity.getTerminalView());
             assertTrue(original.getEmulator().isCursorEnabled());
@@ -187,7 +190,7 @@ public class TermuxActivityTestLifecycle {
             select(origin, "later selection in the origin");
             select(secondary, "selection in the active pane");
 
-            assertTrue(activity.onContextItemSelected(menu.findItem(menuId("CONTEXT_MENU_SHARE_SELECTED_TEXT"))));
+            assertTrue(activity.onContextItemSelected(findMenuItem(activity, menu, R.string.action_share_selected_text)));
 
             Intent chooser = Shadows.shadowOf(activity).getNextStartedActivity();
             assertEquals(Intent.ACTION_CHOOSER, chooser.getAction());
@@ -203,7 +206,7 @@ public class TermuxActivityTestLifecycle {
         TerminalView terminal = activity.getTerminalView();
         Shadows.shadowOf(activity.getSystemService(AutofillManager.class)).setEnabled(true);
         var menu = createContextMenu(activity, terminal);
-        var request = menu.findItem(menuId("CONTEXT_MENU_AUTOFILL_USERNAME"));
+        var request = findMenuItem(activity, menu, R.string.action_autofill_username);
         assertNotNull(request);
         var observer = terminal.getViewTreeObserver();
         int before = preDrawListenerCount(observer);
@@ -280,7 +283,14 @@ public class TermuxActivityTestLifecycle {
         return ReflectionHelpers.getField(dock, "pendingShare");
     }
 
-    private static int menuId(String name) { return ReflectionHelpers.getStaticField(TermuxActivity.class, name); }
+    static MenuItem findMenuItem(TermuxActivity activity, ContextMenu menu, int titleResource) {
+        String title = activity.getString(titleResource);
+        for (int i = 0; i < menu.size(); i++) {
+            MenuItem item = menu.getItem(i);
+            if (title.contentEquals(item.getTitle())) return item;
+        }
+        throw new AssertionError("Missing terminal context menu item: " + title);
+    }
 
     static ContextMenu createContextMenu(TermuxActivity activity, TerminalView terminal) {
         try {

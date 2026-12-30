@@ -48,7 +48,7 @@ public class KeyboardUtils {
             controller.show(WindowInsetsCompat.Type.ime());
         } else {
             InputMethodManager imm = activity.getSystemService(InputMethodManager.class);
-            if (imm != null) imm.showSoftInput(view, InputMethodManager.SHOW_IMPLICIT);
+            if (imm != null) imm.showSoftInput(view, 0);
         }
     }
 
@@ -86,15 +86,19 @@ public class KeyboardUtils {
     public static void setSoftKeyboardAlwaysHiddenFlags(final Activity activity) {
         if (activity != null && activity.getWindow() != null) {
             int adjust = activity.getWindow().getAttributes().softInputMode & WindowManager.LayoutParams.SOFT_INPUT_MASK_ADJUST;
-            if (adjust == WindowManager.LayoutParams.SOFT_INPUT_ADJUST_UNSPECIFIED)
-                adjust = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE;
+            if (adjust == WindowManager.LayoutParams.SOFT_INPUT_ADJUST_UNSPECIFIED) {
+                // Framework-managed dialog hosts need decor resizing; they do not apply IME insets.
+                @SuppressWarnings("deprecation") int decorResize = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE;
+                adjust = decorResize;
+            }
             activity.getWindow().setSoftInputMode(adjust | WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
         }
     }
 
-    public static void setSoftInputModeAdjustResize(final Activity activity) {
+    /** Use the activity's inset-aware layout to make room for the keyboard. */
+    public static void useImeInsetsForLayout(final Activity activity) {
         if (activity != null && activity.getWindow() != null)
-            activity.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+            activity.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING);
     }
 
     /**

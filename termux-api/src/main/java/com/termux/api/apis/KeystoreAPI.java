@@ -1,6 +1,7 @@
 package com.termux.api.apis;
 
 import android.annotation.SuppressLint;
+import android.content.Context;
 import android.content.Intent;
 import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyInfo;
@@ -46,17 +47,17 @@ public class KeystoreAPI {
     private static final String PROVIDER = "AndroidKeyStore";
     private static final int MAX_SIGNATURE_BYTES = 64 * 1024;
 
-    public static void onReceive(TermuxApiReceiver apiReceiver, Intent intent) {
+    public static void onReceive(TermuxApiReceiver apiReceiver, Context context, Intent intent) {
         Logger.logDebug(LOG_TAG, "onReceive");
 
         String command = intent.getStringExtra("command");
         switch (command) {
-            case "list" -> listKeys(apiReceiver, intent);
-            case "generate" -> generateKey(apiReceiver, intent);
-            case "delete" -> deleteKey(apiReceiver, intent);
-            case "sign" -> signData(apiReceiver, intent);
-            case "verify" -> verifyData(apiReceiver, intent);
-            case null, default -> ResultReturner.returnData(apiReceiver, intent, out -> out.println(
+            case "list" -> listKeys(apiReceiver, context, intent);
+            case "generate" -> generateKey(apiReceiver, context, intent);
+            case "delete" -> deleteKey(apiReceiver, context, intent);
+            case "sign" -> signData(apiReceiver, context, intent);
+            case "verify" -> verifyData(apiReceiver, context, intent);
+            case null, default -> ResultReturner.returnData(apiReceiver, context, intent, out -> out.println(
                     command == null || command.isEmpty()
                             ? "No keystore command specified" : "Unknown keystore command: " + command));
         }
@@ -69,8 +70,8 @@ public class KeystoreAPI {
      *     <li>detailed: if set, key parameters (modulus etc.) are included in the response</li>
      * </ul>
      */
-    private static void listKeys(TermuxApiReceiver apiReceiver, final Intent intent) {
-        ResultReturner.returnData(apiReceiver, intent, new ResultJsonWriter() {
+    private static void listKeys(TermuxApiReceiver apiReceiver, Context context, final Intent intent) {
+        ResultReturner.returnData(apiReceiver, context, intent, new ResultJsonWriter() {
             @Override
             public void writeJson(JsonWriter out) throws GeneralSecurityException, IOException {
                 KeyStore keyStore = getKeyStore();
@@ -123,7 +124,10 @@ public class KeystoreAPI {
             out.name("y").value(ec.getW().getAffineY().toString(16));
         }
 
-        out.name("inside_secure_hardware").value(keyInfo.isInsideSecureHardware());
+        int securityLevel = keyInfo.getSecurityLevel();
+        boolean insideSecureHardware = securityLevel == KeyProperties.SECURITY_LEVEL_TRUSTED_ENVIRONMENT
+                || securityLevel == KeyProperties.SECURITY_LEVEL_STRONGBOX;
+        out.name("inside_secure_hardware").value(insideSecureHardware);
 
         out.name("user_authentication");
 
@@ -147,8 +151,8 @@ public class KeystoreAPI {
      *     <li>alias: key alias</li>
      * </ul>
      */
-    private static void deleteKey(TermuxApiReceiver apiReceiver, final Intent intent) {
-        ResultReturner.returnData(apiReceiver, intent, out -> {
+    private static void deleteKey(TermuxApiReceiver apiReceiver, Context context, final Intent intent) {
+        ResultReturner.returnData(apiReceiver, context, intent, out -> {
             String alias = intent.getStringExtra("alias");
             if (alias == null || alias.isEmpty()) {
                 out.println("No key alias specified");
@@ -189,9 +193,10 @@ public class KeystoreAPI {
      *     </li>
      * </ul>
      */
+    // CLI `purposes` bitmask and `digests` array come from termux-keystore intent extras at runtime.
     @SuppressLint("WrongConstant")
-    private static void generateKey(TermuxApiReceiver apiReceiver, final Intent intent) {
-        ResultReturner.returnData(apiReceiver, intent, out -> {
+    private static void generateKey(TermuxApiReceiver apiReceiver, Context context, final Intent intent) {
+        ResultReturner.returnData(apiReceiver, context, intent, out -> {
             String alias = intent.getStringExtra("alias");
             String algorithm = intent.getStringExtra("algorithm");
             if (alias == null || alias.isEmpty()) {
@@ -257,8 +262,8 @@ public class KeystoreAPI {
      *     </li>
      * </ul>
      */
-    private static void signData(TermuxApiReceiver apiReceiver, final Intent intent) {
-        ResultReturner.returnData(apiReceiver, intent, new WithInput() {
+    private static void signData(TermuxApiReceiver apiReceiver, Context context, final Intent intent) {
+        ResultReturner.returnData(apiReceiver, context, intent, new WithInput() {
             @Override
             public void writeResult(PrintWriter out) {
                 String alias = intent.getStringExtra("alias");
@@ -298,8 +303,8 @@ public class KeystoreAPI {
      *     <li>signature: path of the signature file</li>
      * </ul>
      */
-    private static void verifyData(TermuxApiReceiver apiReceiver, final Intent intent) {
-        ResultReturner.returnData(apiReceiver, intent, new WithInput() {
+    private static void verifyData(TermuxApiReceiver apiReceiver, Context context, final Intent intent) {
+        ResultReturner.returnData(apiReceiver, context, intent, new WithInput() {
             @Override
             public void writeResult(PrintWriter out) {
                 String alias = intent.getStringExtra("alias");

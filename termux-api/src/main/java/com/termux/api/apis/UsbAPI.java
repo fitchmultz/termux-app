@@ -48,7 +48,7 @@ public class UsbAPI {
             context.startService(serviceIntent);
         } catch (IllegalStateException | SecurityException e) {
             Logger.logStackTraceWithMessage(LOG_TAG, "Failed to start UsbService", e);
-            ResultReturner.returnData(apiReceiver != null ? apiReceiver : context, intent,
+            ResultReturner.returnData(apiReceiver, context, intent,
                 out -> out.append("Failed to start USB service: " + e.getMessage() + "\n"));
         }
     }

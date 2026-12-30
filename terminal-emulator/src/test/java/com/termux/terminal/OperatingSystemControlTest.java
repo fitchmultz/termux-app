@@ -112,6 +112,8 @@ public class OperatingSystemControlTest extends TerminalTestCase {
 	public void testAppearanceReportingMode() {
 		withTerminalSized(4, 4);
 		assertEnteringStringGivesResponse("\033[?996n", "\033[?997;1n");
+		enterString("\033]11;#ffffff\007");
+		assertEnteringStringGivesResponse("\033[?996n", "\033[?997;2n");
 		assertEnteringStringGivesResponse("\033[?2031$p", "\033[?2031;2$y");
 		enterString("\033[?2031h");
 		assertEnteringStringGivesResponse("\033[?2031$p", "\033[?2031;1$y");

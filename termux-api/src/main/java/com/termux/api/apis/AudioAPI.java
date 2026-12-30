@@ -17,10 +17,28 @@ public class AudioAPI {
 
     private static final String LOG_TAG = "AudioAPI";
 
+    private static boolean isBluetoothOutputDevice(int type) {
+        return type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP
+            || type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+            || type == AudioDeviceInfo.TYPE_HEARING_AID
+            || type == AudioDeviceInfo.TYPE_BLE_HEADSET
+            || type == AudioDeviceInfo.TYPE_BLE_SPEAKER
+            || type == AudioDeviceInfo.TYPE_BLE_HEARING_AID
+            || type == AudioDeviceInfo.TYPE_BLE_BROADCAST;
+    }
+
+    private static boolean isWiredOutputDevice(int type) {
+        return type == AudioDeviceInfo.TYPE_WIRED_HEADSET
+            || type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES
+            || type == AudioDeviceInfo.TYPE_USB_HEADSET
+            || type == AudioDeviceInfo.TYPE_USB_DEVICE
+            || type == AudioDeviceInfo.TYPE_USB_ACCESSORY;
+    }
+
     public static void onReceive(TermuxApiReceiver apiReceiver, final Context context, Intent intent) {
         Logger.logDebug(LOG_TAG, "onReceive");
 
-        ResultReturner.returnData(apiReceiver, intent, new ResultReturner.ResultJsonWriter() {
+        ResultReturner.returnData(apiReceiver, context, intent, new ResultReturner.ResultJsonWriter() {
             @Override
             public void writeJson(JsonWriter out) throws Exception {
                 AudioManager am = (AudioManager) context.getSystemService(Context.AUDIO_SERVICE);
@@ -32,19 +50,11 @@ public class AudioAPI {
                 boolean bluetooth = false;
                 boolean wired = false;
                 for (AudioDeviceInfo device : am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)) {
-                    switch (device.getType()) {
-                        case AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
-                             AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
-                             AudioDeviceInfo.TYPE_HEARING_AID,
-                             AudioDeviceInfo.TYPE_BLE_HEADSET,
-                             AudioDeviceInfo.TYPE_BLE_SPEAKER,
-                             AudioDeviceInfo.TYPE_BLE_HEARING_AID,
-                             AudioDeviceInfo.TYPE_BLE_BROADCAST -> bluetooth = true;
-                        case AudioDeviceInfo.TYPE_WIRED_HEADSET,
-                             AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
-                             AudioDeviceInfo.TYPE_USB_HEADSET,
-                             AudioDeviceInfo.TYPE_USB_DEVICE,
-                             AudioDeviceInfo.TYPE_USB_ACCESSORY -> wired = true;
+                    int type = device.getType();
+                    if (isBluetoothOutputDevice(type)) {
+                        bluetooth = true;
+                    } else if (isWiredOutputDevice(type)) {
+                        wired = true;
                     }
                 }
 

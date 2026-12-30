@@ -2,7 +2,6 @@ package com.termux.api.apis;
 
 import static com.termux.api.util.JsonUtils.*;
 
-import android.annotation.SuppressLint;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
@@ -21,8 +20,7 @@ public class BatteryStatusAPI {
     public static void onReceive(TermuxApiReceiver apiReceiver, final Context context, Intent intent) {
         Logger.logDebug(LOG_TAG, "onReceive");
 
-        ResultReturner.returnData(apiReceiver, intent, new ResultJsonWriter() {
-            @SuppressLint("DefaultLocale")
+        ResultReturner.returnData(apiReceiver, context, intent, new ResultJsonWriter() {
             @Override
             public void writeJson(JsonWriter out) throws Exception {
                 // - https://cs.android.com/android/platform/superproject/+/android-15.0.0_r1:frameworks/base/services/core/java/com/android/server/BatteryService.java;l=745

@@ -75,7 +75,7 @@ public final class TermuxConstants {
      */
 
     /** Termux app internal private app data directory path */
-    @SuppressLint("SdCardPath")
+    @SuppressLint("SdCardPath") // The fixed path is compiled into the Termux bootstrap and packages.
     public static final String TERMUX_INTERNAL_PRIVATE_APP_DATA_DIR_PATH = "/data/data/" + TERMUX_PACKAGE_NAME; // Default: "/data/data/com.termux"
     /** Termux app internal private app data directory */
     public static final File TERMUX_INTERNAL_PRIVATE_APP_DATA_DIR = new File(TERMUX_INTERNAL_PRIVATE_APP_DATA_DIR_PATH);

@@ -42,7 +42,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import static org.junit.Assert.*;
 
 @RunWith(RobolectricTestRunner.class)
-@Config(sdk = 37, manifest = Config.NONE, shadows = FilePublicationTest.HostStat.class)
+@Config(sdk = 37, shadows = FilePublicationTest.HostStat.class)
 public class FilePublicationTest {
     @Rule public final TemporaryFolder files = new TemporaryFolder();
 
@@ -249,6 +249,7 @@ public class FilePublicationTest {
     }
 
     private static class BrokenSerializable implements Serializable {
+        private static final long serialVersionUID = 1L;
         private void writeObject(ObjectOutputStream out) throws IOException {
             out.writeUTF("partial data");
             throw new IOException("Serialization failed after writing part of the object");

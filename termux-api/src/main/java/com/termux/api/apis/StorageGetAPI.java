@@ -1,6 +1,5 @@
 package com.termux.api.apis;
 
-import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
@@ -8,7 +7,13 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 
+import androidx.activity.ComponentActivity;
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
+import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.lifecycle.ViewModel;
+import androidx.lifecycle.ViewModelProvider;
 
 import com.termux.api.TermuxApiReceiver;
 import com.termux.api.util.ResultReturner;
@@ -46,7 +51,7 @@ public class StorageGetAPI {
     public static void onReceive(TermuxApiReceiver apiReceiver, final Context context, final Intent intent) {
         Logger.logDebug(LOG_TAG, "onReceive");
 
-        ResultReturner.returnData(apiReceiver, intent, out -> {
+        ResultReturner.returnData(apiReceiver, context, intent, out -> {
             final String fileExtra = intent.getStringExtra("file");
             if (fileExtra == null || fileExtra.isEmpty()) {
                 out.println("ERROR: " + "File path not passed");
@@ -72,9 +77,8 @@ public class StorageGetAPI {
         });
     }
 
-    public static class StorageActivity extends Activity {
+    public static class StorageActivity extends ComponentActivity {
 
-        private static final int OPEN_DOCUMENT_REQUEST_CODE = 42;
         private static final String STATE_OUTPUT_FILE = "output_file";
         private static final String STATE_COPYING = "copying";
         private static final Set<PosixFilePermission> DEFAULT_NEW_FILE_PERMISSIONS =
@@ -85,6 +89,8 @@ public class StorageGetAPI {
             return thread;
         });
 
+        private ActivityResultLauncher<Intent> openDocumentLauncher;
+
         private static final class CopyState {
             boolean completed;
             WeakReference<StorageActivity> currentActivity;
@@ -94,8 +100,13 @@ public class StorageGetAPI {
             }
         }
 
+        public static final class CopyViewModel extends ViewModel {
+            CopyState activeCopy;
+        }
+
         private String outputFile;
         private CopyState activeCopy;
+        private CopyViewModel copyViewModel;
 
         private static final String LOG_TAG = "StorageActivity";
 
@@ -104,6 +115,10 @@ public class StorageGetAPI {
             Logger.logDebug(LOG_TAG, "onCreate");
 
             super.onCreate(savedInstanceState);
+            openDocumentLauncher = registerForActivityResult(
+                new ActivityResultContracts.StartActivityForResult(),
+                result -> handleDocumentResult(result.getResultCode(), result.getData()));
+            copyViewModel = new ViewModelProvider(this).get(CopyViewModel.class);
 
             if (savedInstanceState != null) {
                 outputFile = savedInstanceState.getString(STATE_OUTPUT_FILE);
@@ -128,12 +143,11 @@ public class StorageGetAPI {
 
                 intent.setType("*/*");
 
-                startActivityForResult(intent, OPEN_DOCUMENT_REQUEST_CODE);
+                openDocumentLauncher.launch(intent);
             } else {
-                @SuppressWarnings("deprecation")
-                Object retained = getLastNonConfigurationInstance();
-                if (retained instanceof CopyState) {
-                    reattachInFlightCopy((CopyState) retained);
+                CopyState retained = copyViewModel.activeCopy;
+                if (retained != null) {
+                    reattachInFlightCopy(retained);
                 } else if (savedInstanceState.getBoolean(STATE_COPYING, false)) {
                     finish();
                 }
@@ -150,18 +164,13 @@ public class StorageGetAPI {
                 }
             }
             if (alreadyCompleted) {
+                copyViewModel.activeCopy = null;
                 finish();
             }
         }
 
         @Override
-        @SuppressWarnings("deprecation")
-        public Object onRetainNonConfigurationInstance() {
-            return activeCopy;
-        }
-
-        @Override
-        protected void onSaveInstanceState(Bundle outState) {
+        protected void onSaveInstanceState(@NonNull Bundle outState) {
             super.onSaveInstanceState(outState);
             if (outputFile != null) {
                 outState.putString(STATE_OUTPUT_FILE, outputFile);
@@ -175,14 +184,9 @@ public class StorageGetAPI {
             return COPY_EXECUTOR;
         }
 
-        @Override
-        protected void onActivityResult(int requestCode, int resultCode, Intent resultData) {
-            Logger.logVerbose(LOG_TAG, "onActivityResult: requestCode: " + requestCode + ", resultCode: "  + resultCode + ", data: "  + IntentUtils.getIntentString(resultData));
+        void handleDocumentResult(int resultCode, @Nullable Intent resultData) {
+            Logger.logVerbose(LOG_TAG, "handleDocumentResult: resultCode: " + resultCode + ", data: " + IntentUtils.getIntentString(resultData));
 
-            super.onActivityResult(requestCode, resultCode, resultData);
-            if (requestCode != OPEN_DOCUMENT_REQUEST_CODE) {
-                return;
-            }
             if (resultCode == RESULT_OK && resultData != null) {
                 final Uri data = resultData.getData();
                 final String targetFile = outputFile;
@@ -190,6 +194,7 @@ public class StorageGetAPI {
                     final Context appContext = getApplicationContext();
                     final CopyState copyState = new CopyState(this);
                     activeCopy = copyState;
+                    copyViewModel.activeCopy = copyState;
                     final Handler mainHandler = new Handler(Looper.getMainLooper());
                     boolean scheduled = false;
                     try {
@@ -209,6 +214,7 @@ public class StorageGetAPI {
                                             && !activityToFinish.isFinishing()
                                             && !activityToFinish.isDestroyed()) {
                                         activityToFinish.activeCopy = null;
+                                        activityToFinish.copyViewModel.activeCopy = null;
                                         activityToFinish.finish();
                                     }
                                 });
@@ -221,6 +227,7 @@ public class StorageGetAPI {
                     } finally {
                         if (!scheduled) {
                             activeCopy = null;
+                            copyViewModel.activeCopy = null;
                         }
                     }
                 }

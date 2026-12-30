@@ -43,6 +43,8 @@ public class HelpActivityTest {
         };
     }
 
+    // The WebView creates this detail in production; its only constructor is deprecated.
+    @SuppressWarnings("deprecation")
     private static RenderProcessGoneDetail rendererCrash(boolean didCrash) {
         return new RenderProcessGoneDetail() {
             @Override public boolean didCrash() { return didCrash; }
@@ -58,13 +60,13 @@ public class HelpActivityTest {
             ShadowWebView shadow = shadowOf(view);
             WebViewClient client = shadow.getWebViewClient();
             assertFalse(activity.getOnBackPressedDispatcher().hasEnabledCallbacks());
-            shadow.setCanGoBack(true);
+            shadow.pushEntryToHistory(TermuxConstants.TERMUX_WIKI_URL);
+            shadow.pushEntryToHistory(TermuxConstants.TERMUX_WIKI_URL + "/Help");
             client.doUpdateVisitedHistory(view, TermuxConstants.TERMUX_WIKI_URL + "/Help", false);
             assertTrue(activity.getOnBackPressedDispatcher().hasEnabledCallbacks());
             activity.getOnBackPressedDispatcher().onBackPressed();
             assertEquals(1, shadow.getGoBackInvocations());
             assertFalse(activity.isFinishing());
-            shadow.setCanGoBack(false);
             client.onPageFinished(view, TermuxConstants.TERMUX_WIKI_URL);
             assertFalse(activity.getOnBackPressedDispatcher().hasEnabledCallbacks());
         }
@@ -78,12 +80,13 @@ public class HelpActivityTest {
             ShadowWebView shadow = shadowOf(view);
             WebViewClient client = shadow.getWebViewClient();
 
-            shadow.setCanGoBack(true);
+            shadow.pushEntryToHistory(TermuxConstants.TERMUX_WIKI_URL);
+            shadow.pushEntryToHistory(TermuxConstants.TERMUX_WIKI_URL + "/Help");
             client.doUpdateVisitedHistory(view, TermuxConstants.TERMUX_WIKI_URL + "/Help", false);
             assertTrue(activity.getOnBackPressedDispatcher().hasEnabledCallbacks());
 
             // Rapid Back before history callback updates: canGoBack() is now false.
-            shadow.setCanGoBack(false);
+            view.clearHistory();
             activity.getOnBackPressedDispatcher().onBackPressed();
 
             assertFalse(activity.getOnBackPressedDispatcher().hasEnabledCallbacks());
@@ -110,7 +113,7 @@ public class HelpActivityTest {
             assertTrue(shadow.wasDestroyCalled());
             client.onPageFinished(webView, TermuxConstants.TERMUX_WIKI_URL);
             assertNull(webView.getParent());
-            assertTrue(client.shouldOverrideUrlLoading(webView, TermuxConstants.TERMUX_WIKI_URL));
+            assertTrue(client.shouldOverrideUrlLoading(webView, request(TermuxConstants.TERMUX_WIKI_URL, true)));
         }
     }
 
@@ -122,7 +125,8 @@ public class HelpActivityTest {
             ShadowWebView originalShadow = shadowOf(original);
             WebViewClient client = originalShadow.getWebViewClient();
 
-            originalShadow.setCanGoBack(true);
+            originalShadow.pushEntryToHistory(TermuxConstants.TERMUX_WIKI_URL);
+            originalShadow.pushEntryToHistory(TermuxConstants.TERMUX_WIKI_URL + "/Page");
             client.doUpdateVisitedHistory(original, TermuxConstants.TERMUX_WIKI_URL + "/Page", false);
             assertTrue(activity.getOnBackPressedDispatcher().hasEnabledCallbacks());
 

@@ -18,8 +18,8 @@ final class KittyImage {
     long imageId, placementId;
     boolean more, noMove, hasQuiet, continuation = true;
     String error;
-    private byte[] data;
-    private ArrayList<byte[]> chunks;
+    byte[] data;
+    ArrayList<byte[]> chunks;
     private int chunkOffset, length, bits, accumulator, padding, base64Length, expectedLength;
 
     KittyImage(StringBuilder header) {

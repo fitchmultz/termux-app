@@ -228,7 +228,7 @@ public class PermissionUtils {
      *                    result it required.
      * @return Returns the {@code error} if requesting the permission was not successful, otherwise {@code null}.
      */
-    @SuppressLint("BatteryLife")
+    @SuppressLint("BatteryLife") // The user can opt in to keep terminal sessions running in the background.
     public static Error requestDisableBatteryOptimizations(@NonNull Context context, int requestCode) {
         Logger.logInfo(LOG_TAG, "Requesting to disable battery optimizations");
 

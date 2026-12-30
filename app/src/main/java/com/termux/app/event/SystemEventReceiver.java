@@ -39,7 +39,7 @@ public class SystemEventReceiver extends BroadcastReceiver {
     private final Object mEnvUpdateLock = new Object();
     private boolean mEnvUpdateRunning;
     private boolean mEnvUpdatePending;
-    private Context mPendingEnvContext;
+    private Runnable mPendingEnvUpdate;
 
     public SystemEventReceiver() {
         this(sDefaultEnvUpdateExecutor);
@@ -129,9 +129,14 @@ public class SystemEventReceiver extends BroadcastReceiver {
     }
 
     private void scheduleEnvironmentUpdate(@NonNull Context appContext) {
+        Runnable updateTask = () -> {
+            if (TermuxFileUtils.isTermuxFilesDirectoryAccessible(appContext, false, false) == null) {
+                TermuxShellEnvironment.writeEnvironmentToFile(appContext);
+            }
+        };
         boolean shouldSubmit = false;
         synchronized (mEnvUpdateLock) {
-            mPendingEnvContext = appContext;
+            mPendingEnvUpdate = updateTask;
             if (mEnvUpdateRunning) {
                 mEnvUpdatePending = true;
             } else {
@@ -147,7 +152,7 @@ public class SystemEventReceiver extends BroadcastReceiver {
                 synchronized (mEnvUpdateLock) {
                     mEnvUpdateRunning = false;
                     mEnvUpdatePending = false;
-                    mPendingEnvContext = null;
+                    mPendingEnvUpdate = null;
                 }
                 throw e;
             }
@@ -156,15 +161,15 @@ public class SystemEventReceiver extends BroadcastReceiver {
 
     private void drainEnvironmentUpdates() {
         while (true) {
-            Context appContext;
+            Runnable updateTask;
             synchronized (mEnvUpdateLock) {
-                appContext = mPendingEnvContext;
+                updateTask = mPendingEnvUpdate;
                 mEnvUpdatePending = false;
             }
             boolean completed = false;
             try {
-                if (appContext != null && TermuxFileUtils.isTermuxFilesDirectoryAccessible(appContext, false, false) == null) {
-                    TermuxShellEnvironment.writeEnvironmentToFile(appContext);
+                if (updateTask != null) {
+                    updateTask.run();
                 }
                 completed = true;
             } catch (Exception e) {
@@ -175,14 +180,14 @@ public class SystemEventReceiver extends BroadcastReceiver {
                     synchronized (mEnvUpdateLock) {
                         mEnvUpdateRunning = false;
                         mEnvUpdatePending = false;
-                        mPendingEnvContext = null;
+                        mPendingEnvUpdate = null;
                     }
                 }
             }
             synchronized (mEnvUpdateLock) {
                 if (!mEnvUpdatePending) {
                     mEnvUpdateRunning = false;
-                    mPendingEnvContext = null;
+                    mPendingEnvUpdate = null;
                     return;
                 }
             }

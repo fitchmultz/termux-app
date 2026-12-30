@@ -10,6 +10,7 @@ import com.termux.shared.logger.Logger;
 import com.termux.shared.reflection.ReflectionUtils;
 
 import java.lang.reflect.Method;
+import java.util.HashMap;
 import java.util.Map;
 
 /**
@@ -95,6 +96,7 @@ public class FeatureFlagUtils {
     private static Class<?> getFeatureFlagsClass() {
         ReflectionUtils.bypassHiddenAPIReflectionRestrictions();
         try {
+            // Android has no public accessor for this system feature-flag registry.
             @SuppressLint("PrivateApi") Class<?> clazz = Class.forName(FEATURE_FLAGS_CLASS);
             return clazz;
         } catch (Exception e) {
@@ -104,12 +106,18 @@ public class FeatureFlagUtils {
     }
 
     @Nullable
-    @SuppressWarnings("unchecked")
     static Map<String, String> getAllFeatureFlags(Class<?> clazz) {
         Method method = ReflectionUtils.getDeclaredMethod(clazz, "getAllFeatureFlags");
         if (method == null) return null;
         ReflectionUtils.MethodInvokeResult result = ReflectionUtils.invokeMethod(method, null);
-        return result.success && result.value instanceof Map<?, ?> flags ? (Map<String, String>) flags : null;
+        if (!result.success || !(result.value instanceof Map<?, ?> flags)) return null;
+        Map<String, String> copy = new HashMap<>(flags.size());
+        for (Map.Entry<?, ?> entry : flags.entrySet()) {
+            if (entry.getKey() instanceof String key && entry.getValue() instanceof String value) {
+                copy.put(key, value);
+            }
+        }
+        return copy;
     }
 
     /**

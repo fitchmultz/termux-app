@@ -16,11 +16,11 @@ here="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
 printf '%s  %s\n' 4a10391aab0b8ce1f539e82a1966693b2a6cf225972a6504ebb7ec4fa71675de "$source_archive" | sha256sum -c -
 printf '%s  %s\n' 6067a81467f8f2e63379fd3d1fc1c6eb6e115f9661d3802192b365a6ceb2fb72 "$official_deb" | sha256sum -c -
 
-work="$(mktemp -d "${TMPDIR:-$PREFIX/tmp}/fold-lsof.XXXXXXXX")"
-work="$(CDPATH='' cd -- "$work" && pwd -P)"
+work=""
 staged_output=""
 child_pid=""
 cleanup() {
+    trap - EXIT HUP INT TERM
     if [[ -n "$child_pid" ]]; then
         kill -TERM -- "-$child_pid" 2>/dev/null || kill -TERM "$child_pid" 2>/dev/null || true
         local i
@@ -34,14 +34,19 @@ cleanup() {
         wait "$child_pid" 2>/dev/null || true
         child_pid=""
     fi
-    if [[ -n "${staged_output:-}" ]]; then
+    if [[ -n "$staged_output" ]]; then
         rm -f -- "$staged_output"
     fi
-    rm -rf -- "$work"
+    if [[ -n "$work" ]]; then
+        rm -rf -- "$work"
+    fi
 }
 trap cleanup EXIT
-trap 'cleanup; trap - EXIT; exit 130' INT
-trap 'cleanup; trap - EXIT; exit 143' TERM
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+work_parent="$(CDPATH='' cd -- "${TMPDIR:-$PREFIX/tmp}" && pwd -P)"
+work="$(mktemp -d "$work_parent/fold-lsof.XXXXXXXX")"
 
 output_dir="$(dirname -- "$output")"
 mkdir -p -- "$output_dir"
@@ -103,5 +108,6 @@ chmod 600 "$payload/share/doc/lsof/FOLD-BACKPORT"
 run_tracked dpkg-deb --root-owner-group --build "$package" "$staged_output"
 ln -T -- "$staged_output" "$output"
 rm -- "$staged_output"
+staged_output=""
 printf 'Built %s\n' "$output"
 sha256sum "$output"

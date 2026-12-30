@@ -7,7 +7,6 @@ import android.content.Intent;
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
-import androidx.appcompat.app.AppCompatActivity;
 
 import com.termux.shared.errors.Error;
 import com.termux.shared.errors.FunctionErrno;
@@ -81,9 +80,7 @@ public class ActivityUtils {
     /**
      * Start an {@link Activity} for result.
      *
-     * @param context The context for operations. It must be an instance of {@link Activity} or
-     *               {@link AppCompatActivity}. It is ignored if {@code activityResultLauncher}
-     *                is not {@code null}.
+     * @param context The {@link Activity} for the legacy launch. Ignored when a launcher is supplied.
      * @param requestCode The request code for the legacy API. It must be in [0, 65535] and is
      *                    ignored if {@code activityResultLauncher} is not {@code null}.
      * @param intent The {@link Intent} to send to start the activity.
@@ -95,7 +92,6 @@ public class ActivityUtils {
      *                               activity. If this is {@code null}, then
      *                               {@link Activity#startActivityForResult(Intent, int)} will be
      *                               used instead.
-     *                               Note that later is deprecated.
      * @return Returns the {@code error} if starting activity was not successful, otherwise {@code null}.
      */
     public static Error startActivityForResult(Context context, int requestCode, @NonNull Intent intent,
@@ -121,11 +117,9 @@ public class ActivityUtils {
                     return error;
                 }
 
-                if (context instanceof AppCompatActivity)
-                    ((AppCompatActivity) context).startActivityForResult(intent, requestCode);
-                else if (context instanceof Activity)
-                    ((Activity) context).startActivityForResult(intent, requestCode);
-                else {
+                if (context instanceof Activity activity) {
+                    activity.startActivityForResult(intent, requestCode);
+                } else {
                     error = FunctionErrno.ERRNO_PARAMETER_NOT_INSTANCE_OF.getError("context", "startActivityForResult", "Activity or AppCompatActivity");
                     if (logErrorMessage)
                         error.logErrorAndShowToast(showErrorMessage ? context : null, LOG_TAG);

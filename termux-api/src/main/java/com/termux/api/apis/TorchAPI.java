@@ -30,11 +30,11 @@ public class TorchAPI {
             }
         } catch (CameraAccessException | IllegalArgumentException | SecurityException e) {
             Logger.logStackTraceWithMessage(LOG_TAG, "Error toggling torch", e);
-            ResultReturner.returnData(apiReceiver, intent, out ->
+            ResultReturner.returnData(apiReceiver, context, intent, out ->
                 out.println("ERROR: Could not toggle torch: " + e.getMessage()));
             return;
         }
-        ResultReturner.noteDone(apiReceiver, intent);
+        ResultReturner.noteDone(apiReceiver, context, intent);
     }
 
     private static String getTorchCameraId(CameraManager cameraManager) throws CameraAccessException {

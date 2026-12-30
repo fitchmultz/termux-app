@@ -1,13 +1,11 @@
 package com.termux.shared.termux.extrakeys;
 
-import android.annotation.SuppressLint;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Typeface;
 import android.os.Handler;
 import android.os.Looper;
-import android.provider.Settings;
 import android.util.AttributeSet;
 import android.util.TypedValue;
 
@@ -418,12 +416,12 @@ public final class ExtraKeysView extends GridLayout {
     /** Get the default map that can be used for {@link #mSpecialButtons}. */
     @NonNull
     public Map<SpecialButton, SpecialButtonState> getDefaultSpecialButtons(ExtraKeysView extraKeysView) {
-        return new HashMap<SpecialButton, SpecialButtonState>() {{
-            put(SpecialButton.CTRL, new SpecialButtonState(extraKeysView));
-            put(SpecialButton.ALT, new SpecialButtonState(extraKeysView));
-            put(SpecialButton.SHIFT, new SpecialButtonState(extraKeysView));
-            put(SpecialButton.FN, new SpecialButtonState(extraKeysView));
-        }};
+        Map<SpecialButton, SpecialButtonState> buttons = new HashMap<>();
+        buttons.put(SpecialButton.CTRL, new SpecialButtonState(extraKeysView));
+        buttons.put(SpecialButton.ALT, new SpecialButtonState(extraKeysView));
+        buttons.put(SpecialButton.SHIFT, new SpecialButtonState(extraKeysView));
+        buttons.put(SpecialButton.FN, new SpecialButtonState(extraKeysView));
+        return buttons;
     }
 
 
@@ -433,7 +431,6 @@ public final class ExtraKeysView extends GridLayout {
      *
      * @param extraKeysInfo The {@link ExtraKeysInfo} that defines the necessary info for the extra keys.
      */
-    @SuppressLint("ClickableViewAccessibility")
     public void reload(ExtraKeysInfo extraKeysInfo) {
         if (extraKeysInfo == null)
             return;
@@ -594,7 +591,7 @@ public final class ExtraKeysView extends GridLayout {
                         case MotionEvent.ACTION_POINTER_UP: {
                             ExtraKeyPress press = mActivePresses.get(view);
                             if (press == null || event.getPointerId(actionIndex) != press.pointerId) return true;
-                            finishPressUp(view, buttonInfo, button, press);
+                            if (finishPressUp(view, buttonInfo, button, press)) view.performClick();
                             return true;
                         }
 
@@ -604,7 +601,7 @@ public final class ExtraKeysView extends GridLayout {
                                 view.setBackgroundColor(mButtonBackgroundColor);
                                 return true;
                             }
-                            finishPressUp(view, buttonInfo, button, press);
+                            if (finishPressUp(view, buttonInfo, button, press)) view.performClick();
                             return true;
                         }
 
@@ -742,6 +739,10 @@ public final class ExtraKeysView extends GridLayout {
             super.setTypeface(typeface);
             measuredCellWidth = 0;
         }
+
+        @Override public boolean performClick() {
+            return super.performClick();
+        }
     }
 
     private int measureCellWidth() {
@@ -784,15 +785,12 @@ public final class ExtraKeysView extends GridLayout {
                 return;
         }
 
-        if (Settings.System.getInt(getContext().getContentResolver(),
-            Settings.System.HAPTIC_FEEDBACK_ENABLED, 0) != 0) {
-            button.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
-        }
+        button.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
     }
 
 
 
-    private void finishPressUp(View view, ExtraKeyButton buttonInfo, MaterialButton button, ExtraKeyPress press) {
+    private boolean finishPressUp(View view, ExtraKeyButton buttonInfo, MaterialButton button, ExtraKeyPress press) {
         mActivePresses.remove(view);
         boolean wasHandled = press.handled;
         boolean wasCancelled = press.cancelled;
@@ -809,9 +807,10 @@ public final class ExtraKeysView extends GridLayout {
                     onAnyExtraKeyButtonClick(view, buttonInfo.getPopup(), button);
                 }
             } else if (!wasCancelled) {
-                view.performClick();
+                return true;
             }
         }
+        return false;
     }
 
     private void stopScheduledExecutorsForView(View view) {

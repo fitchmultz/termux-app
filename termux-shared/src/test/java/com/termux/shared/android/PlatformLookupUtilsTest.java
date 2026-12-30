@@ -27,7 +27,7 @@ import static com.termux.shared.android.SettingsProviderUtils.SettingType.URI;
 import static org.junit.Assert.*;
 
 @RunWith(RobolectricTestRunner.class)
-@Config(sdk = 37, manifest = Config.NONE)
+@Config(sdk = 37)
 public class PlatformLookupUtilsTest {
     @Test public void featureFlagLookupsRejectUnexpectedTypesAndFailedInvocations() {
         Context context = RuntimeEnvironment.getApplication();

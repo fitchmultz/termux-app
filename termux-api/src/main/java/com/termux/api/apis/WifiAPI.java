@@ -1,22 +1,29 @@
 package com.termux.api.apis;
 
+import android.Manifest;
 import android.annotation.SuppressLint;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.location.LocationManager;
 import android.net.wifi.SupplicantState;
 import android.net.wifi.ScanResult;
 import android.net.wifi.WifiInfo;
 import android.net.wifi.WifiManager;
+import android.net.wifi.WifiSsid;
 import android.text.TextUtils;
-import android.text.format.Formatter;
 import android.util.JsonWriter;
+
+import androidx.core.content.ContextCompat;
 
 import com.termux.api.TermuxApiReceiver;
 import com.termux.api.util.ResultReturner;
 import com.termux.shared.logger.Logger;
 
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Locale;
 
 public class WifiAPI {
 
@@ -25,8 +32,10 @@ public class WifiAPI {
     public static void onReceiveWifiConnectionInfo(TermuxApiReceiver apiReceiver, final Context context, final Intent intent) {
         Logger.logDebug(LOG_TAG, "onReceiveWifiConnectionInfo");
 
-        ResultReturner.returnData(apiReceiver, intent, new ResultReturner.ResultJsonWriter() {
+        ResultReturner.returnData(apiReceiver, context, intent, new ResultReturner.ResultJsonWriter() {
+            // termux-wifi-connectioninfo preserves legacy mac_address, IPv4, and synchronous connection-info CLI fields.
             @SuppressLint("HardwareIds")
+            @SuppressWarnings("deprecation")
             @Override
             public void writeJson(JsonWriter out) throws Exception {
                 WifiManager manager = (WifiManager) context.getApplicationContext().getSystemService(Context.WIFI_SERVICE);
@@ -39,8 +48,9 @@ public class WifiAPI {
                 } else {
                     out.name("bssid").value(info.getBSSID());
                     out.name("frequency_mhz").value(info.getFrequency());
-                    //noinspection deprecation - formatIpAddress is deprecated, but we only have a ipv4 address here:
-                    out.name("ip").value(Formatter.formatIpAddress(info.getIpAddress()));
+                    int ip = info.getIpAddress();
+                    out.name("ip").value(String.format(Locale.US, "%d.%d.%d.%d",
+                        ip & 0xff, (ip >> 8) & 0xff, (ip >> 16) & 0xff, (ip >> 24) & 0xff));
                     out.name("link_speed_mbps").value(info.getLinkSpeed());
                     out.name("mac_address").value(info.getMacAddress());
                     out.name("network_id").value(info.getNetworkId());
@@ -67,12 +77,17 @@ public class WifiAPI {
     public static void onReceiveWifiScanInfo(TermuxApiReceiver apiReceiver, final Context context, final Intent intent) {
         Logger.logDebug(LOG_TAG, "onReceiveWifiScanInfo");
 
-        ResultReturner.returnData(apiReceiver, intent, new ResultReturner.ResultJsonWriter() {
+        ResultReturner.returnData(apiReceiver, context, intent, new ResultReturner.ResultJsonWriter() {
             @Override
             public void writeJson(JsonWriter out) throws Exception {
                 WifiManager manager = (WifiManager) context.getApplicationContext().getSystemService(Context.WIFI_SERVICE);
                 if (manager == null) {
                     out.beginObject().name("API_ERROR").value("Wi-Fi service unavailable").endObject();
+                    return;
+                }
+                if (ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION)
+                        != PackageManager.PERMISSION_GRANTED) {
+                    out.beginObject().name("API_ERROR").value("Location permission not granted").endObject();
                     return;
                 }
                 List<ScanResult> scans = manager.getScanResults();
@@ -88,7 +103,10 @@ public class WifiAPI {
                         out.name("bssid").value(scan.BSSID);
                         out.name("frequency_mhz").value(scan.frequency);
                         out.name("rssi").value(scan.level);
-                        out.name("ssid").value(scan.SSID);
+                        WifiSsid wifiSsid = scan.getWifiSsid();
+                        String ssid = wifiSsid != null
+                            ? new String(wifiSsid.getBytes(), StandardCharsets.UTF_8) : "";
+                        out.name("ssid").value(ssid);
                         out.name("timestamp").value(scan.timestamp);
 
                         int channelWidth = scan.channelWidth;
@@ -121,12 +139,7 @@ public class WifiAPI {
                         if (!TextUtils.isEmpty(scan.capabilities)) {
                             out.name("capabilities").value(scan.capabilities);
                         }
-                        if (!TextUtils.isEmpty(scan.operatorFriendlyName)) {
-                            out.name("operator_name").value(scan.operatorFriendlyName.toString());
-                        }
-                        if (!TextUtils.isEmpty(scan.venueName)) {
-                            out.name("venue_name").value(scan.venueName.toString());
-                        }
+                        writeLegacyPasspointNames(out, scan);
                         out.endObject();
                     }
                     out.endArray();
@@ -135,10 +148,23 @@ public class WifiAPI {
         });
     }
 
+    // Passpoint operator/venue names on ScanResult have no direct non-deprecated replacement for CLI output.
+    @SuppressWarnings("deprecation")
+    private static void writeLegacyPasspointNames(JsonWriter out, ScanResult scan) throws IOException {
+        if (!TextUtils.isEmpty(scan.operatorFriendlyName)) {
+            out.name("operator_name").value(scan.operatorFriendlyName.toString());
+        }
+        if (!TextUtils.isEmpty(scan.venueName)) {
+            out.name("venue_name").value(scan.venueName.toString());
+        }
+    }
+
     public static void onReceiveWifiEnable(TermuxApiReceiver apiReceiver, final Context context, final Intent intent) {
         Logger.logDebug(LOG_TAG, "onReceiveWifiEnable");
 
-        ResultReturner.returnData(apiReceiver, intent, new ResultReturner.ResultJsonWriter() {
+        ResultReturner.returnData(apiReceiver, context, intent, new ResultReturner.ResultJsonWriter() {
+            // termux-wifi-enable preserves the legacy setWifiEnabled() CLI contract; no public replacement exists.
+            @SuppressWarnings("deprecation")
             @Override
             public void writeJson(JsonWriter out) throws Exception {
                 WifiManager manager = (WifiManager) context.getApplicationContext().getSystemService(Context.WIFI_SERVICE);

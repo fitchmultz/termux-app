@@ -25,7 +25,7 @@ import java.util.stream.Collectors;
 import static org.junit.Assert.*;
 
 @RunWith(RobolectricTestRunner.class)
-@Config(sdk = 37, manifest = Config.NONE)
+@Config(sdk = 37)
 public class CrashHandlerTest {
     @Rule public final TemporaryFolder temp = new TemporaryFolder();
 

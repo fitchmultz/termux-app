@@ -2,23 +2,25 @@
 set -euo pipefail
 
 : "${FOLD_CI_WORK:?FOLD_CI_WORK is required}" "${GITHUB_ENV:?GITHUB_ENV is required}"
-repository="$(mktemp -d "$FOLD_CI_WORK/robolectric-repository.XXXXXXXX")"
+repository=""
 child_pid=""
 keep_repository=false
 cleanup() {
+    trap - EXIT HUP INT TERM
     if [[ -n "$child_pid" ]]; then
         kill "$child_pid" 2>/dev/null || true
         wait "$child_pid" 2>/dev/null || true
         child_pid=""
     fi
-    if [[ "$keep_repository" != true ]]; then
+    if [[ "$keep_repository" != true && -n "$repository" ]]; then
         rm -rf -- "$repository"
     fi
 }
 trap cleanup EXIT
-trap 'keep_repository=false; cleanup; trap - EXIT; exit 129' HUP
-trap 'keep_repository=false; cleanup; trap - EXIT; exit 130' INT
-trap 'keep_repository=false; cleanup; trap - EXIT; exit 143' TERM
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+repository="$(mktemp -d "$FOLD_CI_WORK/robolectric-repository.XXXXXXXX")"
 
 base='https://github.com/fitchmultz/termux-app/releases/download/ci-robolectric-cache-1.0.20'
 curl_args=(--disable --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --retry 3
@@ -76,12 +78,17 @@ done <<'RUNTIME_SEEDS'
 17-robolectric-16653203-i7 a0536dd688c5bd92c78f55c6f6e4e7565ada75534b196a62d9d3668485cdc4e9
 RUNTIME_SEEDS
 
-if [[ "$gradle_ready" == true ]]; then
-    printf 'FOLD_CI_ROBOLECTRIC_REPOSITORY=%s\n' "$repository" >> "$GITHUB_ENV"
-fi
-if [[ "$runtime_ready" == true ]]; then
-    printf 'FOLD_CI_ROBOLECTRIC_MAVEN_REPOSITORY=%s\n' "$repository" >> "$GITHUB_ENV"
-fi
 if [[ "$gradle_ready" == true || "$runtime_ready" == true ]]; then
-    keep_repository=true
+    entries=()
+    if [[ "$gradle_ready" == true ]]; then
+        entries+=("FOLD_CI_ROBOLECTRIC_REPOSITORY=$repository")
+    fi
+    if [[ "$runtime_ready" == true ]]; then
+        entries+=("FOLD_CI_ROBOLECTRIC_MAVEN_REPOSITORY=$repository")
+    fi
+    {
+        # Once the environment file is open, keep paths valid even on an interrupted write.
+        keep_repository=true
+        printf '%s\n' "${entries[@]}"
+    } >> "$GITHUB_ENV"
 fi

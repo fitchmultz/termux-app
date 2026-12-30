@@ -1,5 +1,6 @@
 package com.termux.api.apis;
 
+import android.Manifest;
 import android.app.AppOpsManager;
 import android.app.Application;
 import android.content.ContentResolver;
@@ -16,7 +17,6 @@ import android.provider.Settings;
 
 import com.termux.api.TermuxApiReceiver;
 import com.termux.api.apis.LocationServiceTransportTest.BlockingLocalSocketShadow;
-import com.termux.api.util.ResultReturner;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -50,7 +50,7 @@ public class WifiBatteryAndBrightnessApiTest {
     private final TermuxApiReceiver receiver = new TermuxApiReceiver();
 
     @Before public void setUp() {
-        ResultReturner.setContext(app);
+        shadowOf(app).grantPermissions(Manifest.permission.ACCESS_FINE_LOCATION);
     }
 
     @After public void resetSockets() {
@@ -128,8 +128,14 @@ public class WifiBatteryAndBrightnessApiTest {
         assertTrue(wifiToggle(HardwareApiResult.withoutService(app, Context.WIFI_SERVICE), false).has("API_ERROR"));
     }
 
+    // Robolectric requires sendStickyBroadcast() to populate sticky ACTION_BATTERY_CHANGED broadcasts.
+    @SuppressWarnings("deprecation")
+    private void sendStickyBatteryBroadcast(Intent intent) {
+        app.sendStickyBroadcast(intent);
+    }
+
     @Test public void batteryOmitsAbsentAndInvalidExtrasButKeepsMeaningfulZeroAndNegativeValues() throws Exception {
-        app.sendStickyBroadcast(new Intent(Intent.ACTION_BATTERY_CHANGED));
+        sendStickyBatteryBroadcast(new Intent(Intent.ACTION_BATTERY_CHANGED));
         JSONObject noExtras = battery();
         for (String key : List.of("temperature", "voltage", "present", "level", "scale")) {
             assertFalse(key, noExtras.has(key));
@@ -137,7 +143,7 @@ public class WifiBatteryAndBrightnessApiTest {
         assertEquals("UNKNOWN", noExtras.getString("health"));
         assertEquals("UNKNOWN", noExtras.getString("plugged"));
 
-        app.sendStickyBroadcast(new Intent(Intent.ACTION_BATTERY_CHANGED)
+        sendStickyBatteryBroadcast(new Intent(Intent.ACTION_BATTERY_CHANGED)
             .putExtra(BatteryManager.EXTRA_LEVEL, -10).putExtra(BatteryManager.EXTRA_SCALE, -2)
             .putExtra(BatteryManager.EXTRA_VOLTAGE, 0));
         JSONObject invalidExtras = battery();
@@ -145,7 +151,7 @@ public class WifiBatteryAndBrightnessApiTest {
         assertFalse(invalidExtras.has("level"));
         assertFalse(invalidExtras.has("scale"));
 
-        app.sendStickyBroadcast(new Intent(Intent.ACTION_BATTERY_CHANGED)
+        sendStickyBatteryBroadcast(new Intent(Intent.ACTION_BATTERY_CHANGED)
             .putExtra(BatteryManager.EXTRA_TEMPERATURE, -15).putExtra(BatteryManager.EXTRA_VOLTAGE, 4)
             .putExtra(BatteryManager.EXTRA_PRESENT, false).putExtra(BatteryManager.EXTRA_PLUGGED, 0)
             .putExtra(BatteryManager.EXTRA_LEVEL, 0).putExtra(BatteryManager.EXTRA_SCALE, 100));

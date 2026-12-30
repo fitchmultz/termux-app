@@ -1,6 +1,8 @@
 package com.termux.api.apis;
 
 import android.app.Application;
+import android.content.BroadcastReceiver;
+import android.content.Context;
 import android.content.Intent;
 import android.os.Looper;
 
@@ -52,6 +54,7 @@ public class FingerprintApiTest {
 
     @Test public void timeoutAndCanceledCallbackSendExactlyOneResult() throws Exception {
         try (var activity = activity(request("timeout"))) {
+            assertNotNull(activity.get());
             Prompt prompt = Prompt.prompts.getLast();
             prompt.callback.onAuthenticationFailed();
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(10));
@@ -68,6 +71,7 @@ public class FingerprintApiTest {
 
     @Test public void successStopsExecutorAndRemovesTimeoutWithoutCancelingPrompt() throws Exception {
         try (var activity = activity(request("success"))) {
+            assertNotNull(activity.get());
             Prompt prompt = Prompt.prompts.getLast();
             prompt.callback.onAuthenticationSucceeded(Shadow.newInstanceOf(BiometricPrompt.AuthenticationResult.class));
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(10));
@@ -80,6 +84,8 @@ public class FingerprintApiTest {
 
     @Test public void simultaneousRequestsKeepFailuresSeparateAndCancelTheirTimers() throws Exception {
         try (var first = activity(request("first")); var second = activity(request("second"))) {
+            assertNotNull(first.get());
+            assertNotNull(second.get());
             Prompt firstPrompt = Prompt.prompts.getFirst();
             Prompt secondPrompt = Prompt.prompts.getLast();
             for (int i = 0; i < 5; i++) firstPrompt.callback.onAuthenticationFailed();
@@ -164,6 +170,7 @@ public class FingerprintApiTest {
                 new ErrorCase(BiometricPrompt.ERROR_LOCKOUT, "ERROR_LOCKOUT"),
                 new ErrorCase(BiometricPrompt.ERROR_NEGATIVE_BUTTON, "ERROR_NEGATIVE_BUTTON"))) {
             try (var activity = activity(request(error.status()))) {
+                assertNotNull(activity.get());
                 Prompt.prompts.getLast().callback.onAuthenticationError(error.code(), "Localized framework message");
                 JSONObject result = CommandIO.json(CommandIO.replies.size() - 1);
                 assertEquals("AUTH_RESULT_FAILURE", result.getString("auth_result"));
@@ -222,11 +229,12 @@ public class FingerprintApiTest {
 
         static JSONObject json(int index) throws Exception { return new JSONObject(replies.get(index).json()); }
 
-        @Implementation protected static void returnData(Object context, Intent intent,
-                ResultReturner.ResultWriter writer) throws Exception {
+        @Implementation protected static void returnData(BroadcastReceiver receiver, Context context, Intent intent,
+                ResultReturner.ResultWriter writer, Runnable onFinished) throws Exception {
             StringWriter output = new StringWriter();
             writer.writeResult(new PrintWriter(output));
             replies.add(new Reply(intent.getStringExtra("socket_output"), output.toString()));
+            if (onFinished != null) onFinished.run();
         }
     }
 }

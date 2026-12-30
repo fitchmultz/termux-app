@@ -55,7 +55,7 @@ jobs:
       - name: Test runner failure paths and build twice without target execution
         run: |
           set -euo pipefail
-          python3 -B -m unittest discover -s tools/bootstrap -p 'test_*.py' -v
+          python3 -B -W error -m unittest discover -s tools/bootstrap -p 'test_*.py' -v
           python3 tools/bootstrap/snapshot.py restore \
             --lock tools/bootstrap/bootstrap.lock.json \
             --profile tools/bootstrap/profile.json \
@@ -65,7 +65,7 @@ jobs:
           python3 tools/bootstrap/bootstrap.py build --offline --cache "$FOLD_CI_WORK/bootstrap-cache" --output "$FOLD_CI_WORK/second/bootstrap-aarch64.zip" > "$FOLD_CI_WORK/bootstrap-second.log" 2>&1
           cmp "$FOLD_CI_WORK/first/bootstrap-aarch64.zip" "$FOLD_CI_WORK/second/bootstrap-aarch64.zip"
           sha256sum "$FOLD_CI_WORK/first/bootstrap-aarch64.zip"
-          python3 tools/bootstrap/check_payload.py --skip-base-verify "$FOLD_CI_WORK/first/bootstrap-aarch64.zip"
+          python3 tools/bootstrap/check_payload.py "$FOLD_CI_WORK/first/bootstrap-aarch64.zip"
 
       - name: Save bootstrap validation logs
         if: always()

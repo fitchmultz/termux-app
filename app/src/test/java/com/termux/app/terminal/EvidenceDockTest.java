@@ -341,12 +341,12 @@ public class EvidenceDockTest {
         dock.handleNewSharedIntent(share);
         Bundle state = new Bundle();
         dock.saveState(state);
-        assertNotNull(state.getParcelable("evidence_pending_share"));
+        assertNotNull(state.getParcelable("evidence_pending_share", Intent.class));
         EvidenceDock restored = new EvidenceDock(activity);
         restored.restoreState(state);
         Bundle restoredState = new Bundle();
         restored.saveState(restoredState);
-        android.content.Intent pending = restoredState.getParcelable("evidence_pending_share");
+        android.content.Intent pending = restoredState.getParcelable("evidence_pending_share", Intent.class);
         assertEquals("shared note", pending.getStringExtra(android.content.Intent.EXTRA_TEXT));
         // Keep the restored pending share for the stop/start checks below.
         ReflectionHelpers.callInstanceMethod(dock, "finishSharedIntent");
@@ -357,7 +357,7 @@ public class EvidenceDockTest {
         Bundle completedState = new Bundle();
         completed.saveState(completedState);
         assertTrue(completedState.getBoolean("evidence_share_handled"));
-        assertNull(completedState.getParcelable("evidence_pending_share"));
+        assertNull(completedState.getParcelable("evidence_pending_share", Intent.class));
 
         TermuxService service = Robolectric.buildService(TermuxService.class).get();
         TermuxShellManager manager = new TermuxShellManager(activity);
@@ -397,7 +397,7 @@ public class EvidenceDockTest {
         assertNull(activity.getCurrentSession());
         assertFalse(((TermuxApplication) activity.getApplication()).getEvidenceStore().isImporting());
         restored.saveState(restoredState);
-        assertNotNull(restoredState.getParcelable("evidence_pending_share"));
+        assertNotNull(restoredState.getParcelable("evidence_pending_share", Intent.class));
         dock.dispose();
         restored.dispose();
         completed.dispose();

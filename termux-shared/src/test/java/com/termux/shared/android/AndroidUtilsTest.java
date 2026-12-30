@@ -26,7 +26,7 @@ import static org.junit.Assert.*;
 import static org.robolectric.Shadows.shadowOf;
 
 @RunWith(RobolectricTestRunner.class)
-@Config(sdk = 37, manifest = Config.NONE)
+@Config(sdk = 37)
 public class AndroidUtilsTest {
     @Test public void crashReportSkipsPhantomDiagnosticsAndUsesPublicSecurityPatch() {
         AssertionError checkedDumpPermissions = new AssertionError("Checked dumpsys permissions");

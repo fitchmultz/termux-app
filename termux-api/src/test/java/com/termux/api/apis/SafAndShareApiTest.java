@@ -3,6 +3,7 @@ package com.termux.api.apis;
 import android.app.Activity;
 import android.app.Application;
 import android.content.ActivityNotFoundException;
+import android.content.BroadcastReceiver;
 import android.content.ContentProvider;
 import android.content.ContentResolver;
 import android.content.ContentValues;
@@ -83,12 +84,7 @@ public class SafAndShareApiTest {
         }
 
         @Implementation
-        protected static void returnData(Object context, Intent intent, ResultReturner.ResultWriter writer) {
-            returnData(context, intent, writer, null);
-        }
-
-        @Implementation
-        protected static void returnData(Object context, Intent intent,
+        protected static void returnData(BroadcastReceiver receiver, Context context, Intent intent,
                                          ResultReturner.ResultWriter writer, Runnable onFinished) {
             try {
                 if (writer instanceof ResultReturner.WithInput input) {
@@ -486,7 +482,7 @@ public class SafAndShareApiTest {
         Intent readOnlyResult = new Intent()
             .setData(readOnlyTree)
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
-        readOnlyActivity.onActivityResult(0, Activity.RESULT_OK, readOnlyResult);
+        readOnlyActivity.handleTreeResult(Activity.RESULT_OK, readOnlyResult);
 
         var persisted = app.getContentResolver().getPersistedUriPermissions();
         assertEquals(1, persisted.size());
@@ -507,7 +503,7 @@ public class SafAndShareApiTest {
         Intent zeroFlagResult = new Intent()
             .setData(zeroFlagTree)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        zeroFlagActivity.onActivityResult(0, Activity.RESULT_OK, zeroFlagResult);
+        zeroFlagActivity.handleTreeResult(Activity.RESULT_OK, zeroFlagResult);
 
         assertEquals("Must skip takePersistableUriPermission when persistable flags mask to 0",
             1, app.getContentResolver().getPersistedUriPermissions().size());
@@ -522,7 +518,7 @@ public class SafAndShareApiTest {
         try (var controller = Robolectric.buildActivity(TestableSAFActivity.class, new Intent()).create()) {
             var activity = controller.get();
             var result = new Intent().setData(uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            activity.onActivityResult(0, Activity.RESULT_OK, result);
+            activity.handleTreeResult(Activity.RESULT_OK, result);
             assertTrue(activity.isFinishing());
             RejectingGrantResolver resolver = org.robolectric.shadow.api.Shadow.extract(activity.getContentResolver());
             assertEquals(1, resolver.attempts);

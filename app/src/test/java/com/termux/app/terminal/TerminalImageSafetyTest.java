@@ -113,7 +113,9 @@ public class TerminalImageSafetyTest {
 
         byte[] multipart = "\033]1337;MultipartFile=inline=1\007".getBytes(StandardCharsets.UTF_8);
         emulator.append(multipart, multipart.length);
-        ITermImage transfer = ReflectionHelpers.getField(emulator, "mITermImage");
+        Object escapeParser = ReflectionHelpers.getField(emulator, "mEscapeParser");
+        Object oscProcessor = ReflectionHelpers.getField(escapeParser, "mOsc");
+        ITermImage transfer = ReflectionHelpers.getField(oscProcessor, "mITermImage");
         assertNotNull(transfer);
         main.sixelStart(1, 6);
         TerminalSixel sixel = ReflectionHelpers.getField(main, "mTerminalSixel");

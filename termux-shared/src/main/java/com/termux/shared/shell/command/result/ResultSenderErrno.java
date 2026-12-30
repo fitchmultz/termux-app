@@ -3,7 +3,7 @@ package com.termux.shared.shell.command.result;
 import com.termux.shared.errors.Errno;
 
 /** The {@link Class} that defines ResultSender error messages and codes. */
-public class ResultSenderErrno extends Errno {
+public class ResultSenderErrno {
 
     public static final String TYPE = "ResultSender Error";
 
@@ -14,9 +14,5 @@ public class ResultSenderErrno extends Errno {
     public static final Errno ERROR_FORMAT_RESULT_ERROR_FAILED_WITH_EXCEPTION = new Errno(TYPE, 102, "Formatting result error failed.\nException: %1$s");
     public static final Errno ERROR_FORMAT_RESULT_OUTPUT_FAILED_WITH_EXCEPTION = new Errno(TYPE, 103, "Formatting result output failed.\nException: %1$s");
 
-
-    ResultSenderErrno(final String type, final int code, final String message) {
-        super(type, code, message);
-    }
 
 }

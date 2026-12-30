@@ -1,8 +1,6 @@
 package com.termux.api.util;
 
-import android.annotation.SuppressLint;
 import android.app.Activity;
-import android.app.IntentService;
 import android.content.BroadcastReceiver;
 import android.content.BroadcastReceiver.PendingResult;
 import android.content.Context;
@@ -57,8 +55,8 @@ import java.util.concurrent.atomic.AtomicReference;
 
 public abstract class ResultReturner {
 
-    @SuppressLint("StaticFieldLeak")
-    public static Context context;
+    /** Marker for services that invoke {@link #returnData} from their own worker thread. */
+    public interface SynchronousWorker {}
 
     private static final String LOG_TAG = "ResultReturner";
 
@@ -148,7 +146,7 @@ public abstract class ResultReturner {
 
     interface ApiServerAliveChecker {
         @Nullable
-        Boolean isAlive(Intent intent, boolean logMessage);
+        Boolean isAlive(@NonNull Context context, Intent intent, boolean logMessage);
     }
 
     private static final Map<Intent, Boolean> RETURNED_INTENTS = new WeakHashMap<>();
@@ -419,8 +417,8 @@ public abstract class ResultReturner {
     /**
      * Just tell termux-api.c that we are done.
      */
-    public static void noteDone(BroadcastReceiver receiver, final Intent intent) {
-        returnData(receiver, intent, null);
+    public static void noteDone(@Nullable BroadcastReceiver receiver, @NonNull Context context, final Intent intent) {
+        returnData(receiver, context, intent, null, null);
     }
 
     public static void copyIntentExtras(Intent origIntent, Intent newIntent) {
@@ -444,7 +442,6 @@ public abstract class ResultReturner {
      *
      * - https://man7.org/linux/man-pages/man7/unix.7.html
      */
-    @SuppressLint("SdCardPath")
     public static LocalSocketAddress getApiLocalSocketAddress(@NonNull Context context,
                                                               @NonNull String socketLabel, @NonNull String socketAddress) {
         if (socketAddress.startsWith("/")) {
@@ -457,7 +454,6 @@ public abstract class ResultReturner {
         }
     }
 
-    @SuppressLint("SdCardPath")
     public static boolean isPathInTermuxAppDataDirectory(@NonNull Context context,
                                                          @NonNull String label,
                                                          String path,
@@ -475,7 +471,7 @@ public abstract class ResultReturner {
         }
 
         List<String> termuxAppDataDirectories = Arrays.asList(termuxApplicationInfo.dataDir,
-                "/data/data/" + TermuxConstants.TERMUX_PACKAGE_NAME);
+                TermuxConstants.TERMUX_INTERNAL_PRIVATE_APP_DATA_DIR_PATH);
         if (!FileUtils.isPathInDirPaths(path, termuxAppDataDirectories, true)) {
             if (throwException) {
                 throw new RuntimeException("The " + label + " \"" + path + "\"" +
@@ -487,15 +483,31 @@ public abstract class ResultReturner {
         return true;
     }
 
-    public static boolean shouldRunThreadForResultRunnable(Object context) {
-        return !(context instanceof IntentService);
+    public static boolean shouldRunThreadForResultRunnable(@NonNull Context context) {
+        return !(context instanceof SynchronousWorker);
     }
 
     /**
-     * Run in a separate thread, unless the context is an IntentService.
+     * Run in a separate thread, unless the context is a {@link SynchronousWorker}.
      */
-    public static void returnData(Object context, final Intent intent, final ResultWriter resultWriter) {
-        returnData(context, intent, resultWriter, null);
+    public static void returnData(@NonNull Context context, final Intent intent, final ResultWriter resultWriter) {
+        returnData(null, context, intent, resultWriter, null);
+    }
+
+    /**
+     * Run in a separate thread, unless the context is a {@link SynchronousWorker}.
+     */
+    public static void returnData(@NonNull Context context, final Intent intent, final ResultWriter resultWriter,
+                                  @Nullable final Runnable onFinished) {
+        returnData(null, context, intent, resultWriter, onFinished);
+    }
+
+    /**
+     * Run in a separate thread for a broadcast receiver or context.
+     */
+    public static void returnData(@Nullable BroadcastReceiver receiver, @NonNull Context context,
+                                  final Intent intent, final ResultWriter resultWriter) {
+        returnData(receiver, context, intent, resultWriter, null);
     }
 
     private static void invokeOnFinished(@Nullable final Runnable onFinished) {
@@ -563,7 +575,8 @@ public abstract class ResultReturner {
         }
     }
 
-    private static void sendRejectionErrorAndFinish(@NonNull Intent intent,
+    private static void sendRejectionErrorAndFinish(@NonNull Context appContext,
+                                                    @NonNull Intent intent,
                                                     boolean isOrderedBroadcast,
                                                     @Nullable PendingResult asyncResult,
                                                     @Nullable Activity activity,
@@ -590,7 +603,7 @@ public abstract class ResultReturner {
                         REJECTION_SOCKET_TIMEOUT_MS);
                     abortFuture = DEADLINE_SCHEDULER.schedule(() -> abortSocket(activeSocket.get()),
                         timeoutMs, TimeUnit.MILLISECONDS);
-                    outputSocket.connect(getApiLocalSocketAddress(ResultReturner.context, "output", outputSocketAddress));
+                    outputSocket.connect(getApiLocalSocketAddress(appContext, "output", outputSocketAddress));
                     outputSocket.setSoTimeout(timeoutMs);
                     OutputStream os = outputSocket.getOutputStream();
                     os.write("{\"error\": \"Too many concurrent API requests\"}\n".getBytes(StandardCharsets.UTF_8));
@@ -629,9 +642,10 @@ public abstract class ResultReturner {
         return message.contains("Connection refused") || message.contains("No such file or directory");
     }
 
-    static boolean shouldSendErrorNotification(@Nullable Intent intent, @NonNull Throwable t, boolean inConnectPhase) {
+    static boolean shouldSendErrorNotification(@NonNull Context appContext, @Nullable Intent intent,
+                                               @NonNull Throwable t, boolean inConnectPhase) {
         if (inConnectPhase && isClientGoneConnectException(t)) {
-            Boolean apiServerAlive = intent != null ? apiServerAliveChecker.isAlive(intent, true) : null;
+            Boolean apiServerAlive = intent != null ? apiServerAliveChecker.isAlive(appContext, intent, true) : null;
             // If API server is still alive and connect still failed, only then show notification.
             // The client API server process may exit early without waiting for result (yielding
             // ECONNREFUSED on abstract sockets or ENOENT on unlinked filesystem sockets).
@@ -641,25 +655,31 @@ public abstract class ResultReturner {
     }
 
     /**
-     * Run in a bounded background worker pool, unless the context is an IntentService, invoking
-     * {@code onFinished} unconditionally exactly once when the transport attempt finishes or fails
-     * (including pre-transport setup or executor rejection errors).
+     * Run in a bounded background worker pool, unless the context is a {@link SynchronousWorker},
+     * invoking {@code onFinished} unconditionally exactly once when the transport attempt finishes
+     * or fails (including pre-transport setup or executor rejection errors).
      */
-    public static void returnData(Object context, final Intent intent, final ResultWriter resultWriter,
+    public static void returnData(@Nullable BroadcastReceiver receiver, @NonNull Context context,
+                                  final Intent intent, final ResultWriter resultWriter,
                                   @Nullable final Runnable onFinished) {
-        final BroadcastReceiver receiver = (context instanceof BroadcastReceiver) ? (BroadcastReceiver) context : null;
         final Activity activity = (context instanceof Activity) ? (Activity) context : null;
         // Capture ordered-broadcast state before goAsync(), which clears BroadcastReceiver.mPendingResult.
         final boolean isOrderedBroadcast = receiver != null && receiver.isOrderedBroadcast();
         PendingResult asyncResult = null;
         final Runnable runnable;
         final boolean runInThread;
+        final Context appContext;
         final AtomicBoolean finalized = new AtomicBoolean(false);
 
         try {
+            if (context == null) {
+                throw new IllegalArgumentException("Context cannot be null");
+            }
             if (intent == null) {
                 throw new IllegalArgumentException("Intent cannot be null");
             }
+            Context resolvedAppContext = context.getApplicationContext();
+            appContext = resolvedAppContext != null ? resolvedAppContext : context;
 
             // Never trust caller-supplied __return_data_called extras; track duplicate calls
             // internally by Intent identity.
@@ -724,7 +744,7 @@ public abstract class ResultReturner {
                         throw new IOException("Missing '" + SOCKET_OUTPUT_EXTRA + "' extra");
                     Logger.logDebug(LOG_TAG, "Connecting to output socket \"" + outputSocketAddress + "\"");
                     inConnectPhase = true;
-                    outputSocket.connect(getApiLocalSocketAddress(ResultReturner.context, "output", outputSocketAddress));
+                    outputSocket.connect(getApiLocalSocketAddress(appContext, "output", outputSocketAddress));
                     inConnectPhase = false;
                     outputSocket.setSoTimeout(socketTimeoutMs);
                     writer = new PrintWriter(outputSocket.getOutputStream());
@@ -746,7 +766,7 @@ public abstract class ResultReturner {
                                     if (inputSocketAddress == null || inputSocketAddress.isEmpty())
                                         throw new IOException("Missing '" + SOCKET_INPUT_EXTRA + "' extra");
                                     inConnectPhase = true;
-                                    inputSocket.connect(getApiLocalSocketAddress(ResultReturner.context, "input", inputSocketAddress));
+                                    inputSocket.connect(getApiLocalSocketAddress(appContext, "input", inputSocketAddress));
                                     inConnectPhase = false;
                                     inputSocket.setSoTimeout(socketTimeoutMs);
                                     ((WithInput) resultWriter).setInput(inputSocket.getInputStream());
@@ -794,8 +814,8 @@ public abstract class ResultReturner {
 
                     Logger.logStackTraceWithMessage(LOG_TAG, message, t);
 
-                    if (shouldSendErrorNotification(intent, t, inConnectPhase)) {
-                        errorNotifier.notifyError(ResultReturner.context, LOG_TAG,
+                    if (shouldSendErrorNotification(appContext, intent, t, inConnectPhase)) {
+                        errorNotifier.notifyError(appContext, LOG_TAG,
                             TermuxConstants.TERMUX_API_APP_NAME + " Error", header, message, t);
                     }
                     resultCode = 1;
@@ -855,9 +875,9 @@ public abstract class ResultReturner {
                     IntentUtils.getIntentString(intent) + "\n\n" +
                     "Error";
                 Logger.logStackTraceWithMessage(LOG_TAG, message, e);
-                errorNotifier.notifyError(ResultReturner.context, LOG_TAG,
+                errorNotifier.notifyError(appContext, LOG_TAG,
                     TermuxConstants.TERMUX_API_APP_NAME + " Error", header, message, e);
-                sendRejectionErrorAndFinish(intent, isOrderedBroadcast, asyncResult, activity, onFinished, finalized);
+                sendRejectionErrorAndFinish(appContext, intent, isOrderedBroadcast, asyncResult, activity, onFinished, finalized);
             } catch (Throwable t) {
                 if (finalized.compareAndSet(false, true)) {
                     finishResult(isOrderedBroadcast, asyncResult, activity, 1);
@@ -910,7 +930,7 @@ public abstract class ResultReturner {
      * @return Returns `true` if alive, `false` if killed, `null` if unknown or failed to get state.
      */
     @Nullable
-    public static Boolean isApiServerAlive(Intent intent, boolean logMessage) {
+    public static Boolean isApiServerAlive(@NonNull Context context, Intent intent, boolean logMessage) {
         // A `pid` and `starttime` combo can uniquely identify a process even if pid gets recycled.
         String outputSocketAddress = intent.getStringExtra(SOCKET_OUTPUT_EXTRA);
         boolean isFileSystemSocket = outputSocketAddress != null && outputSocketAddress.startsWith("/");
@@ -920,7 +940,7 @@ public abstract class ResultReturner {
         long apiServerStartTime = intent.getLongExtra(API_SERVER_STARTTIME_EXTRA, -1);
         if (apiServerPid < 1 || apiServerUid < 0 || apiServerStartTime < 1) return null;
 
-        ApplicationInfo applicationInfo = ResultReturner.context.getApplicationInfo();
+        ApplicationInfo applicationInfo = context.getApplicationInfo();
         if (applicationInfo == null) return null;
 
         String apiServerProcessLabel = getApiServerLabel(intent);
@@ -987,9 +1007,5 @@ public abstract class ResultReturner {
     }
 
 
-
-    public static void setContext(Context context) {
-        ResultReturner.context = context.getApplicationContext();
-    }
 
 }

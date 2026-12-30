@@ -1,5 +1,6 @@
 package com.termux.shared.interact;
 
+import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.content.ActivityNotFoundException;
 import android.content.ClipData;
@@ -197,8 +198,10 @@ public class ShareUtils {
         if (context == null || filePath == null || filePath.isEmpty() || text == null) return;
 
         // If path is under primary external storage directory, then check for missing permissions.
+        // Termux users can also supply the literal Android storage alias.
+        @SuppressLint("SdCardPath") String legacyStorageAlias = "/sdcard";
         if (FileUtils.isPathInDirPath(filePath, Environment.getExternalStorageDirectory().getAbsolutePath(), true) ||
-            FileUtils.isPathInDirPath(filePath, "/sdcard", true)) {
+            FileUtils.isPathInDirPath(filePath, legacyStorageAlias, true)) {
             boolean granted = context instanceof Activity
                 ? PermissionUtils.checkAndRequestStoragePermission((Activity) context, storageSettingsLauncher)
                 : PermissionUtils.checkStoragePermission();
