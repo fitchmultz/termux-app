@@ -563,9 +563,10 @@ public final class TerminalEmulator implements TerminalRendererState {
             byte firstByteMask = (byte) (mLength == 2 ? 0b00011111 : (mLength == 3 ? 0b00001111 : 0b00000111));
             int codePoint = mBytes[0] & firstByteMask;
             for (int i = 1; i < mLength; i++) codePoint = (codePoint << 6) | (mBytes[i] & 0b00111111);
-            if (((codePoint <= 0b1111111) && mLength > 1) || (codePoint < 0b11111111111 && mLength > 2)
-                || (codePoint < 0b1111111111111111 && mLength > 3)) {
-                codePoint = UNICODE_REPLACEMENT_CHAR; // Overlong encoding.
+            int minimumCodePoint = mLength == 2 ? 0x80 : mLength == 3 ? 0x800 : 0x10000;
+            if (codePoint < minimumCodePoint || codePoint > Character.MAX_CODE_POINT
+                || (codePoint >= Character.MIN_SURROGATE && codePoint <= Character.MAX_SURROGATE)) {
+                codePoint = UNICODE_REPLACEMENT_CHAR;
             }
             reset();
             return codePoint;
@@ -769,7 +770,7 @@ public final class TerminalEmulator implements TerminalRendererState {
             && !isDecsetInternalBitSet(DECSET_BIT_MOUSE_TRACKING_ANY_EVENT)) {
             // Do not send tracking.
         } else if (isDecsetInternalBitSet(DECSET_BIT_MOUSE_PROTOCOL_SGR)) {
-            mSession.write(String.format("\033[<%d;%d;%d" + (pressed ? 'M' : 'm'), mouseButton, column, row));
+            mSession.write(String.format(Locale.US, "\033[<%d;%d;%d" + (pressed ? 'M' : 'm'), mouseButton, column, row));
         } else {
             mouseButton = pressed ? mouseButton : 3; // 3 for release of all buttons.
             // Clip to screen, and clip to the limits of 8-bit data.
@@ -782,6 +783,9 @@ public final class TerminalEmulator implements TerminalRendererState {
     }
 
     public void resize(int columns, int rows, int cellWidthPixels, int cellHeightPixels) {
+        if (columns < 2 || rows < 2) {
+            throw new IllegalArgumentException("rows=" + rows + ", columns=" + columns);
+        }
         cellWidthPixels = Math.max(1, cellWidthPixels);
         cellHeightPixels = Math.max(1, cellHeightPixels);
         if (mColumns != columns || mCellWidthPixels != cellWidthPixels || mCellHeightPixels != cellHeightPixels) {
@@ -792,9 +796,10 @@ public final class TerminalEmulator implements TerminalRendererState {
             mAltBuffer.discardTerminalBitmapPlacements();
             if (isSixelDcs()) {
                 beginDiscardControlString(DiscardControlString.DCS, mDcsEscapePending);
+                clearTerminalControlArgs();
+                clearDcsTypeVariables();
                 finishSequence();
             }
-            clearDcsTypeVariables();
             mITermImage = null;
             if (mEscapeState == ESC_APC || mEscapeState == ESC_APC__ESC) {
                 beginDiscardControlString(DiscardControlString.APC, mEscapeState == ESC_APC__ESC);
@@ -809,8 +814,6 @@ public final class TerminalEmulator implements TerminalRendererState {
 
         if (mRows == rows && mColumns == columns) {
             return;
-        } else if (columns < 2 || rows < 2) {
-            throw new IllegalArgumentException("rows=" + rows + ", columns=" + columns);
         }
 
         if (mRows != rows) {
@@ -976,7 +979,7 @@ public final class TerminalEmulator implements TerminalRendererState {
             // Replace the truncated sequence, then retry this byte unchanged. The Unicode Standard
             // 6.2, Table 3-7: successor bytes that form a valid sequence are not consumed as part of
             // the ill-formed one.
-            emitCodePoint(UNICODE_REPLACEMENT_CHAR);
+            processCodePoint(UNICODE_REPLACEMENT_CHAR);
             processByte(byteToProcess);
             return;
         }
@@ -989,10 +992,8 @@ public final class TerminalEmulator implements TerminalRendererState {
             // text" - http://invisible-island.net/xterm/ctlseqs/ctlseqs.html
             return;
         }
-        switch (Character.getType(codePoint)) {
-            case Character.UNASSIGNED:
-            case Character.SURROGATE:
-                codePoint = UNICODE_REPLACEMENT_CHAR;
+        if (Character.getType(codePoint) == Character.UNASSIGNED) {
+            codePoint = UNICODE_REPLACEMENT_CHAR;
         }
         if (mEscapeState == ESC_NONE && mDiscardControlString == DiscardControlString.NONE && codePoint >= 0xA0) {
             emitCodePoint(codePoint);
@@ -1122,7 +1123,8 @@ public final class TerminalEmulator implements TerminalRendererState {
                 if (!
                     (mEscapeState == ESC_DCS ||
                     ((mEscapeState == ESC_OSC || mEscapeState == ESC_OSC__ESC) && isItermImageOsc()))) {
-                    setCursorCol(mLeftMargin);
+                    setCursorCol(mCursorCol < mLeftMargin && !isDecsetInternalBitSet(DECSET_BIT_ORIGIN_MODE)
+                        ? 0 : mLeftMargin);
                 }
                 break;
             case 14: // Shift Out (Ctrl-N, SO) → Switch to Alternate Character Set. This invokes the G1 character set.
@@ -1347,19 +1349,24 @@ public final class TerminalEmulator implements TerminalRendererState {
                         }
                         break;
                     case ESC_CSI_SINGLE_QUOTE:
-                        if (b == '}') { // Insert Ps Column(s) (default = 1) (DECIC), VT420 and up.
-                            int columnsAfterCursor = mRightMargin - mCursorCol;
-                            int columnsToInsert = Math.min(getArg0(1), columnsAfterCursor);
-                            int columnsToMove = columnsAfterCursor - columnsToInsert;
-                            mScreen.blockCopy(mCursorCol, 0, columnsToMove, mRows, mCursorCol + columnsToInsert, 0);
-                            blockClear(mCursorCol, 0, columnsToInsert, mRows);
-                        } else if (b == '~') { // Delete Ps Column(s) (default = 1) (DECDC), VT420 and up.
-                            int columnsAfterCursor = mRightMargin - mCursorCol;
-                            int columnsToDelete = Math.min(getArg0(1), columnsAfterCursor);
-                            int columnsToMove = columnsAfterCursor - columnsToDelete;
-                            mScreen.blockCopy(mCursorCol + columnsToDelete, 0, columnsToMove, mRows, mCursorCol, 0);
-                        } else {
+                        if (b != '}' && b != '~') {
                             unknownSequence(b);
+                            break;
+                        }
+                        if (mCursorRow >= mTopMargin && mCursorRow < mBottomMargin
+                            && mCursorCol >= mLeftMargin && mCursorCol < mRightMargin) {
+                            // DECIC / DECDC: Shift only the part of the scrolling rectangle at or right of the cursor.
+                            int rows = mBottomMargin - mTopMargin;
+                            int columnsAfterCursor = mRightMargin - mCursorCol;
+                            int count = Math.min(getArg0(1), columnsAfterCursor);
+                            int columnsToMove = columnsAfterCursor - count;
+                            if (b == '}') {
+                                mScreen.blockCopy(mCursorCol, mTopMargin, columnsToMove, rows, mCursorCol + count, mTopMargin);
+                                blockClear(mCursorCol, mTopMargin, count, rows);
+                            } else {
+                                mScreen.blockCopy(mCursorCol + count, mTopMargin, columnsToMove, rows, mCursorCol, mTopMargin);
+                                blockClear(mRightMargin - count, mTopMargin, count, rows);
+                            }
                         }
                         break;
                     case ESC_PERCENT:
@@ -1607,8 +1614,7 @@ public final class TerminalEmulator implements TerminalRendererState {
                     } else {
                         mDcsEscapePending = false;
 
-                        // Clear DCS args buffer to receive further new input in empty buffer.
-                        clearTerminalControlArgs();
+                        mTerminalControlArgs.setLength(0);
 
                         // Increase capacity to expected capacity if `Raster Attributes` command
                         // was sent with image width and height, or to default
@@ -1649,10 +1655,12 @@ public final class TerminalEmulator implements TerminalRendererState {
                     if (!processSixelDcs(mTerminalControlArgs.toString())) {
                         mScreen.sixelIgnore();
                         beginDiscardControlString(DiscardControlString.DCS, false);
+                        clearTerminalControlArgs();
                         clearDcsTypeVariables();
                         finishSequence();
+                    } else {
+                        mTerminalControlArgs.setLength(0);
                     }
-                    clearTerminalControlArgs();
                 }
 
                 if (mDcsPhase == DcsPhase.DETECTING) {
@@ -1957,7 +1965,7 @@ public final class TerminalEmulator implements TerminalRendererState {
                     // memory reallocations and copying.
                     int sixelWidth = args[2]; // `Ph`
                     int sixelHeight = args[3]; // `Pv`
-                    if (sixelWidth > 0 && sixelHeight > 0) {
+                    if (TerminalBitmap.isBitmapSizeValid(sixelWidth, sixelHeight)) {
                         // 2% extra for sixel commands/parameters in addition to image data.
                         int sixelArgsExpectedLength = (int) ((long) sixelWidth * sixelHeight * 1.02);
                         // If sixel commands are too long, they are divided into parts, and if a
@@ -1969,8 +1977,8 @@ public final class TerminalEmulator implements TerminalRendererState {
                             mSixelArgsCapacity = sixelArgsExpectedCapacity;
                         }
 
-                        mScreen.sixelResize(sixelWidth, sixelHeight);
                     }
+                    if (sixelWidth > 0 && sixelHeight > 0) mScreen.sixelResize(sixelWidth, sixelHeight);
                 } else {
                     if (isValidDcs)
                         Logger.logError(mClient, LOG_TAG, "The sixel raster command expected 4 arguments at index " + index + " of sixel input");
@@ -1994,8 +2002,8 @@ public final class TerminalEmulator implements TerminalRendererState {
 
 
     private int nextTabStop(int numTabs) {
-        for (int i = mCursorCol + 1; i < mColumns; i++)
-            if (mTabStop[i] && --numTabs == 0) return Math.min(i, mRightMargin);
+        for (int i = mCursorCol + 1; i < mRightMargin; i++)
+            if (mTabStop[i] && --numTabs == 0) return i;
         return mRightMargin - 1;
     }
 
@@ -2085,10 +2093,14 @@ public final class TerminalEmulator implements TerminalRendererState {
                 break;
             case 'n': // Device Status Report (DSR, DEC-specific).
                 switch (getArg0(-1)) {
-                    case 6:
+                    case 6: {
                         // Extended Cursor Position (DECXCPR - http://www.vt100.net/docs/vt510-rm/DECXCPR). Page=1.
-                        mSession.write(String.format(Locale.US, "\033[?%d;%d;1R", mCursorRow + 1, mCursorCol + 1));
+                        boolean originMode = isDecsetInternalBitSet(DECSET_BIT_ORIGIN_MODE);
+                        int row = mCursorRow + 1 - (originMode ? mTopMargin : 0);
+                        int col = mCursorCol + 1 - (originMode ? mLeftMargin : 0);
+                        mSession.write(String.format(Locale.US, "\033[?%d;%d;1R", row, col));
                         break;
+                    }
                     case 996:
                         reportTheme();
                         break;
@@ -2149,12 +2161,13 @@ public final class TerminalEmulator implements TerminalRendererState {
             case 5: // Reverse video. No action.
                 break;
             case 6: // Set: Origin Mode. Reset: Normal Cursor Mode. Ansi name: DECOM.
-                if (setting) setCursorPosition(0, 0);
+                setCursorPosition(0, 0);
                 break;
             case 7: // Wrap-around bit, not specific action.
             case 8: // Auto-repeat Keys (DECARM). Do not implement.
             case 9: // X10 mouse reporting - outdated. Do not implement.
             case 12: // Control cursor blinking - ignore.
+                break;
             case 25: // Hide/show cursor - no action needed, renderer will check with shouldCursorBeVisible().
                 if (mSynchronizedFrame != null) {
                     mSynchronizedFrame.cursorStateChanged = true;
@@ -2396,6 +2409,8 @@ public final class TerminalEmulator implements TerminalRendererState {
                 reset();
                 mMainBuffer.clearTranscript();
                 blockClear(0, 0, mColumns, mRows);
+                sweepHyperlinks();
+                mHyperlinkOpensSinceSweep = 0;
                 setCursorPosition(0, 0);
                 break;
             case 'D': // INDEX
@@ -2749,8 +2764,11 @@ public final class TerminalEmulator implements TerminalRendererState {
             case 's':
                 if (isDecsetInternalBitSet(DECSET_BIT_LEFTRIGHT_MARGIN_MODE)) {
                     // Set left and right margins (DECSLRM - http://www.vt100.net/docs/vt510-rm/DECSLRM).
-                    mLeftMargin = Math.min(getArg0(1) - 1, mColumns - 2);
-                    mRightMargin = Math.max(mLeftMargin + 1, Math.min(getArg1(mColumns), mColumns));
+                    int left = getArg0(1) - 1;
+                    int right = Math.min(getArg1(mColumns), mColumns);
+                    if (right - left < 2) break;
+                    mLeftMargin = left;
+                    mRightMargin = right;
                     // DECSLRM moves the cursor to column 1, line 1 of the page.
                     setCursorPosition(0, 0);
                 } else {
@@ -2888,11 +2906,12 @@ public final class TerminalEmulator implements TerminalRendererState {
                 // Extended set foreground(38)/background(48)/underline(58) color.
                 // This is followed by either "2;$R;$G;$B" to set a 24-bit color or
                 // "5;$INDEX" to set an indexed color.
-                if (i + 2 > mArgIndex) continue;
+                if (i + 2 > mArgIndex) break;
                 int firstArg = mArgs[i + 1];
                 if (firstArg == 2) {
                     if (i + 4 > mArgIndex) {
                         Logger.logWarn(mClient, LOG_TAG, "Too few CSI" + code + ";2 RGB arguments");
+                        break;
                     } else {
                         int red = getArg(i + 2, 0, false);
                         int green = getArg(i + 3, 0, false);
@@ -2913,7 +2932,7 @@ public final class TerminalEmulator implements TerminalRendererState {
                 } else if (firstArg == 5) {
                     int color = getArg(i + 2, 0, false);
                     i += 2; // "5;P_s"
-                    if (color >= 0 && color < TextStyle.NUM_INDEXED_COLORS) {
+                    if (color >= 0 && color < TextStyle.COLOR_INDEX_FOREGROUND) {
                         switch (code) {
                             case 38: mForeColor = color; break;
                             case 48: mBackColor = color; break;
@@ -2924,6 +2943,7 @@ public final class TerminalEmulator implements TerminalRendererState {
                     }
                 } else {
                     finishSequenceAndLogError("Invalid ISO-8613-3 SGR first argument: " + firstArg);
+                    break;
                 }
             } else if (code == 39) { // Set default foreground color.
                 mForeColor = TextStyle.COLOR_INDEX_FOREGROUND;
@@ -3091,7 +3111,7 @@ public final class TerminalEmulator implements TerminalRendererState {
                 break;
             default:
                 if (!collectTerminalControlArgs(b)) return;
-                if (mOscPhase == OscPhase.AWAITING_TYPE) {
+                if (b == ';' && mOscPhase == OscPhase.AWAITING_TYPE) {
                     setOscTypeVariables();
                 }
                 break;
@@ -3110,7 +3130,10 @@ public final class TerminalEmulator implements TerminalRendererState {
             default:
                 // The ESC character was not followed by a \, so insert the ESC and
                 // the current character in arg buffer.
-                if (!collectTerminalControlArgs(27)) return;
+                if (!collectTerminalControlArgs(27)) {
+                    drainDiscardedControlString(b);
+                    return;
+                }
                 if (!collectTerminalControlArgs(b)) return;
                 continueSequence(ESC_OSC);
                 break;
@@ -3120,55 +3143,36 @@ public final class TerminalEmulator implements TerminalRendererState {
     /**
      * Set {@link #ESC_OSC} type variables.
      */
-    void setOscTypeVariables() {
-        if (mOscPhase != OscPhase.AWAITING_TYPE) return;
-        if (mTerminalControlArgs.indexOf(";") < 0) return;
+    private void setOscTypeVariables() {
+        mOscType = parseOscNumber(mTerminalControlArgs, 0, mTerminalControlArgs.indexOf(";"));
+        if (mOscType < 0) {
+            mOscPhase = OscPhase.UNKNOWN;
+            return;
+        }
 
-        int value = -1;
-        int argsLength = mTerminalControlArgs.length();
-
-        // Extract initial $value from initial "$value;..." string.
-        for (int i = 0; i < argsLength; i++) {
-            char b = mTerminalControlArgs.charAt(i);
-            if (b == ';') {
-                mOscType = value;
-                mOscPhase = value == 1337 ? OscPhase.ITERM_IMAGE : OscPhase.TYPED;
-                break;
-            } else if (b >= '0' && b <= '9') {
-                value = ((value < 0) ? 0 : value * 10) + (b - '0');
-            } else {
-                mOscPhase = OscPhase.UNKNOWN; // Non-numeric type.
+        mOscPhase = mOscType == 1337 ? OscPhase.ITERM_IMAGE : OscPhase.TYPED;
+        if (mOscType == 1337) {
+            // imgcat can send the image as multiple small FilePart commands, or as one large File command.
+            if (!ensureTerminalControlArgsCapacity(256)) {
+                abortControlString(-1);
                 return;
             }
+            mTerminalControlArgsMaxLength = ITermImage.MAX_ENCODED_IMAGE_SIZE + 150; // Include the File header.
+        } else if (mOscType == 52) {
+            mTerminalControlArgsMaxLength = MAX_OSC_52_STRING_LENGTH;
         }
+    }
 
-        if (mOscPhase == OscPhase.ITERM_IMAGE || mOscPhase == OscPhase.TYPED) {
-            Integer terminalControlArgsCapacity = null;
-            Integer terminalControlArgsMaxLength = null;
-            switch (mOscType) {
-                case 1337: // iTerm image command sends the base64 encoded image, do not run complex logic for each byte.
-                    // Expect large amount of data for image bytes.
-                    // `imgcat` utility splits image bytes into 200-byte chunks when sending with `FilePart=` commands.
-                    // - https://github.com/gnachman/iTerm2-shell-integration/blob/d1d4012068c3c6761d5676c28ed73e0e2df2b715/utilities/imgcat#L89
-                    // > Older versions of tmux have a limit of 256 bytes for the entire sequence.
-                    // - https://iterm2.com/documentation-images.html
-                    terminalControlArgsCapacity = 256;
-                    terminalControlArgsMaxLength = ITermImage.MAX_ENCODED_IMAGE_SIZE +
-                        /* `1337;File=inline=1;size=209715200;name=xxxxxxxxxxxxxxxxxxxxxxxx;width=8192px;height=8192px;preserveAspectRatio=1:` */ 150;
-                    break;
-            }
-
-            if (terminalControlArgsCapacity != null) {
-                if (!ensureTerminalControlArgsCapacity(terminalControlArgsCapacity)) {
-                    abortControlString(-1);
-                    return;
-                }
-            }
-
-            if (terminalControlArgsMaxLength != null) {
-                setTerminalControlArgsMaxLength(terminalControlArgsMaxLength);
-            }
+    /** Parse an unsigned ASCII decimal OSC parameter, or return -1 if invalid. */
+    private static int parseOscNumber(CharSequence input, int start, int end) {
+        if (start >= end) return -1;
+        int value = 0;
+        for (int i = start; i < end; i++) {
+            int digit = input.charAt(i) - '0';
+            if (digit < 0 || digit > 9 || value > (Integer.MAX_VALUE - digit) / 10) return -1;
+            value = value * 10 + digit;
         }
+        return value;
     }
 
     /**
@@ -3187,26 +3191,11 @@ public final class TerminalEmulator implements TerminalRendererState {
      * The `bellOrStringTerminator` defines whether `OSC` command terminated with a `BEL` or `ST`.
      */
     private void doOsc(String bellOrStringTerminator) {
-        int value = -1;
-        String textParameter = "";
         int argsLength = mTerminalControlArgs.length();
-
-        // Extract initial $value from initial "$value;..." string.
-        for (int i = 0; i < argsLength; i++) {
-            char b = mTerminalControlArgs.charAt(i);
-            if (b == ';') {
-                // Do not make a copy of `mTerminalControlArgs` for lengthy commands.
-                if (value != 1337) {
-                    textParameter = mTerminalControlArgs.substring(i + 1);
-                }
-                break;
-            } else if (b >= '0' && b <= '9') {
-                value = ((value < 0) ? 0 : value * 10) + (b - '0');
-            } else {
-                unknownSequence(b);
-                return;
-            }
-        }
+        int typeEnd = mTerminalControlArgs.indexOf(";");
+        int value = parseOscNumber(mTerminalControlArgs, 0, typeEnd < 0 ? argsLength : typeEnd);
+        // Avoid copying the lengthy image payload.
+        String textParameter = value < 0 || value == 1337 || typeEnd < 0 ? "" : mTerminalControlArgs.substring(typeEnd + 1);
 
         switch (value) {
             case 0: // Change icon name and window title to T.
@@ -3222,73 +3211,48 @@ public final class TerminalEmulator implements TerminalRendererState {
                 // If a "?" is given rather than a name or RGB specification, xterm replies with a control sequence of the
                 // same form which can be used to set the corresponding color. Because more than one pair of color number
                 // and specification can be given in one control sequence, xterm can make more than one reply.
-                int colorIndex = -1;
-                int parsingPairStart = -1;
-                for (int i = 0; ; i++) {
-                    boolean endOfInput = i == textParameter.length();
-                    char b = endOfInput ? ';' : textParameter.charAt(i);
-                    if (b == ';') {
-                        if (parsingPairStart < 0) {
-                            parsingPairStart = i + 1;
-                        } else {
-                            if (colorIndex < 0 || colorIndex > 255) {
-                                unknownSequence(b);
-                                return;
-                            } else {
-                                String colorSpec = textParameter.substring(parsingPairStart, i);
-                                if ("?".equals(colorSpec)) {
-                                    reportColor("\033]4;" + colorIndex + ";", colorIndex, bellOrStringTerminator);
-                                } else {
-                                    mColors.tryParseColor(colorIndex, colorSpec);
-                                    mSession.onColorsChanged();
-                                }
-                                colorIndex = -1;
-                                parsingPairStart = -1;
-                            }
-                        }
-                    } else if (parsingPairStart >= 0) {
-                        // We have passed a color index and are now going through color spec.
-                    } else if (parsingPairStart < 0 && (b >= '0' && b <= '9')) {
-                        colorIndex = ((colorIndex < 0) ? 0 : colorIndex * 10) + (b - '0');
+                for (int start = 0; start < textParameter.length(); ) {
+                    int separator = textParameter.indexOf(';', start);
+                    if (separator < 0) break;
+                    int colorIndex = parseOscNumber(textParameter, start, separator);
+                    if (colorIndex < 0 || colorIndex >= TextStyle.COLOR_INDEX_FOREGROUND) break;
+                    int end = textParameter.indexOf(';', separator + 1);
+                    if (end < 0) end = textParameter.length();
+                    String colorSpec = textParameter.substring(separator + 1, end);
+                    if ("?".equals(colorSpec)) {
+                        reportColor("\033]4;" + colorIndex + ";", colorIndex, bellOrStringTerminator);
                     } else {
-                        unknownSequence(b);
-                        return;
+                        mColors.tryParseColor(colorIndex, colorSpec);
+                        mSession.onColorsChanged();
                     }
-                    if (endOfInput) break;
+                    start = end + 1;
                 }
                 break;
             case 10: // Set foreground color.
             case 11: // Set background color.
             case 12: // Set cursor color.
                 int specialIndex = TextStyle.COLOR_INDEX_FOREGROUND + (value - 10);
-                int lastSemiIndex = 0;
-                for (int charIndex = 0; ; charIndex++) {
-                    boolean endOfInput = charIndex == textParameter.length();
-                    if (endOfInput || textParameter.charAt(charIndex) == ';') {
-                        try {
-                            String colorSpec = textParameter.substring(lastSemiIndex, charIndex);
-                            if ("?".equals(colorSpec)) {
-                                reportColor("\033]" + value + ";", specialIndex, bellOrStringTerminator);
-                            } else {
-                                mColors.tryParseColor(specialIndex, colorSpec);
-                                mSession.onColorsChanged();
-                            }
-                            specialIndex++;
-                            if (endOfInput || (specialIndex > TextStyle.COLOR_INDEX_CURSOR) || ++charIndex >= textParameter.length())
-                                break;
-                            lastSemiIndex = charIndex;
-                        } catch (NumberFormatException e) {
-                            // Ignore.
-                        }
+                for (int start = 0; specialIndex <= TextStyle.COLOR_INDEX_CURSOR && start < textParameter.length(); specialIndex++) {
+                    int end = textParameter.indexOf(';', start);
+                    if (end < 0) end = textParameter.length();
+                    String colorSpec = textParameter.substring(start, end);
+                    if ("?".equals(colorSpec)) {
+                        int osc = 10 + (specialIndex - TextStyle.COLOR_INDEX_FOREGROUND);
+                        reportColor("\033]" + osc + ";", specialIndex, bellOrStringTerminator);
+                    } else if (!colorSpec.isEmpty()) {
+                        mColors.tryParseColor(specialIndex, colorSpec);
+                        mSession.onColorsChanged();
                     }
+                    start = end + 1;
                 }
                 break;
             case 8: // hyperlink. "8;params;URI" opens one over the cells printed until "8;;" closes it.
                 setHyperlink(textParameter);
                 break;
             case 52: // Manipulate Selection Data. Skip the optional first selection parameter(s).
-                int startIndex = textParameter.indexOf(";") + 1;
-                String clipboardData = textParameter.substring(startIndex);
+                int separator = textParameter.indexOf(';');
+                if (separator < 0) break;
+                String clipboardData = textParameter.substring(separator + 1);
                 // Clipboard queries are unsupported.
                 if (clipboardData.trim().equals("?")) break;
                 try {
@@ -3315,7 +3279,7 @@ public final class TerminalEmulator implements TerminalRendererState {
                         if (endOfInput || textParameter.charAt(charIndex) == ';') {
                             try {
                                 int colorToReset = Integer.parseInt(textParameter.substring(lastIndex, charIndex));
-                                if (colorToReset >= 0 && colorToReset < TextStyle.NUM_INDEXED_COLORS) {
+                                if (colorToReset >= 0 && colorToReset < TextStyle.COLOR_INDEX_FOREGROUND) {
                                     mColors.reset(colorToReset);
                                     mSession.onColorsChanged();
                                 }
@@ -3339,9 +3303,8 @@ public final class TerminalEmulator implements TerminalRendererState {
             case 1337: // iTerm image
                 // - https://iterm2.com/documentation-images.html
                 // - https://iterm2.com/documentation-escape-codes.html
-                if (argsLength <= 5 || mTerminalControlArgs.charAt(4) != ';') {
-                    clearTerminalControlArgs();
-                    finishSequence();
+                if (argsLength <= 5 || typeEnd != 4) {
+                    mITermImage = null;
                     break;
                 }
                 String controlCommandPrefix = mTerminalControlArgs.substring(5, Math.min(19, argsLength));
@@ -3392,9 +3355,7 @@ public final class TerminalEmulator implements TerminalRendererState {
                     else if (controlCommandPrefix.startsWith("FilePart=")) {
                         if (mITermImage == null) {
                             Logger.logError(mClient, LOG_TAG, "An iTerm 'FilePart' command received without a 'MultipartFile' command preceding it");
-                            clearTerminalControlArgs();
-                            finishSequence();
-                            return;
+                            break;
                         }
 
                         if (!mITermImage.readImage(mTerminalControlArgs, /* `1337;FilePart=` */ 14)) {
@@ -3405,9 +3366,7 @@ public final class TerminalEmulator implements TerminalRendererState {
                     else if (controlCommandPrefix.equals("FileEnd")) {
                         if (mITermImage == null) {
                             Logger.logError(mClient, LOG_TAG, "An iTerm 'FileEnd' command received without a 'MultipartFile' command preceding it");
-                            clearTerminalControlArgs();
-                            finishSequence();
-                            return;
+                            break;
                         }
 
                         iTermImage = mITermImage;
@@ -3738,10 +3697,7 @@ public final class TerminalEmulator implements TerminalRendererState {
 
     /** Collect code point in {@link #mTerminalControlArgs}. */
     private boolean collectTerminalControlArgs(int b) {
-        boolean clipboard = (mEscapeState == ESC_OSC || mEscapeState == ESC_OSC__ESC)
-            && mTerminalControlArgs.length() >= 3 && mTerminalControlArgs.charAt(0) == '5'
-            && mTerminalControlArgs.charAt(1) == '2' && mTerminalControlArgs.charAt(2) == ';';
-        int maxLength = clipboard ? MAX_OSC_52_STRING_LENGTH : mTerminalControlArgsMaxLength;
+        int maxLength = mTerminalControlArgsMaxLength;
         if (mTerminalControlArgs.length() + Character.charCount(b) <= maxLength) {
             try {
                 int needed = mTerminalControlArgs.length() + Character.charCount(b);
@@ -3765,8 +3721,11 @@ public final class TerminalEmulator implements TerminalRendererState {
     }
 
     private void abortControlString(int b) {
-        if (isSixelDcs() || (mOscType == 1337 && (mEscapeState == ESC_OSC || mEscapeState == ESC_OSC__ESC))) {
-            beginDiscardControlString(isSixelDcs() ? DiscardControlString.DCS : DiscardControlString.OSC, b == 27);
+        if (isSixelDcs()) {
+            beginDiscardControlString(DiscardControlString.DCS, b == 27);
+        } else if ((mEscapeState == ESC_OSC || mEscapeState == ESC_OSC__ESC)
+            && (mOscType == 52 || mOscType == 1337)) {
+            beginDiscardControlString(DiscardControlString.OSC, b == 27);
         }
         clearTerminalControlArgs();
         clearOscTypeVariables();
@@ -3821,21 +3780,6 @@ public final class TerminalEmulator implements TerminalRendererState {
             return false;
         }
     }
-
-    /**
-     * Set {@link #mTerminalControlArgsMaxLength} in case a command expects a larger input.
-     *
-     * @param length The new max length.
-     */
-    private void setTerminalControlArgsMaxLength(int length) {
-        if (length > 0) {
-            mTerminalControlArgsMaxLength = length;
-        }
-    }
-
-
-
-
 
     private void unimplementedSequence(int b) {
         logError("Unimplemented sequence char '" + (char) b + "' (U+" + String.format("%04x", b) + ")");
