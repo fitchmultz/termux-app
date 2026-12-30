@@ -130,10 +130,11 @@ public class JobSchedulerAPI {
                     + (periodicMillis > 0 ? "periodic" : "persisted") + " jobs");
                 return;
             }
-            @SuppressWarnings("deprecation") // Accept both a boolean and the platform's integer flag.
+            // The CLI defaults to observing descendants, and callers can disable it with false or 0.
+            @SuppressWarnings("deprecation")
             Object flag = intent.getExtras().get("trigger_content_flag");
-            int flags = Boolean.TRUE.equals(flag) || Integer.valueOf(FLAG_NOTIFY_FOR_DESCENDANTS).equals(flag)
-                ? FLAG_NOTIFY_FOR_DESCENDANTS : 0;
+            int flags = Boolean.FALSE.equals(flag) || Integer.valueOf(0).equals(flag)
+                ? 0 : FLAG_NOTIFY_FOR_DESCENDANTS;
             contentTrigger = new JobInfo.TriggerContentUri(uri, flags);
         }
 

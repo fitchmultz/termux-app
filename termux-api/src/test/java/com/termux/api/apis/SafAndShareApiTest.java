@@ -363,7 +363,7 @@ public class SafAndShareApiTest {
         var tree = DocumentsContract.buildTreeDocumentUri(TEST_DOC_AUTHORITY, "root");
         var document = DocumentsContract.buildDocumentUri(TEST_DOC_AUTHORITY, "doc-1");
         for (String method : List.of("createDocument", "listDirectory", "statURI",
-                                     "removeDocument", "readDocument", "writeDocument")) {
+                                     "readDocument", "writeDocument")) {
             FakeDocumentsProvider.providerFailure = "listDirectory".equals(method)
                 ? new IllegalStateException("provider disconnected")
                 : new SecurityException("document access revoked");
@@ -379,6 +379,24 @@ public class SafAndShareApiTest {
             assertEquals(method, 1, output.lines().count());
             CapturingResultReturner.reset();
         }
+    }
+
+    @Test
+    public void safApiRemoveDocumentPreservesInvalidDocumentExitCode() {
+        var document = DocumentsContract.buildDocumentUri(TEST_DOC_AUTHORITY, "doc-1");
+        var request = new Intent().putExtra("safmethod", "removeDocument").putExtra("uri", document.toString());
+
+        FakeDocumentsProvider.providerFailure = new IllegalArgumentException("No such document");
+        SAFAPI.onReceive(receiver, app, new Intent(request));
+        assertNull(CapturingResultReturner.lastException);
+        assertEquals(List.of("2\n"), CapturingResultReturner.outputs);
+
+        CapturingResultReturner.reset();
+        FakeDocumentsProvider.providerFailure = new SecurityException("document access revoked");
+        SAFAPI.onReceive(receiver, app, new Intent(request));
+        assertNull(CapturingResultReturner.lastException);
+        assertEquals(List.of("ERROR: Failed to remove document: document access revoked\n"),
+            CapturingResultReturner.outputs);
     }
 
     @Test

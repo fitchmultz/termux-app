@@ -115,15 +115,26 @@ public class DownloadAndJobSchedulerApiTest {
         assertTrue(output().contains("(trigger: " + uri + ", including descendants)"));
 
         SyncResultReturner.reset();
-        JobSchedulerAPI.onReceive(null, application, request.putExtra("job_id", 24));
-        assertEquals(0, scheduler.getPendingJob(24).getTriggerContentUris()[0].getFlags());
-        assertTrue(output().contains("(trigger: " + uri + ")"));
+        int descendants = JobInfo.TriggerContentUri.FLAG_NOTIFY_FOR_DESCENDANTS;
+        JobSchedulerAPI.onReceive(null, application, new Intent(request).putExtra("job_id", 24));
+        assertEquals(descendants, scheduler.getPendingJob(24).getTriggerContentUris()[0].getFlags());
+        assertTrue(output().contains("(trigger: " + uri + ", including descendants)"));
 
         SyncResultReturner.reset();
-        int descendants = JobInfo.TriggerContentUri.FLAG_NOTIFY_FOR_DESCENDANTS;
-        JobSchedulerAPI.onReceive(null, application, request.putExtra("job_id", 25)
+        JobSchedulerAPI.onReceive(null, application, new Intent(request).putExtra("job_id", 25)
             .putExtra("trigger_content_flag", descendants));
         assertEquals(descendants, scheduler.getPendingJob(25).getTriggerContentUris()[0].getFlags());
+
+        var disabledFlags = new Intent[] {
+            new Intent(request).putExtra("trigger_content_flag", false),
+            new Intent(request).putExtra("trigger_content_flag", 0)
+        };
+        for (Intent disabled : disabledFlags) {
+            SyncResultReturner.reset();
+            JobSchedulerAPI.onReceive(null, application, disabled.putExtra("job_id", 26));
+            assertEquals(0, scheduler.getPendingJob(26).getTriggerContentUris()[0].getFlags());
+            assertTrue(output().contains("(trigger: " + uri + ")"));
+        }
     }
 
     @Test public void jobRejectsInvalidAndIncompatibleContentTriggers() throws IOException {

@@ -296,7 +296,7 @@ public class SAFAPI {
                 } else {
                     out.println(1);
                 }
-            } catch (FileNotFoundException e) {
+            } catch (FileNotFoundException | IllegalArgumentException e) {
                 out.println(2);
             } catch (RuntimeException e) {
                 out.println(providerError("Failed to remove document", e));

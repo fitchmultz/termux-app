@@ -28,6 +28,7 @@ import java.security.KeyStore.Entry;
 import java.security.KeyStore.PrivateKeyEntry;
 import java.security.NoSuchAlgorithmException;
 import java.security.PrivateKey;
+import java.security.ProviderException;
 import java.security.PublicKey;
 import java.security.Signature;
 import java.security.cert.Certificate;
@@ -275,7 +276,7 @@ public class KeystoreAPI {
                     byte[] outputData = signature.sign();
 
                     out.write(Base64.encodeToString(outputData, Base64.NO_WRAP));
-                } catch (GeneralSecurityException | IllegalArgumentException | IOException e) {
+                } catch (GeneralSecurityException | IllegalArgumentException | IOException | ProviderException e) {
                     out.println("ERROR: Cannot sign data: " + e.getLocalizedMessage());
                 }
             }
@@ -337,7 +338,7 @@ public class KeystoreAPI {
                     signature.initVerify(certificate.getPublicKey());
                     updateSignature(signature, in);
                     out.println(signature.verify(signatureData));
-                } catch (GeneralSecurityException | IllegalArgumentException | IOException e) {
+                } catch (GeneralSecurityException | IllegalArgumentException | IOException | ProviderException e) {
                     out.println("ERROR: Cannot verify data: " + e.getLocalizedMessage());
                 }
             }
