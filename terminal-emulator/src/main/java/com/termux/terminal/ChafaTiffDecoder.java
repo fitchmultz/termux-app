@@ -44,9 +44,10 @@ final class ChafaTiffDecoder {
             int tag = u16(data, entry);
             int type = u16(data, entry + 2);
             long count = u32(data, entry + 4);
-            long value = u32(data, entry + 8);
             boolean isLong = tag == 256 || tag == 257 || tag == 273 || tag == 278 || tag == 279;
             if (type != (isLong ? 4 : 3) || count != (tag == 258 ? 4 : 1)) return null;
+            // A single SHORT is left-justified in the value field; its padding is unused.
+            long value = type == 3 && count == 1 ? u16(data, entry + 8) : u32(data, entry + 8);
             int flag;
             switch (tag) {
                 case 256: flag = 1; width = value; break;
@@ -80,27 +81,10 @@ final class ChafaTiffDecoder {
         return new ChafaTiffDecoder(data, (int) width, (int) height);
     }
 
-    /** Decode directly at the requested sample size, using only one output-width pixel row. */
+    /** Decode directly at the requested sample size without materializing a full-size pixel array. */
     Bitmap decode(int sampleSize) {
         if (sampleSize < 1) throw new IllegalArgumentException("Invalid TIFF sample size");
-        int outputWidth = (int) (((long) width + sampleSize - 1) / sampleSize);
-        int outputHeight = (int) (((long) height + sampleSize - 1) / sampleSize);
-        // Reuse the existing Android/Canvas limits; these are not an additional heap budget.
-        Bitmap bitmap = TerminalBitmap.allocateBitmap(outputWidth, outputHeight);
-        if (bitmap == null) return null;
-        int[] row = new int[outputWidth];
-        for (int y = 0; y < outputHeight; y++) {
-            long sourceRow = 8L + (long) y * sampleSize * width * 4;
-            for (int x = 0; x < outputWidth; x++) {
-                int pixel = (int) (sourceRow + (long) x * sampleSize * 4);
-                row[x] = ((data[pixel + 3] & 255) << 24) | ((data[pixel] & 255) << 16) |
-                    ((data[pixel + 1] & 255) << 8) | (data[pixel + 2] & 255);
-            }
-            // setPixels accepts unassociated ARGB and converts to Android's premultiplied storage.
-            // copyPixelsFromBuffer would incorrectly treat Chafa's unassociated RGBA as premultiplied.
-            bitmap.setPixels(row, 0, outputWidth, 0, y, outputWidth, 1);
-        }
-        return bitmap;
+        return TerminalBitmap.decodeRgbPixels(data, 8, width, height, 4, sampleSize);
     }
 
     private static int u16(byte[] data, int offset) {

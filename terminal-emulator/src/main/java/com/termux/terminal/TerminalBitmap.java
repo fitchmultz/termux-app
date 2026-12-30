@@ -40,6 +40,7 @@ public class TerminalBitmap {
      */
     public static final int MAX_IMAGE_DATA_SIZE = MAX_BITMAP_SIZE;
 
+    private static final int DECODE_STRIP_PIXELS = 256 * 1024 / Integer.BYTES;
 
     protected final TerminalSessionClient mClient;
 
@@ -73,9 +74,13 @@ public class TerminalBitmap {
 
     /** Checks dimensions before any allocation, including multiplication in long arithmetic. */
     public static boolean isBitmapSizeValid(long width, long height) {
+        return isBitmapSizeValid(width, height, 4);
+    }
+
+    private static boolean isBitmapSizeValid(long width, long height, int pixelBytes) {
         return width > 0 && height > 0 &&
             width <= MAX_BITMAP_DIMENSION && height <= MAX_BITMAP_DIMENSION &&
-            width * height * 4L <= MAX_BITMAP_SIZE;
+            width * height * pixelBytes <= MAX_BITMAP_SIZE;
     }
 
     private static boolean isBitmapValid(Bitmap bitmap) {
@@ -88,7 +93,31 @@ public class TerminalBitmap {
     static Bitmap allocateBitmap(int width, int height) {
         if (!isBitmapSizeValid(width, height)) return null;
         Bitmap bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
-        return isBitmapValid(bitmap) ? bitmap : null;
+        if (isBitmapValid(bitmap)) return bitmap;
+        if (bitmap != null) bitmap.recycle();
+        return null;
+    }
+
+    private static BitmapFactory.Options readBitmapBounds(byte[] data) {
+        BitmapFactory.Options bounds = new BitmapFactory.Options();
+        bounds.inJustDecodeBounds = true;
+        bounds.inPreferredConfig = Bitmap.Config.ARGB_8888;
+        bounds.inScaled = false;
+        BitmapFactory.decodeByteArray(data, 0, data.length, bounds);
+        return bounds;
+    }
+
+    private static int decodedPixelBytes(BitmapFactory.Options bounds) {
+        // The native decoder may select half-float pixels even with ARGB_8888 preferred.
+        return bounds.outConfig == Bitmap.Config.RGBA_F16 ? 8 : 4;
+    }
+
+    private static Bitmap decodeNative(byte[] data, int sample) {
+        BitmapFactory.Options options = new BitmapFactory.Options();
+        options.inSampleSize = sample;
+        options.inPreferredConfig = Bitmap.Config.ARGB_8888;
+        options.inScaled = false;
+        return BitmapFactory.decodeByteArray(data, 0, data.length, options);
     }
 
     private static void checkPlacement(TerminalBuffer terminalBuffer, int bitmapNum,
@@ -112,9 +141,10 @@ public class TerminalBitmap {
     }
 
 
-    /** Build a {@link TerminalBitmap} from a {@link TerminalSixel}. */
+    /** Build a {@link TerminalBitmap} from a completed {@link TerminalSixel}. */
     public static TerminalBitmap build(TerminalBuffer terminalBuffer, int bitmapNum, TerminalSixel terminalSixel,
                                        int x, int y, int cellWidth, int cellHeight) {
+        Bitmap working = null, bitmap = null, published = null;
         try {
             checkPlacement(terminalBuffer, bitmapNum, x, y, cellWidth, cellHeight);
             if (terminalSixel == null) throw new IllegalArgumentException("Unset sixel");
@@ -122,18 +152,24 @@ public class TerminalBitmap {
             if (!terminalBuffer.canScrollImage()) {
                 height = (int) Math.min(height, (long) (terminalBuffer.getImageBottomMargin() - y) * cellHeight);
             }
-            Bitmap bitmap = resizeBitmapConstrained(LOG_TAG, "sixel", terminalBuffer.getClient(),
-                terminalSixel.getBitmap(), terminalSixel.getWidth(), height,
+            working = terminalSixel.finishBitmap();
+            bitmap = resizeBitmapConstrained(LOG_TAG, "sixel", terminalBuffer.getClient(),
+                working, terminalSixel.getWidth(), height,
                 cellWidth, cellHeight, terminalBuffer.getImageRightMargin() - x);
             if (bitmap == null) {
                 logBuildFailure(terminalBuffer, bitmapNum, "terminal sixel");
                 return null;
             }
 
-            return buildOrThrow(terminalBuffer, bitmapNum, bitmap, x, y, cellWidth, cellHeight);
+            TerminalBitmap placement = buildOrThrow(terminalBuffer, bitmapNum, bitmap, x, y, cellWidth, cellHeight);
+            published = placement.getBitmap();
+            return placement;
         } catch (RuntimeException | OutOfMemoryError e) {
             logBuildFailure(terminalBuffer, bitmapNum, "terminal sixel");
             return null;
+        } finally {
+            if (working != null && working != bitmap && working != published) working.recycle();
+            if (bitmap != null && bitmap != published) bitmap.recycle();
         }
     }
 
@@ -142,6 +178,7 @@ public class TerminalBitmap {
     public static TerminalBitmap build(TerminalBuffer terminalBuffer, int bitmapNum, byte[] image,
                                        int x, int y, int cellWidth, int cellHeight,
                                        int width, int height, boolean shouldPreserveAspectRatio) {
+        Bitmap decoded = null, bitmap = null, published = null;
         try {
             checkPlacement(terminalBuffer, bitmapNum, x, y, cellWidth, cellHeight);
             if (image == null || image.length < 2 || image.length > MAX_IMAGE_DATA_SIZE ||
@@ -152,9 +189,7 @@ public class TerminalBitmap {
 
             // Always inspect the header first, even when neither size was requested. A small
             // compressed image is not evidence that its decoded bitmap will fit in memory.
-            BitmapFactory.Options bounds = new BitmapFactory.Options();
-            bounds.inJustDecodeBounds = true;
-            BitmapFactory.decodeByteArray(image, 0, image.length, bounds);
+            BitmapFactory.Options bounds = readBitmapBounds(image);
             int imageWidth = bounds.outWidth;
             int imageHeight = bounds.outHeight;
             ChafaTiffDecoder chafaTiff = null;
@@ -205,22 +240,20 @@ public class TerminalBitmap {
             // A source just above a sample boundary may otherwise need four times the
             // target memory. Prefer a slightly lower-resolution decode to rejecting a
             // useful bounded request, then draw it at the requested output resolution.
-            while (!isBitmapSizeValid(decodedWidth, decodedHeight) && sample <= Integer.MAX_VALUE / 2) {
+            int pixelBytes = decodedPixelBytes(bounds);
+            while (!isBitmapSizeValid(decodedWidth, decodedHeight, pixelBytes) && sample <= Integer.MAX_VALUE / 2) {
                 sample *= 2;
                 decodedWidth = ((long) imageWidth + sample - 1) / sample;
                 decodedHeight = ((long) imageHeight + sample - 1) / sample;
             }
-            if (!isBitmapSizeValid(decodedWidth, decodedHeight)) {
+            if (!isBitmapSizeValid(decodedWidth, decodedHeight, pixelBytes)) {
                 throw new IllegalArgumentException("Decoded image dimensions exceed draw limits");
             }
 
-            BitmapFactory.Options options = new BitmapFactory.Options();
-            options.inSampleSize = sample;
-            options.inPreferredConfig = Bitmap.Config.ARGB_8888;
-            options.inScaled = false;
-            Bitmap decoded = BitmapFactory.decodeByteArray(image, 0, image.length, options);
-            if (decoded == null) {
-                if (chafaTiff == null) chafaTiff = ChafaTiffDecoder.parse(image);
+            // A validated Chafa layout after a failed native bounds probe needs no second probe.
+            decoded = chafaTiff != null ? chafaTiff.decode(sample) : decodeNative(image, sample);
+            if (decoded == null && chafaTiff == null) {
+                chafaTiff = ChafaTiffDecoder.parse(image);
                 if (chafaTiff != null && chafaTiff.width == imageWidth && chafaTiff.height == imageHeight) {
                     decoded = chafaTiff.decode(sample);
                 }
@@ -229,8 +262,8 @@ public class TerminalBitmap {
             // not promises about a decoder's result. Allocation OOM is handled by the caller.
             if (!isBitmapValid(decoded)) throw new IllegalArgumentException("Invalid decoded bitmap");
 
-            Bitmap bitmap;
-            if (decoded.getWidth() == finalWidth && decoded.getHeight() == finalHeight &&
+            if (decoded.getConfig() == Bitmap.Config.ARGB_8888 &&
+                decoded.getWidth() == finalWidth && decoded.getHeight() == finalHeight &&
                 newWidth == finalWidth && newHeight == finalHeight) {
                 bitmap = decoded;
             } else {
@@ -243,16 +276,21 @@ public class TerminalBitmap {
                     new Paint(Paint.FILTER_BITMAP_FLAG));
             }
 
+            int[] cursorDelta = new int[2];
             TerminalBitmap terminalBitmap = buildOrThrow(terminalBuffer, bitmapNum, bitmap,
                 x, y, cellWidth, cellHeight);
-            terminalBitmap.setCursorDelta(new int[] {
-                terminalBitmap.getScrollLines(),
-                (int) (((long) terminalBitmap.getBitmap().getWidth() + cellWidth - 1) / cellWidth)});
+            published = terminalBitmap.getBitmap();
+            cursorDelta[0] = terminalBitmap.getScrollLines();
+            cursorDelta[1] = (int) (((long) published.getWidth() + cellWidth - 1) / cellWidth);
+            terminalBitmap.setCursorDelta(cursorDelta);
             return terminalBitmap;
         } catch (RuntimeException | OutOfMemoryError e) {
             // Do not log decoder exceptions: a decoder may include untrusted input in them.
             logBuildFailure(terminalBuffer, bitmapNum, "image byte array");
             return null;
+        } finally {
+            if (decoded != null && decoded != bitmap && decoded != published) decoded.recycle();
+            if (bitmap != null && bitmap != published) bitmap.recycle();
         }
     }
 
@@ -265,33 +303,56 @@ public class TerminalBitmap {
             byte[] signature = {(byte) 137, 80, 78, 71, 13, 10, 26, 10};
             if (image.length < signature.length) return null;
             for (int i = 0; i < signature.length; i++) if (image[i] != signature[i]) return null;
-            BitmapFactory.Options bounds = new BitmapFactory.Options();
-            bounds.inJustDecodeBounds = true;
-            BitmapFactory.decodeByteArray(image, 0, image.length, bounds);
-            if (!isBitmapSizeValid(bounds.outWidth, bounds.outHeight)) return null;
-            BitmapFactory.Options options = new BitmapFactory.Options();
-            options.inScaled = false;
-            options.inPreferredConfig = Bitmap.Config.ARGB_8888;
-            Bitmap decoded = BitmapFactory.decodeByteArray(image, 0, image.length, options);
-            return isBitmapValid(decoded) && decoded.getWidth() == bounds.outWidth &&
-                decoded.getHeight() == bounds.outHeight ? decoded : null;
+            BitmapFactory.Options bounds = readBitmapBounds(image);
+            // Kitty source coordinates are native pixel coordinates, so do not downsample.
+            if (!isBitmapSizeValid(bounds.outWidth, bounds.outHeight, decodedPixelBytes(bounds))) return null;
+            Bitmap decoded = decodeNative(image, 1);
+            Bitmap result = null;
+            try {
+                if (!isBitmapValid(decoded) || decoded.getWidth() != bounds.outWidth ||
+                    decoded.getHeight() != bounds.outHeight) return null;
+                result = decoded.getConfig() == Bitmap.Config.ARGB_8888
+                    ? decoded : decoded.copy(Bitmap.Config.ARGB_8888, false);
+                return result;
+            } finally {
+                if (decoded != null && decoded != result) decoded.recycle();
+            }
         }
         int width = command.pixelWidth, height = command.pixelHeight, channels = command.format / 8;
         if (!isBitmapSizeValid(width, height) || (long) width * height * channels != image.length) return null;
-        Bitmap decoded = allocateBitmap(width, height);
-        if (decoded == null) return null;
-        int[] row = new int[width];
-        int offset = 0;
-        for (int y = 0; y < height; y++) {
-            for (int x = 0; x < width; x++) {
-                int red = image[offset++] & 255, green = image[offset++] & 255, blue = image[offset++] & 255;
-                int alpha = channels == 4 ? image[offset++] & 255 : 255;
-                row[x] = (alpha << 24) | (red << 16) | (green << 8) | blue;
+        return decodeRgbPixels(image, 0, width, height, channels, 1);
+    }
+
+    /** Decode a validated packed RGB(A) span, sampling directly into bounded output strips. */
+    static Bitmap decodeRgbPixels(byte[] data, int offset, int width, int height, int channels, int sample) {
+        int outputWidth = (int) (((long) width + sample - 1) / sample);
+        int outputHeight = (int) (((long) height + sample - 1) / sample);
+        Bitmap bitmap = allocateBitmap(outputWidth, outputHeight);
+        if (bitmap == null) return null;
+        try {
+            int stripHeight = Math.min(outputHeight, DECODE_STRIP_PIXELS / outputWidth);
+            int[] strip = new int[outputWidth * stripHeight];
+            // With one output column there is no step; this also handles very large samples.
+            int sourceStep = outputWidth == 1 ? 0 : sample * channels;
+            for (int y = 0; y < outputHeight; y += stripHeight) {
+                int rows = Math.min(stripHeight, outputHeight - y);
+                int destination = 0;
+                for (int row = 0; row < rows; row++) {
+                    int source = offset + (int) ((long) (y + row) * sample * width * channels);
+                    for (int x = 0; x < outputWidth; x++, source += sourceStep) {
+                        int red = data[source] & 255, green = data[source + 1] & 255, blue = data[source + 2] & 255;
+                        int alpha = channels == 4 ? data[source + 3] & 255 : 255;
+                        strip[destination++] = (alpha << 24) | (red << 16) | (green << 8) | blue;
+                    }
+                }
+                // setPixels takes straight ARGB; Android handles premultiplication, including alpha0.
+                bitmap.setPixels(strip, 0, outputWidth, 0, y, outputWidth, rows);
             }
-            // setPixels takes straight ARGB; Android handles premultiplication, including alpha0.
-            decoded.setPixels(row, 0, width, 0, y, width, 1);
+            return bitmap;
+        } catch (RuntimeException | OutOfMemoryError e) {
+            bitmap.recycle();
+            throw e;
         }
-        return decoded;
     }
 
     /**
@@ -334,11 +395,20 @@ public class TerminalBitmap {
         // A filtered source Rect still samples neighboring pixels outside the selected region.
         // Isolate the crop so filtering clamps to its edges, not to the full cached image.
         // Both allocations follow geometry admission; this crop cannot exceed the valid source.
-        Bitmap cropped = left == 0 && top == 0 && right == source.getWidth() && bottom == source.getHeight()
-            ? source : Bitmap.createBitmap(source, left, top, cropWidth, cropHeight);
-        new Canvas(result).drawBitmap(cropped, null,
-            new RectF(dx, dy, dx + drawWidth, dy + drawHeight), new Paint(Paint.FILTER_BITMAP_FLAG));
-        return result;
+        Bitmap cropped = source;
+        try {
+            if (left != 0 || top != 0 || right != source.getWidth() || bottom != source.getHeight()) {
+                cropped = Bitmap.createBitmap(source, left, top, cropWidth, cropHeight);
+            }
+            new Canvas(result).drawBitmap(cropped, null,
+                new RectF(dx, dy, dx + drawWidth, dy + drawHeight), new Paint(Paint.FILTER_BITMAP_FLAG));
+            return result;
+        } catch (RuntimeException | OutOfMemoryError e) {
+            result.recycle();
+            throw e;
+        } finally {
+            if (cropped != source) cropped.recycle();
+        }
     }
 
     /** Build a {@link TerminalBitmap} from a {@link Bitmap}. */
@@ -449,6 +519,7 @@ public class TerminalBitmap {
 
     public static Bitmap resizeBitmap(String logTag, String label, TerminalSessionClient client, Bitmap bitmap,
                                       int bitmapWidth, int bitmapHeight) {
+        Bitmap newBitmap = null;
         try {
             if (!isBitmapValid(bitmap) || !isBitmapSizeValid(bitmapWidth, bitmapHeight)) {
                 Logger.logError(client, logTag, "Invalid " + label + " bitmap resize dimensions");
@@ -456,7 +527,7 @@ public class TerminalBitmap {
             }
             if (bitmapWidth == bitmap.getWidth() && bitmapHeight == bitmap.getHeight()) return bitmap;
 
-            Bitmap newBitmap = allocateBitmap(bitmapWidth, bitmapHeight);
+            newBitmap = allocateBitmap(bitmapWidth, bitmapHeight);
             if (newBitmap == null) return null;
             // Canvas clips to the destination and leaves new pixels transparent. The old code
             // allocated one int per allocation BYTE (four times as many pixels as required).
@@ -464,6 +535,7 @@ public class TerminalBitmap {
                 new Rect(0, 0, bitmap.getWidth(), bitmap.getHeight()), null);
             return newBitmap;
         } catch (RuntimeException | OutOfMemoryError e) {
+            if (newBitmap != null) newBitmap.recycle();
             Logger.logError(client, logTag, "Resize " + label + " bitmap failed");
             return null;
         }

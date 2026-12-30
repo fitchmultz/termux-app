@@ -25,9 +25,6 @@ public class TerminalSixel {
     /** A sixel is a group of six pixels in a vertical column. */
     public static final int SIXEL__LINE_LEN = 6;
 
-    /** Upstream's extra capacity when receiving data, subject to drawable dimensions/bytes. */
-    public static final int SIXEL__BITMAP_RESIZE_EXTRA_DIMENSION = 100;
-
     /** A repeat cannot exceed the largest drawable bitmap axis, regardless of compression. */
     public static final int SIXEL__MAX_REPEAT = TerminalBitmap.MAX_BITMAP_DIMENSION;
 
@@ -44,7 +41,9 @@ public class TerminalSixel {
 
     protected final int[] mColorMap;
     protected int mColor;
-    private int[] mStrip = new int[SIXEL__LINE_LEN];
+    private int[] mBand;
+    private int mBandY = -1;
+    private int mBandDirtyMinX = Integer.MAX_VALUE, mBandDirtyMaxX;
 
 
     protected TerminalSixel(TerminalSessionClient client, Bitmap bitmap) {
@@ -92,7 +91,16 @@ public class TerminalSixel {
      * Reading belongs on the parser's owning thread. This is not a completed-screen snapshot.
      */
     public Bitmap getBitmap() {
+        flushBand();
         return mBitmap;
+    }
+
+    /** End parsing and transfer the working pixels to the caller. */
+    Bitmap finishBitmap() {
+        Bitmap bitmap = getBitmap();
+        mBitmap = null;
+        mBand = null;
+        return bitmap;
     }
 
     public int getWidth() {
@@ -137,50 +145,56 @@ public class TerminalSixel {
         if (codePoint == '-') {
             long newY = (long) mCurY + SIXEL__LINE_LEN;
             if (newY > TerminalBitmap.MAX_BITMAP_DIMENSION) return false;
-            mCurX = 0;
-            mCurY = (int) newY;
-            return true;
+            try {
+                flushBand();
+                mCurX = 0;
+                mCurY = (int) newY;
+                return true;
+            } catch (RuntimeException | OutOfMemoryError e) {
+                Logger.logError(mClient, LOG_TAG, "Draw sixel pixels failed");
+                return false;
+            }
         }
 
         // Validate BEFORE growing the bitmap. Only '?' through '~' encode sixel pixels.
         if (codePoint < '?' || codePoint > '~') return false;
         long requiredWidth = (long) mCurX + repeat;
         long requiredHeight = (long) mCurY + SIXEL__LINE_LEN;
-        if (!TerminalBitmap.isBitmapSizeValid(Math.max(mWidth, requiredWidth), Math.max(mHeight, requiredHeight))) {
+        long width = Math.max(mWidth, requiredWidth), height = Math.max(mHeight, requiredHeight);
+        if (!TerminalBitmap.isBitmapSizeValid(width, height)) {
             Logger.logError(mClient, LOG_TAG, "Sixel data exceeds drawable bitmap dimensions or byte count");
             return false;
         }
 
-        if (requiredWidth > mBitmap.getWidth() || requiredHeight > mBitmap.getHeight()) {
-            long newWidth = Math.max(mBitmap.getWidth(), requiredWidth > mBitmap.getWidth() ?
-                Math.min(TerminalBitmap.MAX_BITMAP_DIMENSION, requiredWidth + SIXEL__BITMAP_RESIZE_EXTRA_DIMENSION) : requiredWidth);
-            long newHeight = Math.max(mBitmap.getHeight(), requiredHeight > mBitmap.getHeight() ?
-                Math.min(TerminalBitmap.MAX_BITMAP_DIMENSION, requiredHeight + SIXEL__BITMAP_RESIZE_EXTRA_DIMENSION) : requiredHeight);
-            if (!TerminalBitmap.isBitmapSizeValid(newWidth, newHeight)) {
-                // Capacity headroom must not make an otherwise valid image fail at the limit.
-                // Discard only unused preallocation, never painted or declared raster pixels.
-                newWidth = Math.max(mWidth, requiredWidth);
-                newHeight = Math.max(mHeight, requiredHeight);
-            }
-            Bitmap resized = TerminalBitmap.resizeBitmap(LOG_TAG, "sixel", mClient, mBitmap,
-                (int) newWidth, (int) newHeight);
-            if (resized == null) return false;
-            mBitmap = resized;
-        }
-
-        int bits = codePoint - '?';
         try {
-            if (bits != 0) {
-                // Only write painted rows: clear bits must preserve earlier color passes after '$'.
-                int size = repeat * SIXEL__LINE_LEN;
-                if (mStrip.length < size) mStrip = new int[Math.max(size, mStrip.length * 2)];
-                Arrays.fill(mStrip, 0, size, mColor);
-                while (bits != 0) {
-                    int first = Integer.numberOfTrailingZeros(bits);
-                    int rows = Integer.numberOfTrailingZeros(~(bits >>> first));
-                    mBitmap.setPixels(mStrip, 0, repeat, mCurX, mCurY + first, repeat, rows);
-                    bits &= ~(((1 << rows) - 1) << first);
+            int bitmapWidth = mBitmap.getWidth(), bitmapHeight = mBitmap.getHeight();
+            if (width > bitmapWidth || height > bitmapHeight) {
+                long newWidth = grownAxis(bitmapWidth, width);
+                long newHeight = grownAxis(bitmapHeight, height);
+                long pixelLimit = TerminalBitmap.MAX_BITMAP_SIZE / 4L;
+                // Prioritize headroom on the axis that ran out, while retaining all
+                // painted and declared pixels. Unused capacity on the other axis may shrink.
+                if (width > bitmapWidth) {
+                    newWidth = Math.min(newWidth, pixelLimit / height);
+                    newHeight = Math.min(newHeight, pixelLimit / newWidth);
+                } else {
+                    newHeight = Math.min(newHeight, pixelLimit / width);
+                    newWidth = Math.min(newWidth, pixelLimit / newHeight);
                 }
+                if (!replaceBitmap((int) newWidth, (int) newHeight)) return false;
+            }
+
+            int bits = codePoint - '?';
+            if (bits != 0) {
+                int stride = prepareBand((int) requiredWidth);
+                // Clear bits preserve earlier color passes after '$'.
+                while (bits != 0) {
+                    int row = Integer.numberOfTrailingZeros(bits) * stride;
+                    Arrays.fill(mBand, row + mCurX, row + (int) requiredWidth, mColor);
+                    bits &= bits - 1;
+                }
+                mBandDirtyMinX = Math.min(mBandDirtyMinX, mCurX);
+                mBandDirtyMaxX = Math.max(mBandDirtyMaxX, (int) requiredWidth);
             }
         } catch (RuntimeException | OutOfMemoryError e) {
             Logger.logError(mClient, LOG_TAG, "Draw sixel pixels failed");
@@ -189,6 +203,49 @@ public class TerminalSixel {
         mCurX = (int) requiredWidth;
         mWidth = Math.max(mWidth, mCurX);
         mHeight = Math.max(mHeight, (int) requiredHeight);
+        return true;
+    }
+
+    private static long grownAxis(int capacity, long required) {
+        return required <= capacity ? capacity
+            : Math.min(TerminalBitmap.MAX_BITMAP_DIMENSION, Math.max(required, 2L * capacity));
+    }
+
+    private int prepareBand(int requiredWidth) {
+        int stride = mBand == null ? 0 : mBand.length / SIXEL__LINE_LEN;
+        if (requiredWidth > stride) {
+            int width = mBitmap.getWidth();
+            int[] band = new int[width * SIXEL__LINE_LEN];
+            if (mBand != null && mBandY == mCurY) {
+                for (int row = 0; row < SIXEL__LINE_LEN; row++) {
+                    System.arraycopy(mBand, row * stride, band, row * width, stride);
+                }
+            }
+            mBand = band;
+            stride = width;
+        } else if (mBandY != mCurY) {
+            Arrays.fill(mBand, 0);
+        }
+        mBandY = mCurY;
+        return stride;
+    }
+
+    private void flushBand() {
+        if (mBandDirtyMaxX == 0) return;
+        mBitmap.setPixels(mBand, mBandDirtyMinX, mBand.length / SIXEL__LINE_LEN,
+            mBandDirtyMinX, mBandY, mBandDirtyMaxX - mBandDirtyMinX, SIXEL__LINE_LEN);
+        mBandDirtyMinX = Integer.MAX_VALUE;
+        mBandDirtyMaxX = 0;
+    }
+
+    private boolean replaceBitmap(int width, int height) {
+        flushBand();
+        Bitmap resized = TerminalBitmap.resizeBitmap(LOG_TAG, "sixel", mClient, mBitmap, width, height);
+        if (resized == null) return false;
+        if (resized != mBitmap) {
+            mBitmap.recycle();
+            mBitmap = resized;
+        }
         return true;
     }
 
@@ -210,9 +267,12 @@ public class TerminalSixel {
             bitmapHeight = height;
         }
         if (bitmapWidth != mBitmap.getWidth() || bitmapHeight != mBitmap.getHeight()) {
-            Bitmap resized = TerminalBitmap.resizeBitmap(LOG_TAG, "sixel", mClient, mBitmap, bitmapWidth, bitmapHeight);
-            if (resized == null) return false;
-            mBitmap = resized;
+            try {
+                if (!replaceBitmap(bitmapWidth, bitmapHeight)) return false;
+            } catch (RuntimeException | OutOfMemoryError e) {
+                Logger.logError(mClient, LOG_TAG, "Draw sixel pixels failed");
+                return false;
+            }
         }
         mWidth = width;
         mHeight = height;

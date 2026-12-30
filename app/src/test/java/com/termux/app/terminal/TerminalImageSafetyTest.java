@@ -45,8 +45,8 @@ public class TerminalImageSafetyTest {
 
     private static final class Image extends ITermImage {
         Image(Logs logs, boolean multipart) { super(logs, multipart); }
-        int encodedLength() { return mEncodedImage.length(); }
-        int encodedCapacity() { return mEncodedImage.capacity(); }
+        int encodedLength() { return ReflectionHelpers.getField(this, "mEncodedLength"); }
+        byte[] staging() { return ReflectionHelpers.getField(this, "mImageData"); }
     }
 
     /** Exercise the production final buffer via its real placement API, not inheritance. */
@@ -323,7 +323,7 @@ public class TerminalImageSafetyTest {
         assertTrue(single.isInline());
         assertFalse(single.shouldPreserveAspectRatio());
         assertTrue(single.readImage(args, payload));
-        assertEquals(encoded, single.getEncodedImage());
+        assertEquals(encoded.length(), single.encodedLength());
         assertTrue(single.decodeImage());
         assertArrayEquals(bytes, single.getDecodedImage());
         assertEquals(0, single.encodedLength());
@@ -381,7 +381,7 @@ public class TerminalImageSafetyTest {
         assertEquals(ITermImage.ImageState.FAILED, multi.getCurrentState());
         assertEquals(ITermImage.ImageState.IMAGE_READING, multi.getPreviousState());
         assertEquals(0, multi.encodedLength());
-        assertEquals(0, multi.encodedCapacity());
+        assertNull(multi.staging());
         assertNull(multi.getDecodedImage());
         assertFalse(multi.setMultiPartImageRead());
         assertFalse(multi.decodeImage());

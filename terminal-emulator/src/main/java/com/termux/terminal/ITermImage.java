@@ -1,6 +1,6 @@
 package com.termux.terminal;
 
-import android.util.Base64;
+import java.util.Arrays;
 
 /**
  * An iTerm image received via `OSC 1337`.
@@ -55,8 +55,9 @@ public class ITermImage {
     protected boolean mInline = false;
     protected boolean mPreserveAspectRatio = true;
 
-    // Start empty; replacement capacity never exceeds the upstream encoded-payload limit.
-    protected StringBuilder mEncodedImage = new StringBuilder(0);
+    private byte[] mImageData;
+    private int mEncodedLength, mImageLength, mBase64Bits, mBase64Accumulator, mBase64Padding;
+    private boolean mInvalidBase64;
     protected byte[] mDecodedImage;
 
     protected ImageState mCurrentState = ImageState.INIT;
@@ -93,15 +94,6 @@ public class ITermImage {
         return mPreserveAspectRatio;
     }
 
-    /** Returns a copy, or null if the ordinary allocation fails. Never log this payload. */
-    public synchronized String getEncodedImage() {
-        try {
-            return mEncodedImage.toString();
-        } catch (OutOfMemoryError e) {
-            return null;
-        }
-    }
-
     public byte[] getDecodedImage() {
         return mDecodedImage;
     }
@@ -126,19 +118,10 @@ public class ITermImage {
         return true;
     }
 
-    private void clearEncodedImage() {
-        mEncodedImage.setLength(0);
-        mEncodedImage.trimToSize();
-    }
-
-    private void ensureEncodedCapacity(int required) {
-        if (required <= mEncodedImage.capacity()) return;
-        int capacity = (int) Math.min(MAX_ENCODED_IMAGE_SIZE,
-            Math.max(required, 2L * mEncodedImage.capacity() + 2));
-        StringBuilder replacement = new StringBuilder(capacity);
-        replacement.append(mEncodedImage);
-        clearEncodedImage();
-        mEncodedImage = replacement;
+    private void clearImageData() {
+        mImageData = null;
+        mEncodedLength = mImageLength = mBase64Bits = mBase64Accumulator = mBase64Padding = 0;
+        mInvalidBase64 = false;
     }
 
     private static boolean canAppendEncodedImage(int currentLength, int additionalLength) {
@@ -151,7 +134,7 @@ public class ITermImage {
         // decoded bytes or decoder exception messages/stack traces containing image payloads.
         if (error != null) Logger.logError(mClient, LOG_TAG, error);
         if (!setState(ImageState.FAILED)) return false;
-        clearEncodedImage();
+        clearImageData();
         mDecodedImage = null;
         return true;
     }
@@ -200,16 +183,18 @@ public class ITermImage {
 
     private static int parseDimension(CharSequence value, int start, int end, int cellSize, int cells) {
         if (equalsAsciiIgnoreCase(value, start, end, "auto")) return -1;
-        double factor = cellSize;
+        int unitPixels = cellSize;
+        boolean percent = false;
         int numberEnd = end;
         if (end - start >= 2 && equalsAsciiIgnoreCase(value, end - 2, end, "px")) {
-            factor = 1;
+            unitPixels = 1;
             numberEnd -= 2;
         } else if (end > start && value.charAt(end - 1) == '%') {
-            factor = 0.01 * cellSize * cells;
+            percent = true;
             numberEnd--;
         }
-        if (numberEnd <= start || factor <= 0) throw new IllegalArgumentException("Invalid image dimension");
+        if (numberEnd <= start || unitPixels <= 0 || (percent && cells <= 0))
+            throw new IllegalArgumentException("Invalid image dimension");
         // Parse directly from the caller's builder. Even a million leading zeros or an
         // unknown million-character key must not allocate a full-size substring copy.
         long number = 0;
@@ -220,7 +205,8 @@ public class ITermImage {
             }
             number = number * 10 + digit - '0';
         }
-        double pixels = number * factor;
+        double pixels = number * (double) unitPixels;
+        if (percent) pixels = pixels * cells / 100.0;
         if (number <= 0 || !Double.isFinite(pixels) || pixels > TerminalBitmap.MAX_BITMAP_DIMENSION) {
             throw new IllegalArgumentException("Image dimension exceeds limit");
         }
@@ -292,24 +278,44 @@ public class ITermImage {
             return false;
         }
         int length = oscArgs.length() - index;
-        if (!canAppendEncodedImage(mEncodedImage.length(), length)) {
+        if (!canAppendEncodedImage(mEncodedLength, length)) {
             setStateFailed("Encoded image exceeds aggregate size limit");
             return false;
         }
-        for (int i = index; i < oscArgs.length(); i++) {
-            char ch = oscArgs.charAt(i);
-            if (!((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') ||
-                (ch >= '0' && ch <= '9') || ch == '+' || ch == '/' || ch == '=' ||
-                ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n')) {
-                setStateFailed("Invalid base64 image character");
-                return false;
-            }
-        }
+        mEncodedLength += length; // Whitespace counts toward the aggregate wire limit.
         try {
-            // No substring copy or unchecked aggregate growth. Keep builder capacity
-            // within the existing upstream maximum, including across many FilePart calls.
-            ensureEncodedCapacity(mEncodedImage.length() + length);
-            mEncodedImage.append(oscArgs, index, oscArgs.length());
+            for (int i = index; i < oscArgs.length(); i++) {
+                char ch = oscArgs.charAt(i);
+                if (ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n') continue;
+                if (ch == '=') {
+                    if (mBase64Padding < 3) mBase64Padding++;
+                    continue;
+                }
+                int value = ch >= 'A' && ch <= 'Z' ? ch - 'A'
+                    : ch >= 'a' && ch <= 'z' ? ch - 'a' + 26
+                    : ch >= '0' && ch <= '9' ? ch - '0' + 52 : ch == '+' ? 62 : ch == '/' ? 63 : -1;
+                if (value < 0) {
+                    setStateFailed("Invalid base64 image character");
+                    return false;
+                }
+                // Keep validation of padding/partial sextets at the transfer boundary.
+                if (mBase64Padding != 0) mInvalidBase64 = true;
+                if (mInvalidBase64) continue;
+                mBase64Accumulator = (mBase64Accumulator << 6) | value;
+                mBase64Bits += 6;
+                if (mBase64Bits < 8) continue;
+                mBase64Bits -= 8;
+                if (mImageLength >= TerminalBitmap.MAX_IMAGE_DATA_SIZE) {
+                    setStateFailed("Decoded image exceeds size limit");
+                    return false;
+                }
+                if (mImageData == null || mImageLength == mImageData.length) {
+                    int capacity = (int) Math.min(TerminalBitmap.MAX_IMAGE_DATA_SIZE,
+                        Math.max(4096L, 2L * mImageLength));
+                    mImageData = mImageData == null ? new byte[capacity] : Arrays.copyOf(mImageData, capacity);
+                }
+                mImageData[mImageLength++] = (byte) (mBase64Accumulator >>> mBase64Bits);
+            }
             return true;
         } catch (RuntimeException | OutOfMemoryError e) {
             setStateFailed("Collecting encoded image failed");
@@ -326,7 +332,7 @@ public class ITermImage {
             }
             setState(ImageState.IMAGE_READING);
             if (!appendImage(oscArgs, index + 1)) return false;
-            if (mEncodedImage.length() == 0) {
+            if (mEncodedLength == 0) {
                 setStateFailed("Empty singlepart image");
                 return false;
             }
@@ -355,23 +361,17 @@ public class ITermImage {
     public synchronized boolean decodeImage() {
         if (!ensureState(ImageState.IMAGE_READ, "decodeImage")) return false;
         try {
-            int length = mEncodedImage.length();
-            if (length < 1 || length > MAX_ENCODED_IMAGE_SIZE) {
-                setStateFailed("Encoded image is empty or exceeds size limit");
+            if (mInvalidBase64 || mBase64Bits == 6 || (mBase64Padding != 0 &&
+                (mBase64Padding > 2 || mBase64Bits != 2 * mBase64Padding))) {
+                setStateFailed("Failed to decode base64 image");
                 return false;
             }
-            // Explicit ASCII staging avoids a UTF-16 String plus the implicit getBytes()
-            // copy in Base64.decode(String). Release the collector before base64 decoding.
-            byte[] encoded = new byte[length];
-            for (int i = 0; i < length; i++) encoded[i] = (byte) mEncodedImage.charAt(i);
-            clearEncodedImage();
-            // Android accepts unpadded/line-wrapped base64; whitespace is not a quartet.
-            byte[] decoded = Base64.decode(encoded, Base64.DEFAULT);
-            if (decoded == null || decoded.length < 2 || decoded.length > TerminalBitmap.MAX_IMAGE_DATA_SIZE) {
+            if (mImageLength < 2) {
                 setStateFailed("Decoded image is empty or exceeds size limit");
                 return false;
             }
-            mDecodedImage = decoded;
+            mDecodedImage = mImageLength == mImageData.length ? mImageData : Arrays.copyOf(mImageData, mImageLength);
+            clearImageData();
             return setState(ImageState.IMAGE_DECODED);
         } catch (RuntimeException | OutOfMemoryError e) {
             setStateFailed("Failed to decode base64 image");
