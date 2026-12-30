@@ -1451,7 +1451,11 @@ public final class TerminalEmulator implements TerminalRendererState {
     private void doDcs(final int b) {
         if (mDcsEscapePending && b != '\\') {
             mDcsEscapePending = false;
-            if (!collectTerminalControlArgs(27)) return;
+            if (!collectTerminalControlArgs(27)) {
+                // Overflow started the sixel drain at ESC; b has already followed it.
+                drainDiscardedControlString(b);
+                return;
+            }
             if (mDcsPhase == DcsPhase.DETECTING) mDcsPhase = DcsPhase.OTHER;
         }
         if (
@@ -2465,9 +2469,13 @@ public final class TerminalEmulator implements TerminalRendererState {
         }
     }
 
+    private SavedScreenState savedScreenState() {
+        return isAlternateBufferActive() ? mSavedStateAlt : mSavedStateMain;
+    }
+
     /** DECSC save cursor - http://www.vt100.net/docs/vt510-rm/DECSC . See {@link #restoreCursor()}. */
     private void saveCursor() {
-        SavedScreenState state = (mScreen == mMainBuffer) ? mSavedStateMain : mSavedStateAlt;
+        SavedScreenState state = savedScreenState();
         state.mSavedCursorRow = mCursorRow;
         state.mSavedCursorCol = mCursorCol;
         state.mSavedEffect = mEffect;
@@ -2483,7 +2491,7 @@ public final class TerminalEmulator implements TerminalRendererState {
 
     /** DECRS restore cursor - http://www.vt100.net/docs/vt510-rm/DECRC. See {@link #saveCursor()}. */
     private void restoreCursor() {
-        SavedScreenState state = (mScreen == mMainBuffer) ? mSavedStateMain : mSavedStateAlt;
+        SavedScreenState state = savedScreenState();
         setCursorRowCol(state.mSavedCursorRow, state.mSavedCursorCol);
         mEffect = state.mSavedEffect;
         mForeColor = state.mSavedForeColor;
@@ -2772,7 +2780,7 @@ public final class TerminalEmulator implements TerminalRendererState {
                 // The escape sequence numbers bottom 2..24, and so do we (because we use a zero based numbering
                 // scheme, but we store the first line below the bottom-most scrolling line.
                 // As a result, we adjust the top line by -1, but we leave the bottom line alone.
-                int top = getArg(0, 1, false);
+                int top = getArg0(1);
                 int bottom = Math.min(getArg1(mRows), mRows);
                 if (top < 1 || top >= bottom) break;
                 mTopMargin = top - 1;
@@ -4109,17 +4117,17 @@ public final class TerminalEmulator implements TerminalRendererState {
         mEffect = 0;
         mUseLineDrawingG0 = mUseLineDrawingG1 = false;
         mUseLineDrawingUsesG0 = true;
-        mSavedStateMain.reset();
-        mSavedStateAlt.reset();
         mColors.resetPalette();
         mSession.onColorsChanged();
     }
 
     /** DECSTR restores terminal defaults without clearing the screen or custom tabs. */
     private void softReset() {
-        mCurrentDecSetFlags &= ~(DECSET_BIT_ORIGIN_MODE | DECSET_BIT_APPLICATION_CURSOR_KEYS | DECSET_BIT_APPLICATION_KEYPAD);
+        mCurrentDecSetFlags &= ~(DECSET_BIT_ORIGIN_MODE | DECSET_BIT_LEFTRIGHT_MARGIN_MODE
+            | DECSET_BIT_APPLICATION_CURSOR_KEYS | DECSET_BIT_APPLICATION_KEYPAD);
         setDecsetinternalBit(DECSET_BIT_AUTOWRAP, true);
         if (!isCursorEnabled()) doDecSetOrReset(true, 25);
+        savedScreenState().reset();
         resetCursorAndRendition();
         finishSynchronizedOutput();
     }
@@ -4138,6 +4146,8 @@ public final class TerminalEmulator implements TerminalRendererState {
         mDeferredPaletteChange = false;
         // Initial wrap-around is not accurate but makes terminal more useful, especially on a small screen:
         mCurrentDecSetFlags = mSavedDecSetFlags = DECSET_BIT_AUTOWRAP | DECSET_BIT_CURSOR_ENABLED;
+        mSavedStateMain.reset();
+        mSavedStateAlt.reset();
         resetCursorAndRendition();
 
         // XXX: Should we set terminal driver back to IUTF8 with termios?

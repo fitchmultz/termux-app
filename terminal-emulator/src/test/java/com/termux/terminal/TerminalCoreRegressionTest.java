@@ -32,12 +32,18 @@ public class TerminalCoreRegressionTest extends TerminalTestCase {
 
     public void testR19_2DrainsUnsupportedCsiBytesWithoutActingOnTheFinal() {
         withTerminalSized(6, 2).enterString("A");
-        for (String sequence : new String[]{"1%z", "?1%z", ">1%z", "1<2z", "?1=2z", ">1=2z", "1!%2p",
+        for (String sequence : new String[]{"1%z", "?1%z", ">1%z", "?1=2z", ">1=2z", "1!%2p",
             "?1$%p", "1?25l"}) {
             enterString(CSI + sequence).assertLinesAre("A     ", "      ").assertCursorAt(0, 1);
             assertTrue(mTerminal.isCursorEnabled());
         }
         enterString("B").assertLinesAre("AB    ", "      ");
+    }
+
+    public void testR19_2KittyPrivateMarkersCannotFollowParameters() {
+        withTerminalSized(6, 2).enterString(CSI + ">1u" + CSI + ">2u");
+        assertEnteringStringGivesResponse(CSI + "1<2u" + CSI + "?u", CSI + "?2u");
+        assertEnteringStringGivesResponse(CSI + "1=1u" + CSI + "?u", CSI + "?2u");
     }
 
     public void testR19_3EscInsideDcsIsNotSilentlyRemovedFromQuery() {
@@ -62,6 +68,11 @@ public class TerminalCoreRegressionTest extends TerminalTestCase {
         enterString(CSI + "2Jignored" + ST + "OK").assertLinesAre("OK  ", "    ");
     }
 
+    public void testR19_3SixelOverflowDoesNotTreatANonadjacentBackslashAsSt() {
+        withTerminalSized(12, 2).enterString(DCS + "q" + "0".repeat(8192) + ESC);
+        enterString("X\\INJECTED" + ST + "OK").assertLinesAre("OK          ", "            ");
+    }
+
     public void testR19_4CprAndDecxcprReportTheSameOriginRelativeCoordinates() {
         withTerminalSized(10, 6).enterString(CSI + "2;5r" + CSI + "?69h" + CSI + "4;8s" + CSI + "?6h" + CSI + "2;3H");
         assertEnteringStringGivesResponse(CSI + "6n" + CSI + "?6n", CSI + "2;3R" + CSI + "?2;3;1R");
@@ -80,13 +91,21 @@ public class TerminalCoreRegressionTest extends TerminalTestCase {
 
     public void testR19_6InvalidVerticalMarginsLeaveRegionAndCursorUntouched() {
         withTerminalSized(6, 5).enterString(CSI + "2;4r" + CSI + "?6h" + CSI + "2;3H");
-        for (String bounds : new String[]{"3;3", "4;3", "6;99", "5;99", "0;4"}) {
+        for (String bounds : new String[]{"3;3", "4;3", "6;99", "5;99"}) {
             enterString(CSI + bounds + "r").assertCursorAt(2, 2);
             enterString(CSI + "99;3H").assertCursorAt(3, 2);
             enterString(CSI + "H").assertCursorAt(1, 0);
             enterString(CSI + "2;3H");
         }
         enterString(CSI + "3;99r").assertCursorAt(2, 0);
+        enterString(CSI + "99;3H").assertCursorAt(4, 2);
+    }
+
+    public void testR19_6ZeroTopMarginDefaultsToFirstRowAndHomesCursor() {
+        withTerminalSized(6, 5).enterString(CSI + "?6h" + CSI + "2;4r").assertCursorAt(1, 0);
+        enterString(CSI + "2;3H" + CSI + "0;4r").assertCursorAt(0, 0);
+        enterString(CSI + "99;3H").assertCursorAt(3, 2);
+        enterString(CSI + "2;4r" + CSI + "2;3H" + CSI + "0r").assertCursorAt(0, 0);
         enterString(CSI + "99;3H").assertCursorAt(4, 2);
     }
 
@@ -184,6 +203,19 @@ public class TerminalCoreRegressionTest extends TerminalTestCase {
         assertEquals(TextStyle.COLOR_INDEX_BACKGROUND, TextStyle.decodeBackColor(style));
         assertEquals(0, TextStyle.decodeEffect(style));
         enterString(ESC + "8").assertCursorAt(0, 0);
+    }
+
+    public void testR19_13DecstrDisablesHorizontalMarginModeSoCsiSSavesCursor() {
+        withTerminalSized(8, 4).enterString(CSI + "?69h" + CSI + "2;6s" + SOFT_RESET);
+        assertEnteringStringGivesResponse(CSI + "?69$p", CSI + "?69;2$y");
+        enterString(CSI + "3;4H" + CSI + "s").assertCursorAt(2, 3);
+        enterString(CSI + "H" + ESC + "8").assertCursorAt(2, 3);
+    }
+
+    public void testR19_13DecstrResetsOnlyTheActiveScreensSavedCursor() {
+        withTerminalSized(8, 4).enterString(CSI + "3;5H" + CSI + "?1049h" + CSI + "2;2H" + ESC + "7" + SOFT_RESET);
+        enterString(ESC + "8").assertCursorAt(0, 0);
+        enterString(CSI + "?1049l").assertCursorAt(2, 4);
     }
 
     public void testR19_14OscColorListsStopOnInvalidSpecWithoutNotifyingForNoops() {
