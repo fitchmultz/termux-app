@@ -132,6 +132,18 @@ public class KeystoreApiTest {
         assertTrue(call(verify(signatureFile).putExtra("alias", "absent")).contains("No certificate"));
     }
 
+    @Test public void verifyRejectsMissingAndNonFileSignaturePaths() {
+        assertTrue(call(verify(files.getRoot().toPath().resolve("missing.sig"))).startsWith("ERROR: Cannot read signature file"));
+        assertTrue(call(verify(files.getRoot().toPath())).startsWith("ERROR: Cannot read signature file"));
+    }
+
+    @Test public void signAndVerifyReportUnsupportedSignatureAlgorithms() throws Exception {
+        String unsupported = "UnregisteredSignatureAlgorithm";
+        Path signature = Files.write(files.newFile().toPath(), new byte[] { 1 });
+        assertTrue(call(signatureCommand("sign").putExtra("algorithm", unsupported)).startsWith("ERROR: Cannot sign data"));
+        assertTrue(call(verify(signature).putExtra("algorithm", unsupported)).startsWith("ERROR: Cannot verify data"));
+    }
+
     private static String call(Intent intent) {
         CliResult.output = null;
         KeystoreAPI.onReceive(null, intent);

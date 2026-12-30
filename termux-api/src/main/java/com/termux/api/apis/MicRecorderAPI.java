@@ -75,6 +75,7 @@ public class MicRecorderAPI {
             String command = intent.getAction();
             Context context = getApplicationContext();
             RecorderCommandHandler handler = getRecorderCommandHandler(command);
+            if ("record".equals(command) && mediaRecorder == null) getMediaRecorder(this);
             RecorderCommandResult result = handler.handle(context, intent);
             postRecordCommandResult(context, intent, result);
 
@@ -115,9 +116,10 @@ public class MicRecorderAPI {
         }
 
         /**
-         * Returns our MediaPlayer instance and ensures it has all the necessary callbacks
+         * Replaces the recorder and registers its callbacks.
          */
         protected static void getMediaRecorder(MicRecorderService service) {
+            cleanupMediaRecorder();
             mediaRecorder = new MediaRecorder();
             mediaRecorder.setOnErrorListener(service);
             mediaRecorder.setOnInfoListener(service);
@@ -300,6 +302,7 @@ public class MicRecorderAPI {
                             targetFile.getAbsolutePath(),
                             duration <= 0 ? "unlimited" : MediaPlayerAPI.getTimeString(duration / 1000));
                     } catch (IOException | RuntimeException e) {
+                        cleanupMediaRecorder();
                         Logger.logStackTraceWithMessage(LOG_TAG, "Recording start error", e);
                         result.error = "Recording start error:\n" + Logger.getStackTraceString(e);
                     }

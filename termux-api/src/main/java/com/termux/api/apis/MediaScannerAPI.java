@@ -9,10 +9,15 @@ import com.termux.api.util.ResultReturner;
 import com.termux.shared.logger.Logger;
 
 import java.io.File;
+import java.io.IOException;
 import java.io.PrintWriter;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Deque;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 
 public class MediaScannerAPI {
 
@@ -25,14 +30,22 @@ public class MediaScannerAPI {
         final boolean recursive = intent.getBooleanExtra("recursive", false);
         final Integer[] totalScanned = {0};
         final boolean verbose = intent.getBooleanExtra("verbose", false);
-        for (int i = 0; i < filePaths.length; i++) {
-            filePaths[i] = filePaths[i].replace("\\,", ",");
-        }
 
         ResultReturner.returnData(apiReceiver, intent, out -> {
-            scanFiles(out, context, filePaths, totalScanned, verbose);
+            if (filePaths == null || filePaths.length == 0) {
+                out.println("ERROR: No paths to scan");
+                return;
+            }
+            List<String> paths = new ArrayList<>(filePaths.length);
+            for (String filePath : filePaths) {
+                if (filePath != null) paths.add(filePath.replace("\\,", ","));
+            }
+            if (paths.size() < filePaths.length) out.println("ERROR: Null scan paths ignored");
+            if (paths.isEmpty()) return;
+
+            scanFiles(out, context, paths.toArray(String[]::new), totalScanned, verbose);
             if (recursive) {
-                for (String filePath : filePaths) {
+                for (String filePath : paths) {
                     scanFilesRecursively(out, context, new File(filePath), totalScanned, verbose);
                 }
             }
@@ -56,17 +69,19 @@ public class MediaScannerAPI {
 
     static void scanFilesRecursively(PrintWriter out, Context context, File root, Integer[] totalScanned, boolean verbose) {
         Deque<File> subDirs = new ArrayDeque<>();
+        Set<String> visitedDirectories = new HashSet<>();
         subDirs.push(root);
         while (!subDirs.isEmpty()) {
             File currentPath = subDirs.pop();
             if (!currentPath.isDirectory() || !currentPath.canRead()) continue;
 
-            File[] fileList = null;
-
+            File[] fileList;
             try {
+                if (!visitedDirectories.add(currentPath.getCanonicalPath())) continue;
                 fileList = currentPath.listFiles();
-            } catch (SecurityException e) {
+            } catch (IOException | SecurityException e) {
                 Logger.logStackTraceWithMessage(LOG_TAG, String.format("Failed to open '%s'", currentPath.toString()), e);
+                continue;
             }
 
             if (fileList != null && fileList.length > 0) {

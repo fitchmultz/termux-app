@@ -14,6 +14,7 @@ import com.termux.api.util.ResultReturner.ResultJsonWriter;
 import com.termux.api.util.ResultReturner.WithInput;
 import com.termux.shared.logger.Logger;
 
+import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -258,23 +259,25 @@ public class KeystoreAPI {
     private static void signData(TermuxApiReceiver apiReceiver, final Intent intent) {
         ResultReturner.returnData(apiReceiver, intent, new WithInput() {
             @Override
-            public void writeResult(PrintWriter out) throws Exception {
+            public void writeResult(PrintWriter out) {
                 String alias = intent.getStringExtra("alias");
                 String algorithm = intent.getStringExtra("algorithm");
                 if (!checkSignatureArguments(out, alias, algorithm)) return;
 
-                if (!(getKeyStore().getEntry(alias, null) instanceof PrivateKeyEntry key)) {
-                    out.println("No private key for alias: " + alias);
-                    return;
-                }
-                Signature signature = Signature.getInstance(algorithm);
-                signature.initSign(key.getPrivateKey());
-                updateSignature(signature, in);
-                byte[] outputData = signature.sign();
+                try {
+                    if (!(getKeyStore().getEntry(alias, null) instanceof PrivateKeyEntry key)) {
+                        out.println("No private key for alias: " + alias);
+                        return;
+                    }
+                    Signature signature = Signature.getInstance(algorithm);
+                    signature.initSign(key.getPrivateKey());
+                    updateSignature(signature, in);
+                    byte[] outputData = signature.sign();
 
-                // we are not allowed to output bytes in this function
-                // one option is to encode using base64 which is a plain string
-                out.write(Base64.encodeToString(outputData, Base64.NO_WRAP));
+                    out.write(Base64.encodeToString(outputData, Base64.NO_WRAP));
+                } catch (GeneralSecurityException | IllegalArgumentException | IOException e) {
+                    out.println("ERROR: Cannot sign data: " + e.getLocalizedMessage());
+                }
             }
         });
     }
@@ -297,7 +300,7 @@ public class KeystoreAPI {
     private static void verifyData(TermuxApiReceiver apiReceiver, final Intent intent) {
         ResultReturner.returnData(apiReceiver, intent, new WithInput() {
             @Override
-            public void writeResult(PrintWriter out) throws GeneralSecurityException, IOException {
+            public void writeResult(PrintWriter out) {
                 String alias = intent.getStringExtra("alias");
                 String algorithm = intent.getStringExtra("algorithm");
                 if (!checkSignatureArguments(out, alias, algorithm)) return;
@@ -307,24 +310,36 @@ public class KeystoreAPI {
                     return;
                 }
 
+                File file = new File(path);
+                if (!file.isFile() || !file.canRead()) {
+                    out.println("ERROR: Cannot read signature file: " + path);
+                    return;
+                }
                 byte[] signatureData;
-                try (InputStream file = new FileInputStream(path)) {
-                    signatureData = file.readNBytes(MAX_SIGNATURE_BYTES + 1);
+                try (InputStream signatureFile = new FileInputStream(file)) {
+                    signatureData = signatureFile.readNBytes(MAX_SIGNATURE_BYTES + 1);
+                } catch (IOException e) {
+                    out.println("ERROR: Cannot read signature file: " + path + ": " + e.getLocalizedMessage());
+                    return;
                 }
                 if (signatureData.length == 0 || signatureData.length > MAX_SIGNATURE_BYTES) {
                     out.println(false);
                     return;
                 }
 
-                Certificate certificate = getKeyStore().getCertificate(alias);
-                if (certificate == null) {
-                    out.println("No certificate for alias: " + alias);
-                    return;
+                try {
+                    Certificate certificate = getKeyStore().getCertificate(alias);
+                    if (certificate == null) {
+                        out.println("No certificate for alias: " + alias);
+                        return;
+                    }
+                    Signature signature = Signature.getInstance(algorithm);
+                    signature.initVerify(certificate.getPublicKey());
+                    updateSignature(signature, in);
+                    out.println(signature.verify(signatureData));
+                } catch (GeneralSecurityException | IllegalArgumentException | IOException e) {
+                    out.println("ERROR: Cannot verify data: " + e.getLocalizedMessage());
                 }
-                Signature signature = Signature.getInstance(algorithm);
-                signature.initVerify(certificate.getPublicKey());
-                updateSignature(signature, in);
-                out.println(signature.verify(signatureData));
             }
         });
     }

@@ -5,6 +5,7 @@ import android.app.job.JobParameters;
 import android.app.job.JobScheduler;
 import android.app.job.JobService;
 import android.content.ComponentName;
+import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
 import android.net.NetworkRequest;
@@ -21,9 +22,13 @@ import com.termux.shared.termux.TermuxConstants.TERMUX_APP.TERMUX_SERVICE;
 
 import java.io.File;
 import java.io.PrintWriter;
+import java.net.URI;
+import java.net.URISyntaxException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+
+import static android.app.job.JobInfo.TriggerContentUri.FLAG_NOTIFY_FOR_DESCENDANTS;
 
 public class JobSchedulerAPI {
 
@@ -34,6 +39,14 @@ public class JobSchedulerAPI {
         List<String> description = new ArrayList<String>();
         if (jobInfo.isPeriodic()) {
             description.add(String.format(Locale.ENGLISH, "(periodic: %dms)", jobInfo.getIntervalMillis()));
+        }
+        JobInfo.TriggerContentUri[] triggers = jobInfo.getTriggerContentUris();
+        if (triggers != null) {
+            for (JobInfo.TriggerContentUri trigger : triggers) {
+                String detail = (trigger.getFlags() & FLAG_NOTIFY_FOR_DESCENDANTS) != 0
+                    ? ", including descendants" : "";
+                description.add("(trigger: " + trigger.getUri() + detail + ")");
+            }
         }
         if (jobInfo.isRequireCharging()) {
             description.add("(while charging)");
@@ -105,6 +118,25 @@ public class JobSchedulerAPI {
             return;
         }
 
+        JobInfo.TriggerContentUri contentTrigger = null;
+        if (intent.hasExtra("trigger_content_uri")) {
+            Uri uri = parseContentTriggerUri(intent.getStringExtra("trigger_content_uri"));
+            if (uri == null) {
+                out.println("ERROR: Invalid content trigger URI; expected content:// with an authority");
+                return;
+            }
+            if (periodicMillis > 0 || persisted) {
+                out.println("ERROR: Content triggers cannot be used with "
+                    + (periodicMillis > 0 ? "periodic" : "persisted") + " jobs");
+                return;
+            }
+            @SuppressWarnings("deprecation") // Accept both a boolean and the platform's integer flag.
+            Object flag = intent.getExtras().get("trigger_content_flag");
+            int flags = Boolean.TRUE.equals(flag) || Integer.valueOf(FLAG_NOTIFY_FOR_DESCENDANTS).equals(flag)
+                ? FLAG_NOTIFY_FOR_DESCENDANTS : 0;
+            contentTrigger = new JobInfo.TriggerContentUri(uri, flags);
+        }
+
         int networkTypeCode;
         if (networkType != null) {
             switch (networkType) {
@@ -171,6 +203,8 @@ public class JobSchedulerAPI {
         builder = builder.setRequiresBatteryNotLow(batteryNotLow);
         builder = builder.setRequiresStorageNotLow(storageNotLow);
 
+        if (contentTrigger != null) builder.addTriggerContentUri(contentTrigger);
+
         if (periodicMillis > 0) {
             // For Android `>= 7`, the minimum period is 900000ms (15 minutes).
             // - https://developer.android.com/reference/android/app/job/JobInfo#getMinPeriodMillis()
@@ -188,6 +222,19 @@ public class JobSchedulerAPI {
         printMessage(out, "schedule_job", message);
 
         displayPendingJob(out, jobScheduler, "schedule_job", "Pending", jobId);
+    }
+
+    private static Uri parseContentTriggerUri(String value) {
+        if (value == null) return null;
+        try {
+            URI uri = new URI(value);
+            if (ContentResolver.SCHEME_CONTENT.equals(uri.getScheme()) && uri.getAuthority() != null) {
+                return Uri.parse(value);
+            }
+        } catch (URISyntaxException ignored) {
+            // Uri.parse alone accepts malformed escapes and whitespace.
+        }
+        return null;
     }
 
     private static void runDisplayPendingJobsAction(Context context, PrintWriter out) {

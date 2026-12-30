@@ -2,6 +2,7 @@ package com.termux.api.apis;
 
 import android.app.Application;
 import android.app.DownloadManager;
+import android.app.job.JobInfo;
 import android.app.job.JobParameters;
 import android.app.job.JobScheduler;
 import android.content.ComponentName;
@@ -93,6 +94,48 @@ public class DownloadAndJobSchedulerApiTest {
         assertTrue(output().contains("Could not schedule job 12"));
         assertFalse(output().contains("No job 12 found"));
         assertNull(scheduler.getPendingJob(12));
+    }
+
+    @Test public void jobSchedulesAndDisplaysContentTriggerWithOptionalDescendants() throws IOException {
+        String uri = "content://com.example.documents/items";
+        Intent request = job().putExtra("trigger_content_uri", uri);
+        JobScheduler scheduler = application.getSystemService(JobScheduler.class);
+        JobSchedulerAPI.onReceive(null, application, new Intent(request).putExtra("job_id", 23)
+            .putExtra("trigger_content_flag", true));
+        String scheduled = output();
+        assertTrue(scheduled, scheduled.contains("(trigger: " + uri + ", including descendants)"));
+        JobInfo.TriggerContentUri[] triggers = scheduler.getPendingJob(23).getTriggerContentUris();
+        assertNotNull(triggers);
+        assertEquals(1, triggers.length);
+        assertEquals(Uri.parse(uri), triggers[0].getUri());
+        assertEquals(JobInfo.TriggerContentUri.FLAG_NOTIFY_FOR_DESCENDANTS, triggers[0].getFlags());
+
+        SyncResultReturner.reset();
+        JobSchedulerAPI.onReceive(null, application, new Intent().putExtra("pending", true));
+        assertTrue(output().contains("(trigger: " + uri + ", including descendants)"));
+
+        SyncResultReturner.reset();
+        JobSchedulerAPI.onReceive(null, application, request.putExtra("job_id", 24));
+        assertEquals(0, scheduler.getPendingJob(24).getTriggerContentUris()[0].getFlags());
+        assertTrue(output().contains("(trigger: " + uri + ")"));
+
+        SyncResultReturner.reset();
+        int descendants = JobInfo.TriggerContentUri.FLAG_NOTIFY_FOR_DESCENDANTS;
+        JobSchedulerAPI.onReceive(null, application, request.putExtra("job_id", 25)
+            .putExtra("trigger_content_flag", descendants));
+        assertEquals(descendants, scheduler.getPendingJob(25).getTriggerContentUris()[0].getFlags());
+    }
+
+    @Test public void jobRejectsInvalidAndIncompatibleContentTriggers() throws IOException {
+        Intent request = job();
+        for (String badUri : new String[] { "", "file:///items", "content:/items", "content://docs/bad%zz" }) {
+            assertJobRejected(new Intent(request).putExtra("trigger_content_uri", badUri), "ERROR: Invalid content trigger URI");
+            SyncResultReturner.reset();
+        }
+        request.putExtra("trigger_content_uri", "content://com.example.documents/items");
+        assertJobRejected(new Intent(request).putExtra("period_ms", 900000), "ERROR: Content triggers cannot be used with periodic jobs");
+        SyncResultReturner.reset();
+        assertJobRejected(new Intent(request).putExtra("persisted", true), "ERROR: Content triggers cannot be used with persisted jobs");
     }
 
     @Test public void jobWithoutScriptDoesNotLaunchTermux() {

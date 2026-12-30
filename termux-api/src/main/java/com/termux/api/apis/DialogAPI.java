@@ -204,27 +204,29 @@ public class DialogAPI {
                 resultReturned = true;
             }
 
+            InputResult result = resultParam == null ? new InputResult() : resultParam;
+            int code = resultParam == null ? Dialog.BUTTON_NEGATIVE : result.code;
+            String text = result.text;
+            int index = result.index;
+            String error = result.error;
+            List<ValueSnapshot> values = result.values.stream()
+                    .map(value -> new ValueSnapshot(value.index, value.text))
+                    .toList();
             ResultReturner.returnData(context, getIntent(), new ResultReturner.ResultJsonWriter() {
 
                 @Override
                 public void writeJson(JsonWriter out) throws Exception {
                     out.beginObject();
 
-                    InputResult result = resultParam;
-                    if (result == null) {
-                        result = new InputResult();
-                        result.code = Dialog.BUTTON_NEGATIVE;
+                    out.name("code").value(code);
+                    out.name("text").value(text);
+                    if (index > -1) {
+                        out.name("index").value(index);
                     }
-
-                    out.name("code").value(result.code);
-                    out.name("text").value(result.text);
-                    if(result.index > -1) {
-                        out.name("index").value(result.index);
-                    }
-                    if (result.values.size() > 0) {
+                    if (!values.isEmpty()) {
                         out.name("values");
                         out.beginArray();
-                        for (Value value : result.values) {
+                        for (ValueSnapshot value : values) {
                             out.beginObject();
                             out.name("index").value(value.index);
                             out.name("text").value(value.text);
@@ -232,8 +234,8 @@ public class DialogAPI {
                         }
                         out.endArray();
                     }
-                    if (!result.error.equals("")) {
-                        out.name("error").value(result.error);
+                    if (!error.isEmpty()) {
+                        out.name("error").value(error);
                     }
 
                     out.endObject();
@@ -312,6 +314,8 @@ public class DialogAPI {
             public int index = -1;
             public String text = "";
         }
+
+        private record ValueSnapshot(int index, String text) {}
 
         /*
          * --------------------------------------
@@ -465,7 +469,7 @@ public class DialogAPI {
                     }
                     min = Math.min(values[0], values[1]);
                     max = Math.max(values[0], values[1]);
-                    counter = values[2];
+                    counter = Math.max(min, Math.min(max, values[2]));
                 } else {
                     min = DEFAULT_MIN;
                     max = DEFAULT_MAX;
@@ -487,14 +491,14 @@ public class DialogAPI {
             }
 
             void increment() {
-                if ((counter + 1) <= max) {
+                if (counter < max) {
                     ++counter;
                     updateLabel();
                 }
             }
 
             void decrement() {
-                if ((counter - 1) >= min) {
+                if (counter > min) {
                     --counter;
                     updateLabel();
                 }
@@ -1009,6 +1013,7 @@ public class DialogAPI {
             }
 
             void postCanceledResult() {
+                if (activity instanceof DialogActivity dialogActivity && dialogActivity.resultReturned) return;
                 inputResult.code = Dialog.BUTTON_NEGATIVE;
                 resultListener.onResult(inputResult);
             }
