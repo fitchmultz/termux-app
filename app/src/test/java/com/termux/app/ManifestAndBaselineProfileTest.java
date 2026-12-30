@@ -13,6 +13,9 @@ import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
+import org.w3c.dom.Document;
+import org.w3c.dom.Element;
+import org.w3c.dom.NodeList;
 
 import java.io.File;
 import java.lang.reflect.Constructor;
@@ -24,6 +27,8 @@ import java.util.List;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+import javax.xml.parsers.DocumentBuilderFactory;
+
 import static org.junit.Assert.*;
 
 @RunWith(RobolectricTestRunner.class)
@@ -34,20 +39,50 @@ public class ManifestAndBaselineProfileTest {
         ActivityInfo.CONFIG_ORIENTATION
             | ActivityInfo.CONFIG_SCREEN_SIZE
             | ActivityInfo.CONFIG_SMALLEST_SCREEN_SIZE
+            | ActivityInfo.CONFIG_DENSITY
             | ActivityInfo.CONFIG_SCREEN_LAYOUT
             | ActivityInfo.CONFIG_KEYBOARD
             | ActivityInfo.CONFIG_KEYBOARD_HIDDEN
             | ActivityInfo.CONFIG_NAVIGATION;
 
+    private static final String ANDROID_NS = "http://schemas.android.com/apk/res/android";
     private static final Pattern CLASS_RULE = Pattern.compile("^L([^;]+);$");
     private static final Pattern METHOD_RULE = Pattern.compile("^[HSP]+L([^;]+);->([^(]+)(\\(.+)$");
 
     @Test
-    public void reportActivityIsNotExported() throws Exception {
+    public void reportActivityIsExplicitlyNotExported() throws Exception {
+        File manifest = new File("src/main/AndroidManifest.xml");
+        if (!manifest.isFile()) {
+            manifest = new File("app/src/main/AndroidManifest.xml");
+        }
+        assertTrue("AndroidManifest.xml must exist", manifest.isFile());
+
+        DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
+        factory.setNamespaceAware(true);
+        Document doc = factory.newDocumentBuilder().parse(manifest);
+        NodeList activities = doc.getElementsByTagName("activity");
+        Element reportActivity = null;
+        for (int i = 0; i < activities.getLength(); i++) {
+            Element el = (Element) activities.item(i);
+            String name = el.getAttributeNS(ANDROID_NS, "name");
+            if (".shared.activities.ReportActivity".equals(name) || ReportActivity.class.getName().equals(name)) {
+                reportActivity = el;
+                break;
+            }
+        }
+        assertNotNull("ReportActivity declaration must exist in AndroidManifest.xml", reportActivity);
+        assertTrue(
+            "ReportActivity must explicitly declare android:exported in AndroidManifest.xml",
+            reportActivity.hasAttributeNS(ANDROID_NS, "exported"));
+        assertEquals(
+            "ReportActivity must explicitly set android:exported=\"false\"",
+            "false",
+            reportActivity.getAttributeNS(ANDROID_NS, "exported"));
+
         PackageManager pm = RuntimeEnvironment.getApplication().getPackageManager();
         ComponentName component = new ComponentName(RuntimeEnvironment.getApplication(), ReportActivity.class);
         ActivityInfo info = pm.getActivityInfo(component, 0);
-        assertFalse("ReportActivity must set android:exported=\"false\"", info.exported);
+        assertFalse("ReportActivity must resolve as exported=false", info.exported);
     }
 
     @Test
@@ -136,6 +171,12 @@ public class ManifestAndBaselineProfileTest {
             errors.add("Line " + (i + 1) + ": unparseable baseline profile rule: " + line);
         }
 
+        assertTrue(
+            "baseline-prof.txt must include current TerminalRenderer.drawRuns descriptor",
+            lines.contains("HSPLcom/termux/view/TerminalRenderer;->drawRuns(Landroid/graphics/Canvas;[CIIII)V"));
+        assertFalse(
+            "baseline-prof.txt must not retain stale TerminalRenderer.drawRuns descriptor",
+            lines.contains("HSPLcom/termux/view/TerminalRenderer;->drawRuns(Landroid/graphics/Canvas;[CII[II)V"));
         assertTrue("Expected at least 100 com/termux baseline-prof rules, found " + checkedRules, checkedRules >= 100);
         assertTrue("Stale baseline-prof.txt entries:\n" + String.join("\n", errors), errors.isEmpty());
     }

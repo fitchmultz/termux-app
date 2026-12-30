@@ -29,6 +29,10 @@
         <item name="android:paddingBottom">14dp</item>
     </style>
 
+    <style name="BaseDialog.Title.Text" parent="@style/MaterialAlertDialog.MaterialComponents.Title.Text">
+        <item name="android:textColor">@android:color/white</item>
+    </style>
+
 
     <!--
      BaseDialog Message Text Light materialAlertDialogBodyTextStyle.

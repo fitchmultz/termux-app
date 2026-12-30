@@ -93,6 +93,7 @@ public class ResourceContrastTest {
         Map<String, String> nightColors = loadColors(resFile("values-night/colors.xml"));
         Document stylesDoc = parseXml(resFile("values/styles.xml"));
         Document themesDoc = parseXml(resFile("values/themes.xml"));
+        Document nightThemesDoc = parseXml(resFile("values-night/themes.xml"));
         Document dialogDoc = parseXml(resFile("layout/dialog_show_message.xml"));
 
         // R17-10: Dark dialog link color uses blue_link_dark (>= 4.5:1 on dark surfaces)
@@ -101,8 +102,13 @@ public class ResourceContrastTest {
         assertTrue(contrastRatio(dayColors.get("blue_link_dark"), "#121212") >= WCAG_AA_NORMAL_TEXT);
         assertTrue(contrastRatio(dayColors.get("blue_link_dark"), "#212121") >= WCAG_AA_NORMAL_TEXT);
 
-        // R17-11: Red dialog title panels and Light dialog colorPrimary use red_800 (>= 4.5:1 with white)
+        // R17-11: Red dialog title panels use red_800 with white title text (>= 4.5:1) in both day and night overlays
         assertEquals("@color/red_800", findStyleItem(stylesDoc, "BaseDialog.Title.Panel", "android:background"));
+        assertEquals("@android:color/white", findStyleItem(stylesDoc, "BaseDialog.Title.Text", "android:textColor"));
+        assertEquals("@style/BaseDialog.Title.Text",
+            findStyleItem(themesDoc, "ThemeOverlay.BaseDialog.Light", "materialAlertDialogTitleTextStyle"));
+        assertEquals("@style/BaseDialog.Title.Text",
+            findStyleItem(nightThemesDoc, "ThemeOverlay.BaseDialog.DayNight", "materialAlertDialogTitleTextStyle"));
         assertEquals("@color/red_800", findStyleItem(themesDoc, "ThemeOverlay.BaseDialog.Light", "colorPrimary"));
         Element titleHeader = (Element) dialogDoc.getElementsByTagName("LinearLayout").item(1);
         assertEquals("@color/red_800",

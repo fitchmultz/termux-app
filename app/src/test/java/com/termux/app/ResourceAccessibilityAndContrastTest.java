@@ -18,9 +18,11 @@ import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.TextView;
 
+import androidx.appcompat.app.AlertDialog;
 import androidx.core.content.ContextCompat;
 import androidx.core.graphics.ColorUtils;
 
+import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 import com.termux.R;
 import com.termux.app.terminal.TestActivities;
 
@@ -209,7 +211,7 @@ public class ResourceAccessibilityAndContrastTest {
             darkTextAttrs.recycle();
         }
 
-        // R17-11: BaseDialog.Title.Panel background
+        // R17-11: BaseDialog.Title.Panel background and MaterialAlertDialog title text contrast (day mode)
         TypedArray titlePanelAttrs = context.obtainStyledAttributes(
             com.termux.shared.R.style.BaseDialog_Title_Panel, new int[]{android.R.attr.background});
         try {
@@ -217,6 +219,7 @@ public class ResourceAccessibilityAndContrastTest {
         } finally {
             titlePanelAttrs.recycle();
         }
+        assertMaterialAlertDialogTitleContrast(context, red800);
 
         // R17-11: ThemeOverlay.BaseDialog.Light colorPrimary
         Context dialogTheme = new ContextThemeWrapper(context, com.termux.shared.R.style.ThemeOverlay_BaseDialog_Light);
@@ -237,8 +240,9 @@ public class ResourceAccessibilityAndContrastTest {
 
     @Test
     @Config(qualifiers = "night")
-    public void sharedErrorLinkColorMeetsWcagAaInNightMode() {
+    public void sharedErrorLinkAndDialogTitleColorsMeetWcagAaInNightMode() {
         Context context = RuntimeEnvironment.getApplication();
+        int red800 = ContextCompat.getColor(context, com.termux.shared.R.color.red_800);
         int redErrorLinkNight = ContextCompat.getColor(context, com.termux.shared.R.color.red_error_link);
         assertTrue(
             "Night red_error_link must meet WCAG AA on #121212",
@@ -246,6 +250,33 @@ public class ResourceAccessibilityAndContrastTest {
         assertTrue(
             "Night red_error_link must meet WCAG AA on #212121",
             ColorUtils.calculateContrast(redErrorLinkNight, DARK_SURFACE_ELEVATED) >= WCAG_AA_NORMAL_TEXT);
+        assertMaterialAlertDialogTitleContrast(context, red800);
+    }
+
+    private static void assertMaterialAlertDialogTitleContrast(Context baseContext, int expectedPanelBg) {
+        Context themed = new ContextThemeWrapper(baseContext, R.style.Theme_TermuxApp_DayNight_NoActionBar);
+        AlertDialog dialog = new MaterialAlertDialogBuilder(themed)
+            .setTitle("Dialog title")
+            .setMessage("Dialog body")
+            .create();
+        dialog.show();
+        try {
+            TextView titleView = dialog.findViewById(androidx.appcompat.R.id.alertTitle);
+            View titlePanel = dialog.findViewById(androidx.appcompat.R.id.title_template);
+            assertNotNull("MaterialAlertDialog must inflate alertTitle", titleView);
+            assertNotNull("MaterialAlertDialog must inflate title_template", titlePanel);
+            assertTrue("MaterialAlertDialog title panel must have ColorDrawable background",
+                titlePanel.getBackground() instanceof ColorDrawable);
+            int panelBg = ((ColorDrawable) titlePanel.getBackground()).getColor();
+            int titleColor = titleView.getCurrentTextColor();
+            assertEquals(expectedPanelBg, panelBg);
+            assertEquals(Color.WHITE, titleColor);
+            assertTrue(
+                "MaterialAlertDialog title text must meet WCAG AA (>= 4.5:1) against red_800 panel",
+                ColorUtils.calculateContrast(titleColor, panelBg) >= WCAG_AA_NORMAL_TEXT);
+        } finally {
+            dialog.dismiss();
+        }
     }
 
     @Test
