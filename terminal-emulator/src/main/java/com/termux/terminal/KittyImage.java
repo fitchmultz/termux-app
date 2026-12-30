@@ -20,6 +20,7 @@ final class KittyImage {
 
     KittyImage(StringBuilder header) {
         // Continue reading after an error so a later i/q still identifies/silences the reply.
+        boolean hasMore = false;
         int start = 0;
         while (start < header.length()) {
             int end = header.indexOf(",", start);
@@ -48,7 +49,7 @@ final class KittyImage {
                             break;
                         case 'i': imageId = number(value, 0xffffffffL); break;
                         case 'p': placementId = number(value, 0xffffffffL); break;
-                        case 'm': more = number(value, 1) == 1; break;
+                        case 'm': more = number(value, 1) == 1; hasMore = true; break;
                         case 'q': quiet = (int) number(value, 2); hasQuiet = true; break;
                         case 'C': noMove = number(value, 1) == 1; break;
                         case 'c': columns = (int) number(value, TerminalBitmap.MAX_BITMAP_CELLS); break;
@@ -73,6 +74,7 @@ final class KittyImage {
             }
             start = end + 1;
         }
+        if (!hasMore && error == null) continuation = false;
         if (more && action != 't' && action != 'T' && action != 'q') fail("EINVAL");
     }
 
@@ -120,7 +122,7 @@ final class KittyImage {
         if (error != null) return;
         if (action == 'p' || action == 'd') { fail("EINVAL"); return; }
         if (c == '=') {
-            if (more || ++padding > 2) { fail("EBADDATA"); return; }
+            if (++padding > 2) { fail("EBADDATA"); return; }
             base64Length++;
             return;
         }
@@ -133,13 +135,17 @@ final class KittyImage {
         bits += 6;
         if (bits >= 8) {
             bits -= 8;
-            if (length >= TerminalBitmap.MAX_IMAGE_DATA_SIZE || (expectedLength > 0 && length >= expectedLength)) {
+            int limit = expectedLength > 0 ? expectedLength : TerminalBitmap.MAX_IMAGE_DATA_SIZE;
+            if (length >= limit) {
                 fail("ENOSPC");
                 return;
             }
             if (data == null || length == data.length) {
-                int capacity = expectedLength > 0 ? expectedLength : (int) Math.min(
-                    TerminalBitmap.MAX_IMAGE_DATA_SIZE, Math.max(4096L, length * 2L));
+                int capacity = (int) Math.min(limit, Math.max(4096L, length * 2L));
+                // Keep the first allocation small, then skip a near-full buffer for raw uploads.
+                if (data != null && expectedLength > 0 && capacity >= expectedLength - (expectedLength >>> 2)) {
+                    capacity = expectedLength;
+                }
                 try { data = data == null ? new byte[capacity] : Arrays.copyOf(data, capacity); }
                 catch (OutOfMemoryError allocation) { fail("ENOSPC"); return; }
             }
