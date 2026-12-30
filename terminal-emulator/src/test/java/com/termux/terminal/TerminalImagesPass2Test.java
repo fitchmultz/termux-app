@@ -473,16 +473,6 @@ public class TerminalImagesPass2Test {
         sixel.setHLSColor(21, 120, 50, 101);
         sixel.setHLSColor(256, 120, 50, 100);
         assertEquals(before, sixel.getColor());
-
-        // End-to-end DCS parser route for DEC HLS (Pu=1, hue 120° = pure red).
-        TerminalEmulator hlsEmulator = new TerminalEmulator(new TerminalOutput() {}, 10, 4, 8, 16, 4, null);
-        byte[] seq = "\033Pq#1;1;120;50;100~".getBytes(StandardCharsets.UTF_8);
-        hlsEmulator.append(seq, seq.length);
-        // TerminalSixel is active until ST; verify the parsed register color directly.
-        TerminalSixel parsed = (TerminalSixel) field(hlsEmulator.getScreen(), "mTerminalSixel");
-        assertNotNull(parsed);
-        assertEquals(0xFFFF0000, parsed.getColorMap()[1]);
-        assertEquals(0xFFFF0000, parsed.getColor());
     }
 
     // R20-16: ITermImage fails fast on non-whitespace base64 after '=' and caps buffer at 112.5 MiB.

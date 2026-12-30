@@ -276,6 +276,16 @@ public class TerminalSixelDcsBoundaryTest {
         assertEquals(DECRQSS_REPLY, embeddedOutput.text());
     }
 
+    @Test public void hlsColorCommandRendersExpectedPixelsEndToEnd() {
+        Output output = new Output();
+        TerminalEmulator terminal = terminal(output);
+        // DEC HLS hue 120° = red, lightness 50%, saturation 100% -> 0xFFFF0000.
+        appendChunks(terminal, ESC + "Pq#1;1;120;50;100~" + ST + ESC + "[32mSAFE" + DECRQSS, 5);
+        TerminalBitmap image = assertImageAndSafe(terminal, 1);
+        assertEquals(0xFFFF0000, image.getBitmap().getPixel(0, 0));
+        assertEquals(DECRQSS_REPLY, output.text());
+    }
+
     @Test public void rejectedLongPayloadDrainsThroughStAndDoesNotLeakRequestPrefixes() {
         for (String prefix : new String[]{"", INTERNAL_FLUSH}) {
             Output output = new Output();
