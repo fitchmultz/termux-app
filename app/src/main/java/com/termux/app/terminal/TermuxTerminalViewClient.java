@@ -78,11 +78,12 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
     private final AtomicLong mBackgroundGeneration = new AtomicLong();
     private final AtomicLong mUrlSelectionRequestId = new AtomicLong();
     private ExecutorService mBackgroundExecutor = TermuxExecutors.newSingleDaemonExecutor("TermuxViewClientWorker");
+    private Future<?> mPendingUrlSelectionTask;
     private AlertDialog mActiveDialog;
 
-    private void runBackground(Runnable task) {
+    private Future<?> runBackground(Runnable task) {
         synchronized (mBackgroundLock) {
-            if (mBackgroundExecutor.isShutdown()) return;
+            if (mBackgroundExecutor.isShutdown()) return null;
             final Future<?>[] holder = new Future<?>[1];
             try {
                 Future<?> future = mBackgroundExecutor.submit(() -> {
@@ -90,25 +91,42 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
                         task.run();
                     } finally {
                         synchronized (mBackgroundLock) {
-                            if (holder[0] != null) mPendingBackgroundTasks.remove(holder[0]);
+                            if (holder[0] != null) {
+                                mPendingBackgroundTasks.remove(holder[0]);
+                                if (mPendingUrlSelectionTask == holder[0]) mPendingUrlSelectionTask = null;
+                            }
                         }
                     }
                 });
                 holder[0] = future;
                 if (!future.isDone()) mPendingBackgroundTasks.add(future);
+                return future;
             } catch (RejectedExecutionException ignored) {
                 // Activity client is already shutting down.
+                return null;
             }
         }
     }
 
+    private void cancelPendingUrlSelection() {
+        mUrlSelectionRequestId.incrementAndGet();
+        Future<?> task;
+        synchronized (mBackgroundLock) {
+            task = mPendingUrlSelectionTask;
+            mPendingUrlSelectionTask = null;
+        }
+        if (task != null) task.cancel(true);
+    }
+
     private void cancelPendingBackgroundTasks() {
         mBackgroundGeneration.incrementAndGet();
+        mUrlSelectionRequestId.incrementAndGet();
         mMainHandler.removeCallbacksAndMessages(null);
         List<Future<?>> toCancel;
         synchronized (mBackgroundLock) {
             toCancel = new ArrayList<>(mPendingBackgroundTasks);
             mPendingBackgroundTasks.clear();
+            mPendingUrlSelectionTask = null;
         }
         for (Future<?> future : toCancel) {
             future.cancel(true);
@@ -131,6 +149,7 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
     }
 
     private void showTrackedDialog(AlertDialog dialog) {
+        cancelPendingUrlSelection();
         dismissActiveDialog();
         mActiveDialog = dialog;
         dialog.setOnDismissListener(d -> {
@@ -649,6 +668,10 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
 
     @Override
     public boolean onCodePoint(final int codePoint, boolean ctrlDown, TerminalSession session) {
+        if (session != null && !session.isRunning() && isFinishedSessionEnter(codePoint, ctrlDown)) {
+            mTermuxTerminalSessionActivityClient.removeFinishedSession(session);
+            return true;
+        }
         if (mVirtualFnKeyDown) {
             int resultingKeyCode = -1;
             int resultingCodePoint = -1;
@@ -759,9 +782,6 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
                     }
                 }
             }
-            return true;
-        } else if (session != null && !session.isRunning() && isFinishedSessionEnter(codePoint, ctrlDown)) {
-            mTermuxTerminalSessionActivityClient.removeFinishedSession(session);
             return true;
         } else if (ctrlDown) {
             List<KeyboardShortcut> shortcuts = mSessionShortcuts;
@@ -1005,10 +1025,11 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
         final String text = ShellUtils.getTerminalSessionTranscriptText(session, true, true);
         if (text == null) return;
 
+        cancelPendingUrlSelection();
         final long generation = mBackgroundGeneration.get();
-        final long requestId = mUrlSelectionRequestId.incrementAndGet();
+        final long requestId = mUrlSelectionRequestId.get();
 
-        runBackground(() -> {
+        Future<?> future = runBackground(() -> {
             if (mBackgroundGeneration.get() != generation || mUrlSelectionRequestId.get() != requestId
                 || Thread.currentThread().isInterrupted()) return;
             LinkedHashSet<CharSequence> urlSet = TermuxUrlUtils.extractUrls(text);
@@ -1054,6 +1075,11 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
                 showTrackedDialog(dialog);
             });
         });
+        synchronized (mBackgroundLock) {
+            if (mUrlSelectionRequestId.get() == requestId && future != null && !future.isDone()) {
+                mPendingUrlSelectionTask = future;
+            }
+        }
     }
 
     public void reportIssueFromTranscript() {

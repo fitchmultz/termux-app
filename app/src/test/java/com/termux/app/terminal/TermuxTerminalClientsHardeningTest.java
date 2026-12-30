@@ -188,6 +188,19 @@ public class TermuxTerminalClientsHardeningTest extends KeyboardNavigationFixtur
         assertTrue(client.onCodePoint('m', true, s5));
         assertEquals(1, activity.getTermuxService().getTermuxSessionsSize());
 
+        // 6. Finished-session IME Enter also removes the session when virtual Fn (Volume-Up) is latched.
+        TerminalSession s6 = session("s6");
+        attachServiceRemovalClient(activity, s6);
+        TestSessions.markShell(s6, -1);
+        client.mVirtualFnKeyDown = true;
+        try {
+            assertTrue(client.onCodePoint('m', true, s6));
+            assertEquals("Latched virtual Fn must not block finished-session IME Enter removal",
+                1, activity.getTermuxService().getTermuxSessionsSize());
+        } finally {
+            client.mVirtualFnKeyDown = false;
+        }
+
         // Running session is never removed by Ctrl+m or \r.
         assertFalse(client.onCodePoint('m', true, survivor));
         assertFalse(client.onCodePoint('\r', false, survivor));
@@ -275,6 +288,38 @@ public class TermuxTerminalClientsHardeningTest extends KeyboardNavigationFixtur
         assertNotNull("Foreground URL scan must show dialog", shown);
         assertTrue(shown.isShowing());
         shown.dismiss();
+
+        // Queued URL scan completing after reportIssueFromTranscript opens must be cancelled and must NOT replace it.
+        ShadowDialog.reset();
+        client.showUrlSelection();
+        FutureTask<?> urlTask = executor.lastTask();
+        assertNotNull(urlTask);
+        assertFalse(urlTask.isCancelled());
+        client.reportIssueFromTranscript();
+        AlertDialog reportDialog = (AlertDialog) ShadowDialog.getLatestDialog();
+        assertNotNull("Report Issue confirmation dialog must open", reportDialog);
+        assertTrue(reportDialog.isShowing());
+        assertTrue("Opening Report Issue dialog must cancel in-flight URL selection task", urlTask.isCancelled());
+        executor.runAll();
+        idle();
+        assertTrue("Late URL selection completion must not dismiss Report Issue dialog", reportDialog.isShowing());
+        assertSame("Late URL selection completion must not replace Report Issue dialog",
+            reportDialog, ShadowDialog.getLatestDialog());
+
+        // Even if URL extraction already posted its UI callback before reportIssueFromTranscript opens, the fence blocks it.
+        reportDialog.dismiss();
+        ShadowDialog.reset();
+        client.showUrlSelection();
+        executor.runAll(); // Posts URL dialog runnable onto mMainHandler without idling yet.
+        client.reportIssueFromTranscript();
+        AlertDialog reportDialog2 = (AlertDialog) ShadowDialog.getLatestDialog();
+        assertNotNull(reportDialog2);
+        assertTrue(reportDialog2.isShowing());
+        idle();
+        assertTrue("Already-posted stale URL dialog runnable must not dismiss Report Issue dialog",
+            reportDialog2.isShowing());
+        assertSame("Already-posted stale URL dialog runnable must not replace Report Issue dialog",
+            reportDialog2, ShadowDialog.getLatestDialog());
     }
 
     // R03-7: shareSessionTranscript requires foreground visibility and cancels/generation-fences on stop/destroy.
