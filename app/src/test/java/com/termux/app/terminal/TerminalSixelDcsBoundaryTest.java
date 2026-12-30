@@ -281,8 +281,8 @@ public class TerminalSixelDcsBoundaryTest {
         TerminalEmulator terminal = terminal(output);
         // DEC HLS hue 120° = red, lightness 50%, saturation 100% -> 0xFFFF0000.
         appendChunks(terminal, ESC + "Pq#1;1;120;50;100~" + ST + ESC + "[32mSAFE" + DECRQSS, 5);
-        TerminalBitmap image = assertImageAndSafe(terminal, 1);
-        assertEquals(0xFFFF0000, image.getBitmap().getPixel(0, 0));
+        Bitmap image = assertImageAndSafe(terminal, 1);
+        assertEquals(0xFFFF0000, image.getPixel(0, 0));
         assertEquals(DECRQSS_REPLY, output.text());
     }
 
