@@ -8,8 +8,6 @@ import com.termux.terminal.TerminalBuffer;
 import com.termux.terminal.TerminalEmulator;
 import com.termux.terminal.TerminalSession;
 
-import java.lang.reflect.Field;
-
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -17,16 +15,12 @@ import java.util.List;
 public class ShellUtils {
 
     /** Get process id of {@link Process}. */
-    public static int getPid(Process p) {
+    public static int getPid(@Nullable Process p) {
+        if (p == null) return -1;
         try {
-            Field f = p.getClass().getDeclaredField("pid");
-            f.setAccessible(true);
-            try {
-                return f.getInt(p);
-            } finally {
-                f.setAccessible(false);
-            }
-        } catch (Throwable e) {
+            long pid = p.pid();
+            return pid > 0 ? Math.toIntExact(pid) : -1;
+        } catch (UnsupportedOperationException | ArithmeticException e) {
             return -1;
         }
     }

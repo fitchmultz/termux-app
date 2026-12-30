@@ -21,8 +21,10 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Locale;
+import java.util.function.LongConsumer;
 
 import androidx.annotation.AnyThread;
 import androidx.annotation.NonNull;
@@ -88,12 +90,22 @@ public class StreamGobbler extends Thread {
     private final OnStreamClosedListener streamClosedListener;
     @Nullable
     private final Integer mLogLevel;
+    private final int maxRetainedChars;
+    @Nullable
+    private final LongConsumer totalCharsConsumer;
     /** Whether the gobbler is consuming its stream or parked for another reader. */
     private enum Gobbling { RUNNING, SUSPENDED }
-    private volatile Gobbling gobbling = Gobbling.RUNNING;
+    private Gobbling gobbling = Gobbling.RUNNING;
+    /** Set in {@link #run()} finally so {@link #waitForSuspend()} never hangs after EOF. */
+    private boolean finished;
     /** The close notification is claimable once, whichever of the two paths reaches it first. */
-    private volatile boolean closeNotified;
+    private boolean closeNotified;
+    /** Thread currently executing {@link OnStreamClosedListener#onStreamClosed()}, if any. */
+    @Nullable
+    private volatile Thread closeCallbackThread;
 
+    private static final int READ_BUFFER_CHARS = 8192;
+    private static final int MAX_LOG_LINE_LENGTH = 4096;
     private static final String LOG_TAG = "StreamGobbler";
 
     /**
@@ -123,6 +135,8 @@ public class StreamGobbler extends Thread {
         lineListener = null;
 
         mLogLevel = logLevel;
+        maxRetainedChars = 0;
+        totalCharsConsumer = null;
     }
 
     /**
@@ -136,7 +150,7 @@ public class StreamGobbler extends Thread {
      *
      * @param shell Name of the shell
      * @param inputStream InputStream to read from
-     * @param outputString {@literal List<String>} to write to, or null
+     * @param outputString {@literal StringBuilder} to write to, or null
      * @param logLevel The custom log level to use for logging the command output. If set to
      *                 {@code null}, then {@link Logger#LOG_LEVEL_VERBOSE} will be used.
      */
@@ -144,6 +158,28 @@ public class StreamGobbler extends Thread {
     public StreamGobbler(@NonNull String shell, @NonNull InputStream inputStream,
                          @Nullable StringBuilder outputString,
                          @Nullable Integer logLevel) {
+        this(shell, inputStream, outputString, logLevel, 0, null);
+    }
+
+    /**
+     * <p>StreamGobbler constructor with optional retained character cap for {@code outputString}.</p>
+     *
+     * @param shell Name of the shell
+     * @param inputStream InputStream to read from
+     * @param outputString {@literal StringBuilder} to write to, or null
+     * @param logLevel The custom log level to use for logging the command output. If set to
+     *                 {@code null}, then {@link Logger#LOG_LEVEL_VERBOSE} will be used.
+     * @param maxRetainedChars Maximum trailing UTF-16 chars to retain in {@code outputString},
+     *                         or {@code <= 0} for unbounded retention.
+     * @param totalCharsConsumer Optional callback receiving the exact total UTF-16 char count
+     *                           read from {@code inputStream} before stream close completes.
+     */
+    @AnyThread
+    public StreamGobbler(@NonNull String shell, @NonNull InputStream inputStream,
+                         @Nullable StringBuilder outputString,
+                         @Nullable Integer logLevel,
+                         int maxRetainedChars,
+                         @Nullable LongConsumer totalCharsConsumer) {
         super("Gobbler#" + incThreadCounter());
         this.shell = shell;
         this.inputStream = inputStream;
@@ -154,6 +190,8 @@ public class StreamGobbler extends Thread {
         lineListener = null;
 
         mLogLevel = logLevel;
+        this.maxRetainedChars = Math.max(0, maxRetainedChars);
+        this.totalCharsConsumer = totalCharsConsumer;
     }
 
     /**
@@ -185,6 +223,8 @@ public class StreamGobbler extends Thread {
         lineListener = onLineListener;
 
         mLogLevel = logLevel;
+        maxRetainedChars = 0;
+        totalCharsConsumer = null;
     }
 
     @Override
@@ -194,46 +234,153 @@ public class StreamGobbler extends Thread {
         if (loggingEnabled)
             Logger.logVerbose(LOG_TAG, "Using custom log level: " + mLogLevel + ", current log level: " + Logger.getLogLevel());
 
-        if (!loggingEnabled && stringWriter == null && listWriter == null && lineListener == null) {
-            // readLine() would still accumulate an entire unterminated line.
-            try (InputStream stream = inputStream) {
-                stream.transferTo(OutputStream.nullOutputStream());
-            } catch (IOException ignored) {
-                // Cancellation closes the process pipes.
-            } finally {
-                notifyStreamClosed();
-            }
-            return;
-        }
-
-        // keep reading the InputStream until it ends (or an error occurs)
-        // optionally pausing when a command is executed that consumes the InputStream itself
-        try (BufferedReader reader = new BufferedReader(new InputStreamReader(inputStream))) {
-            String line;
-            while ((line = reader.readLine()) != null) {
-                if (loggingEnabled)
-                    Logger.logVerboseForce(defaultLogTag + "Command", String.format(Locale.ENGLISH, "[%s] %s", shell, line)); // This will get truncated by LOGGER_ENTRY_MAX_LEN, likely 4KB
-
-                if (stringWriter != null) stringWriter.append(line).append("\n");
-                if (listWriter != null) listWriter.add(line);
-                if (lineListener != null) lineListener.onLine(line);
-                while (gobbling == Gobbling.SUSPENDED) {
-                    synchronized (this) {
-                        try {
-                            this.wait(128);
-                        } catch (InterruptedException e) {
-                            // no action
-                        }
-                    }
+        long totalChars = 0;
+        try {
+            if (!loggingEnabled && stringWriter == null && listWriter == null && lineListener == null) {
+                // readLine() would still accumulate an entire unterminated line.
+                try (InputStream stream = inputStream) {
+                    stream.transferTo(OutputStream.nullOutputStream());
+                } catch (IOException ignored) {
+                    // Cancellation closes the process pipes.
                 }
+                return;
             }
-        } catch (IOException e) {
-            // reader probably closed, expected exit condition
+
+            if (stringWriter != null && listWriter == null && lineListener == null) {
+                totalChars = runChunkedStringWriter(defaultLogTag, loggingEnabled);
+                return;
+            }
+
+            // keep reading the InputStream until it ends (or an error occurs)
+            // optionally pausing when a command is executed that consumes the InputStream itself
+            try (BufferedReader reader = new BufferedReader(new InputStreamReader(inputStream, StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    if (loggingEnabled)
+                        Logger.logVerboseForce(defaultLogTag + "Command", String.format(Locale.ROOT, "[%s] %s", shell, line)); // This will get truncated by LOGGER_ENTRY_MAX_LEN, likely 4KB
+
+                    if (listWriter != null) listWriter.add(line);
+                    if (lineListener != null) lineListener.onLine(line);
+                    waitWhileSuspended();
+                }
+            } catch (IOException ignored) {
+                // reader probably closed, expected exit condition
+            }
+        } finally {
+            if (stringWriter != null && maxRetainedChars > 0) {
+                trimCappedStringWriter();
+            }
+            if (totalCharsConsumer != null) {
+                totalCharsConsumer.accept(totalChars);
+            }
+            synchronized (this) {
+                finished = true;
+                this.notifyAll();
+            }
             notifyStreamClosed();
         }
+    }
 
+    private long runChunkedStringWriter(String defaultLogTag, boolean loggingEnabled) {
+        long totalChars = 0;
+        char[] buffer = new char[READ_BUFFER_CHARS];
+        StringBuilder logLine = loggingEnabled ? new StringBuilder() : null;
+        boolean pendingCr = false;
+        try (InputStreamReader reader = new InputStreamReader(inputStream, StandardCharsets.UTF_8)) {
+            int read;
+            while ((read = reader.read(buffer)) != -1) {
+                totalChars += read;
+                appendToStringWriter(buffer, read);
+                if (loggingEnabled) {
+                    pendingCr = emitLogLines(defaultLogTag, logLine, buffer, read, pendingCr);
+                }
+                waitWhileSuspended();
+            }
+            if (loggingEnabled && logLine.length() > 0) {
+                Logger.logVerboseForce(defaultLogTag + "Command",
+                    String.format(Locale.ROOT, "[%s] %s", shell, logLine));
+                logLine.setLength(0);
+            }
+        } catch (IOException ignored) {
+            // reader probably closed, expected exit condition
+        }
+        return totalChars;
+    }
 
-        notifyStreamClosed();
+    private boolean emitLogLines(String defaultLogTag, StringBuilder logLine, char[] buffer, int read, boolean pendingCr) {
+        for (int i = 0; i < read; i++) {
+            char c = buffer[i];
+            if (c == '\r') {
+                Logger.logVerboseForce(defaultLogTag + "Command",
+                    String.format(Locale.ROOT, "[%s] %s", shell, logLine));
+                logLine.setLength(0);
+                pendingCr = true;
+            } else if (c == '\n') {
+                if (pendingCr) {
+                    pendingCr = false;
+                } else {
+                    Logger.logVerboseForce(defaultLogTag + "Command",
+                        String.format(Locale.ROOT, "[%s] %s", shell, logLine));
+                    logLine.setLength(0);
+                }
+            } else {
+                pendingCr = false;
+                if (logLine.length() < MAX_LOG_LINE_LENGTH) {
+                    logLine.append(c);
+                }
+            }
+        }
+        return pendingCr;
+    }
+
+    private void appendToStringWriter(char[] buffer, int read) {
+        assert stringWriter != null;
+        if (maxRetainedChars <= 0) {
+            stringWriter.append(buffer, 0, read);
+            return;
+        }
+        if (read >= maxRetainedChars) {
+            int start = read - maxRetainedChars;
+            if (start > 0) {
+                if (Character.isLowSurrogate(buffer[start]) && Character.isHighSurrogate(buffer[start - 1])) {
+                    start++;
+                }
+            } else if (stringWriter.length() > 0 &&
+                Character.isLowSurrogate(buffer[0]) &&
+                Character.isHighSurrogate(stringWriter.charAt(stringWriter.length() - 1))) {
+                start++;
+            }
+            stringWriter.setLength(0);
+            stringWriter.append(buffer, start, read - start);
+            return;
+        }
+        stringWriter.append(buffer, 0, read);
+        if (stringWriter.length() - maxRetainedChars >= maxRetainedChars) {
+            trimCappedStringWriter();
+        }
+    }
+
+    private void trimCappedStringWriter() {
+        assert stringWriter != null;
+        int excess = stringWriter.length() - maxRetainedChars;
+        if (excess <= 0) return;
+        if (Character.isLowSurrogate(stringWriter.charAt(excess)) && Character.isHighSurrogate(stringWriter.charAt(excess - 1))) {
+            excess++;
+        }
+        stringWriter.delete(0, excess);
+    }
+
+    private void waitWhileSuspended() {
+        synchronized (this) {
+            while (gobbling == Gobbling.SUSPENDED) {
+                try {
+                    this.wait(128);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+            }
+        }
     }
 
     /**
@@ -268,11 +415,12 @@ public class StreamGobbler extends Thread {
     @WorkerThread
     public void waitForSuspend() {
         synchronized (this) {
-            while (gobbling == Gobbling.RUNNING) {
+            while (gobbling == Gobbling.RUNNING && !finished) {
                 try {
                     this.wait(32);
                 } catch (InterruptedException e) {
-                    // no action
+                    Thread.currentThread().interrupt();
+                    return;
                 }
             }
         }
@@ -295,8 +443,13 @@ public class StreamGobbler extends Thread {
         synchronized (this) {
             if (closeNotified || streamClosedListener == null) return;
             closeNotified = true;
+            closeCallbackThread = Thread.currentThread();
         }
-        streamClosedListener.onStreamClosed();
+        try {
+            streamClosedListener.onStreamClosed();
+        } finally {
+            closeCallbackThread = null;
+        }
     }
 
     /**
@@ -322,8 +475,8 @@ public class StreamGobbler extends Thread {
     }
 
     void conditionalJoin() throws InterruptedException {
-        if (closeNotified) return; // deadlock from callback, we're inside exit procedure
-        if (Thread.currentThread() == this) return; // can't join self
+        Thread current = Thread.currentThread();
+        if (current == this || current == closeCallbackThread) return; // can't join self or from inside close callback
         join();
     }
 }

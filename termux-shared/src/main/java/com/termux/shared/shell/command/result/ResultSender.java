@@ -6,6 +6,9 @@ import android.content.Context;
 import android.content.Intent;
 import android.os.Bundle;
 
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+
 import com.termux.shared.R;
 import com.termux.shared.data.DataUtils;
 import com.termux.shared.markdown.MarkdownUtils;
@@ -22,11 +25,13 @@ import java.nio.charset.Charset;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.util.Locale;
 import java.util.UUID;
 
 public class ResultSender {
 
     private static final String LOG_TAG = "ResultSender";
+    private static final int MAX_FORMAT_WIDTH_OR_PRECISION = 4096;
 
     /**
      * Send result stored in {@link ResultConfig} to command caller via
@@ -47,16 +52,20 @@ public class ResultSender {
         if (context == null || resultConfig == null || resultData == null)
             return FunctionErrno.ERRNO_NULL_OR_EMPTY_PARAMETERS.getError("context, resultConfig or resultData", "sendCommandResultData");
 
-        Error error;
-
+        Error pendingIntentError = null;
         if (resultConfig.resultPendingIntent != null) {
-            error = sendCommandResultDataWithPendingIntent(context, logTag, label, resultConfig, resultData, logStdoutAndStderr);
-            if (error != null || resultConfig.resultDirectoryPath == null)
-                return error;
+            pendingIntentError = sendCommandResultDataWithPendingIntent(context, logTag, label, resultConfig, resultData, logStdoutAndStderr);
+            if (resultConfig.resultDirectoryPath == null)
+                return pendingIntentError;
         }
 
         if (resultConfig.resultDirectoryPath != null) {
-            return sendCommandResultDataToDirectory(context, logTag, label, resultConfig, resultData, logStdoutAndStderr);
+            Error directoryError = sendCommandResultDataToDirectory(context, logTag, label, resultConfig, resultData, logStdoutAndStderr);
+            if (pendingIntentError != null && directoryError != null) {
+                pendingIntentError.appendMessage("\n" + directoryError.getMessage());
+                return pendingIntentError;
+            }
+            return directoryError != null ? directoryError : pendingIntentError;
         } else {
             return FunctionErrno.ERRNO_UNSET_PARAMETERS.getError("resultConfig.resultPendingIntent or resultConfig.resultDirectoryPath", "sendCommandResultData");
         }
@@ -86,31 +95,10 @@ public class ResultSender {
         String resultDataStdout = resultData.stdout.toString();
         String resultDataStderr = resultData.stderr.toString();
 
-        String truncatedStdout = null;
-        String truncatedStderr = null;
-
-        String stdoutOriginalLength = String.valueOf(resultDataStdout.length());
-        String stderrOriginalLength = String.valueOf(resultDataStderr.length());
-
-        // Truncate stdout and stdout to max TRANSACTION_SIZE_LIMIT_IN_BYTES
-        if (resultDataStderr.isEmpty()) {
-            truncatedStdout = DataUtils.getTruncatedCommandOutput(resultDataStdout, DataUtils.TRANSACTION_SIZE_LIMIT_IN_BYTES, false, false, false);
-        } else if (resultDataStdout.isEmpty()) {
-            truncatedStderr = DataUtils.getTruncatedCommandOutput(resultDataStderr, DataUtils.TRANSACTION_SIZE_LIMIT_IN_BYTES, false, false, false);
-        } else {
-            truncatedStdout = DataUtils.getTruncatedCommandOutput(resultDataStdout, DataUtils.TRANSACTION_SIZE_LIMIT_IN_BYTES / 2, false, false, false);
-            truncatedStderr = DataUtils.getTruncatedCommandOutput(resultDataStderr, DataUtils.TRANSACTION_SIZE_LIMIT_IN_BYTES / 2, false, false, false);
-        }
-
-        if (truncatedStdout != null && truncatedStdout.length() < resultDataStdout.length()) {
-            Logger.logWarn(logTag, "The result for command \"" + label + "\" stdout length truncated from " + stdoutOriginalLength + " to " + truncatedStdout.length());
-            resultDataStdout = truncatedStdout;
-        }
-
-        if (truncatedStderr != null && truncatedStderr.length() < resultDataStderr.length()) {
-            Logger.logWarn(logTag, "The result for command \"" + label + "\" stderr length truncated from " + stderrOriginalLength + " to " + truncatedStderr.length());
-            resultDataStderr = truncatedStderr;
-        }
+        long stdoutOriginalLen = resultData.getStdoutOriginalLength();
+        long stderrOriginalLen = resultData.getStderrOriginalLength();
+        String stdoutOriginalLength = String.valueOf(stdoutOriginalLen);
+        String stderrOriginalLength = String.valueOf(stderrOriginalLen);
 
         String resultDataErrmsg = null;
         if (resultData.isStateFailed()) {
@@ -120,13 +108,55 @@ public class ResultSender {
 
         String errmsgOriginalLength = (resultDataErrmsg == null) ? null : String.valueOf(resultDataErrmsg.length());
 
-        // Truncate error to max TRANSACTION_SIZE_LIMIT_IN_BYTES / 4
-        // trim from end to preserve start of stacktraces
-        String truncatedErrmsg = DataUtils.getTruncatedCommandOutput(resultDataErrmsg, DataUtils.TRANSACTION_SIZE_LIMIT_IN_BYTES / 4, true, false, false);
-        if (truncatedErrmsg != null && truncatedErrmsg.length() < resultDataErrmsg.length()) {
-            Logger.logWarn(logTag, "The result for command \"" + label + "\" error length truncated from " + errmsgOriginalLength + " to " + truncatedErrmsg.length());
-            resultDataErrmsg = truncatedErrmsg;
+        // Budget errmsg, stdout, and stderr together in UTF-16 Binder parcel bytes within TRANSACTION_SIZE_LIMIT_IN_BYTES.
+        // Trim errmsg from end to preserve start of stacktraces.
+        if (resultDataErrmsg != null) {
+            String truncatedErrmsg = truncateToUtf16Bytes(resultDataErrmsg, DataUtils.TRANSACTION_SIZE_LIMIT_IN_BYTES / 4, true);
+            if (truncatedErrmsg.length() < resultDataErrmsg.length()) {
+                Logger.logWarn(logTag, "The result for command \"" + label + "\" error length truncated from " + errmsgOriginalLength + " to " + truncatedErrmsg.length());
+                resultDataErrmsg = truncatedErrmsg;
+            }
         }
+
+        int errmsgUtf16Bytes = resultDataErrmsg != null ? resultDataErrmsg.length() * 2 : 0;
+        int remainingBytes = Math.max(0, DataUtils.TRANSACTION_SIZE_LIMIT_IN_BYTES - errmsgUtf16Bytes);
+
+        int stdoutBudgetBytes;
+        int stderrBudgetBytes;
+        if (resultDataStderr.isEmpty()) {
+            stdoutBudgetBytes = remainingBytes;
+            stderrBudgetBytes = 0;
+        } else if (resultDataStdout.isEmpty()) {
+            stdoutBudgetBytes = 0;
+            stderrBudgetBytes = remainingBytes;
+        } else {
+            long stdoutBytes = (long) resultDataStdout.length() * 2L;
+            long stderrBytes = (long) resultDataStderr.length() * 2L;
+            int half = remainingBytes / 2;
+            if (stdoutBytes <= half) {
+                stdoutBudgetBytes = (int) stdoutBytes;
+                stderrBudgetBytes = remainingBytes - stdoutBudgetBytes;
+            } else if (stderrBytes <= half) {
+                stderrBudgetBytes = (int) stderrBytes;
+                stdoutBudgetBytes = remainingBytes - stderrBudgetBytes;
+            } else {
+                stdoutBudgetBytes = half;
+                stderrBudgetBytes = remainingBytes - half;
+            }
+        }
+
+        String truncatedStdout = truncateToUtf16Bytes(resultDataStdout, stdoutBudgetBytes, false);
+        String truncatedStderr = truncateToUtf16Bytes(resultDataStderr, stderrBudgetBytes, false);
+
+        if (truncatedStdout.length() < stdoutOriginalLen) {
+            Logger.logWarn(logTag, "The result for command \"" + label + "\" stdout length truncated from " + stdoutOriginalLength + " to " + truncatedStdout.length());
+        }
+        resultDataStdout = truncatedStdout;
+
+        if (truncatedStderr.length() < stderrOriginalLen) {
+            Logger.logWarn(logTag, "The result for command \"" + label + "\" stderr length truncated from " + stderrOriginalLength + " to " + truncatedStderr.length());
+        }
+        resultDataStderr = truncatedStderr;
 
 
         final Bundle resultBundle = new Bundle();
@@ -219,14 +249,15 @@ public class ResultSender {
             if (resultData.isStateFailed()) {
                 try {
                     if (DataUtils.isNullOrEmpty(resultConfig.resultFileErrorFormat)) {
-                        error_or_output = String.format(RESULT_SENDER.FORMAT_FAILED_ERR__ERRMSG__STDOUT__STDERR__EXIT_CODE,
+                        error_or_output = String.format(Locale.ROOT, RESULT_SENDER.FORMAT_FAILED_ERR__ERRMSG__STDOUT__STDERR__EXIT_CODE,
                             MarkdownUtils.getMarkdownCodeForString(String.valueOf(resultData.getErrCode()), false),
                             MarkdownUtils.getMarkdownCodeForString(resultDataErrmsg, true),
                             MarkdownUtils.getMarkdownCodeForString(resultDataStdout, true),
                             MarkdownUtils.getMarkdownCodeForString(resultDataStderr, true),
                             MarkdownUtils.getMarkdownCodeForString(resultDataExitCode, false));
                     } else {
-                        error_or_output = String.format(resultConfig.resultFileErrorFormat,
+                        validateResultFileFormat(resultConfig.resultFileErrorFormat);
+                        error_or_output = String.format(Locale.ROOT, resultConfig.resultFileErrorFormat,
                             resultData.getErrCode(), resultDataErrmsg, resultDataStdout, resultDataStderr, resultDataExitCode);
                     }
                 } catch (Exception e) {
@@ -237,18 +268,19 @@ public class ResultSender {
                 try {
                     if (DataUtils.isNullOrEmpty(resultConfig.resultFileOutputFormat)) {
                         if (resultDataStderr.isEmpty() && resultDataExitCode.equals("0"))
-                            error_or_output = String.format(RESULT_SENDER.FORMAT_SUCCESS_STDOUT, resultDataStdout);
+                            error_or_output = String.format(Locale.ROOT, RESULT_SENDER.FORMAT_SUCCESS_STDOUT, resultDataStdout);
                         else if (resultDataStderr.isEmpty())
-                            error_or_output = String.format(RESULT_SENDER.FORMAT_SUCCESS_STDOUT__EXIT_CODE,
+                            error_or_output = String.format(Locale.ROOT, RESULT_SENDER.FORMAT_SUCCESS_STDOUT__EXIT_CODE,
                                 resultDataStdout,
                                 MarkdownUtils.getMarkdownCodeForString(resultDataExitCode, false));
                         else
-                            error_or_output = String.format(RESULT_SENDER.FORMAT_SUCCESS_STDOUT__STDERR__EXIT_CODE,
+                            error_or_output = String.format(Locale.ROOT, RESULT_SENDER.FORMAT_SUCCESS_STDOUT__STDERR__EXIT_CODE,
                                 MarkdownUtils.getMarkdownCodeForString(resultDataStdout, true),
                                 MarkdownUtils.getMarkdownCodeForString(resultDataStderr, true),
                                 MarkdownUtils.getMarkdownCodeForString(resultDataExitCode, false));
                     } else {
-                        error_or_output = String.format(resultConfig.resultFileOutputFormat,
+                        validateResultFileFormat(resultConfig.resultFileOutputFormat);
+                        error_or_output = String.format(Locale.ROOT, resultConfig.resultFileOutputFormat,
                             resultDataStdout, resultDataStderr, resultDataExitCode);
                     }
                 } catch (Exception e) {
@@ -279,6 +311,96 @@ public class ResultSender {
 
         // Clients watch for this marker. Publish it only after all other files succeeded.
         return publishResult(directory, RESULT_SENDER.RESULT_FILE_ERR_PREFIX + suffix, String.valueOf(resultData.getErrCode()));
+    }
+
+    /**
+     * Truncate {@code text} to fit within {@code maxUtf16Bytes} (2 bytes per UTF-16 char)
+     * without splitting a UTF-16 surrogate pair.
+     */
+    @Nullable
+    static String truncateToUtf16Bytes(@Nullable String text, int maxUtf16Bytes, boolean fromEnd) {
+        if (text == null) return null;
+        int maxChars = Math.max(0, maxUtf16Bytes / 2);
+        if (text.length() <= maxChars) return text;
+        if (maxChars == 0) return "";
+        if (fromEnd) {
+            int end = maxChars;
+            if (Character.isHighSurrogate(text.charAt(end - 1)) && Character.isLowSurrogate(text.charAt(end))) {
+                end--;
+            }
+            return text.substring(0, end);
+        } else {
+            int start = text.length() - maxChars;
+            if (start > 0 && Character.isLowSurrogate(text.charAt(start)) && Character.isHighSurrogate(text.charAt(start - 1))) {
+                start++;
+            }
+            return text.substring(start);
+        }
+    }
+
+    /**
+     * Reject format specifiers with excessive width or precision before passing to {@link String#format}
+     * to prevent unbounded allocation / {@link OutOfMemoryError}.
+     */
+    static void validateResultFileFormat(@NonNull String format) {
+        int len = format.length();
+        int i = 0;
+        while (i < len) {
+            int pct = format.indexOf('%', i);
+            if (pct == -1 || pct + 1 >= len) break;
+            i = pct + 1;
+            if (format.charAt(i) == '%') {
+                i++;
+                continue;
+            }
+
+            // Optional argument_index$
+            int idxStart = i;
+            while (i < len && format.charAt(i) >= '0' && format.charAt(i) <= '9') {
+                i++;
+            }
+            if (i > idxStart && i < len && format.charAt(i) == '$') {
+                i++;
+            } else {
+                i = idxStart;
+            }
+
+            // Optional flags
+            while (i < len && "-#+ 0,(<".indexOf(format.charAt(i)) != -1) {
+                i++;
+            }
+
+            // Optional width
+            long width = 0;
+            while (i < len && format.charAt(i) >= '0' && format.charAt(i) <= '9') {
+                width = width * 10 + (format.charAt(i) - '0');
+                if (width > MAX_FORMAT_WIDTH_OR_PRECISION) {
+                    throw new IllegalArgumentException("Format width exceeds maximum allowed value of " + MAX_FORMAT_WIDTH_OR_PRECISION);
+                }
+                i++;
+            }
+
+            // Optional .precision
+            if (i < len && format.charAt(i) == '.') {
+                i++;
+                long precision = 0;
+                while (i < len && format.charAt(i) >= '0' && format.charAt(i) <= '9') {
+                    precision = precision * 10 + (format.charAt(i) - '0');
+                    if (precision > MAX_FORMAT_WIDTH_OR_PRECISION) {
+                        throw new IllegalArgumentException("Format precision exceeds maximum allowed value of " + MAX_FORMAT_WIDTH_OR_PRECISION);
+                    }
+                    i++;
+                }
+            }
+
+            // Conversion specifier (tX / TX for date/time)
+            if (i < len) {
+                char c = format.charAt(i++);
+                if ((c == 't' || c == 'T') && i < len) {
+                    i++;
+                }
+            }
+        }
     }
 
     private static Error writeResultPart(String directory, String filename, String data) {

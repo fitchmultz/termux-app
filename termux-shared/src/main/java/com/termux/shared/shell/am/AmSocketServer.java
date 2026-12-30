@@ -61,6 +61,9 @@ public class AmSocketServer {
 
     public static final String LOG_TAG = "AmSocketServer";
 
+    /** Captures the exit code produced by {@link #runAmCommand} on the current {@link #processAmClient} thread. */
+    private static final ThreadLocal<int[]> CURRENT_AM_EXIT_CODE = new ThreadLocal<>();
+
     /**
      * Create the {@link AmSocketServer} {@link LocalServerSocket} and start listening for new {@link LocalClientSocket}.
      *
@@ -116,15 +119,21 @@ public class AmSocketServer {
         // Run am command and send its result to the client
         StringBuilder stdout = new StringBuilder();
         StringBuilder stderr = new StringBuilder();
-        error = runAmCommand(localSocketManager.getContext(), amCommandArray, stdout, stderr,
-            amSocketServerRunConfig.shouldCheckDisplayOverAppsPermission());
+        int[] exitCodeHolder = new int[]{0};
+        CURRENT_AM_EXIT_CODE.set(exitCodeHolder);
+        try {
+            error = runAmCommand(localSocketManager.getContext(), amCommandArray, stdout, stderr,
+                amSocketServerRunConfig.shouldCheckDisplayOverAppsPermission());
+        } finally {
+            CURRENT_AM_EXIT_CODE.remove();
+        }
         if (error != null) {
             sendResultToClient(localSocketManager, clientSocket, 1, stdout.toString(),
                 !stderr.toString().isEmpty() ? stderr + "\n\n" + error : error.toString());
             return;
         }
 
-        sendResultToClient(localSocketManager, clientSocket, 0, stdout.toString(), stderr.toString());
+        sendResultToClient(localSocketManager, clientSocket, exitCodeHolder[0], stdout.toString(), stderr.toString());
     }
 
     /**
@@ -143,9 +152,9 @@ public class AmSocketServer {
         StringBuilder result = new StringBuilder();
         result.append(sanitizeExitCode(clientSocket, exitCode));
         result.append('\0');
-        result.append(stdout != null ? stdout : "");
+        result.append(stdout != null ? stdout.replace('\0', '\uFFFD') : "");
         result.append('\0');
-        result.append(stderr != null ? stderr : "");
+        result.append(stderr != null ? stderr.replace('\0', '\uFFFD') : "");
 
         // Send result to client and close output stream
         Error error = clientSocket.sendDataToOutputStream(result.toString(), true);
@@ -214,28 +223,44 @@ public class AmSocketServer {
                                      String[] amCommandArray,
                                      @NonNull StringBuilder stdout, @NonNull StringBuilder stderr,
                                      boolean checkDisplayOverAppsPermission) {
+        return runAmCommand(context, amCommandArray, stdout, stderr,
+            checkDisplayOverAppsPermission, CURRENT_AM_EXIT_CODE.get());
+    }
+
+    static Error runAmCommand(@NonNull Context context,
+                              String[] amCommandArray,
+                              @NonNull StringBuilder stdout, @NonNull StringBuilder stderr,
+                              boolean checkDisplayOverAppsPermission,
+                              @Nullable int[] exitCodeOut) {
         try (ByteArrayOutputStream stdoutByteStream = new ByteArrayOutputStream();
-             PrintStream stdoutPrintStream = new PrintStream(stdoutByteStream);
+             PrintStream stdoutPrintStream = new PrintStream(stdoutByteStream, false, StandardCharsets.UTF_8);
              ByteArrayOutputStream stderrByteStream = new ByteArrayOutputStream();
-             PrintStream stderrPrintStream = new PrintStream(stderrByteStream)) {
+             PrintStream stderrPrintStream = new PrintStream(stderrByteStream, false, StandardCharsets.UTF_8)) {
+            try {
+                if (checkDisplayOverAppsPermission && amCommandArray != null && amCommandArray.length >= 1 &&
+                    (amCommandArray[0].equals("start") || amCommandArray[0].equals("startservice")) &&
+                    !PermissionUtils.validateDisplayOverOtherAppsPermissionForPostAndroid10(context, true)) {
+                    throw new IllegalStateException(context.getString(R.string.error_display_over_other_apps_permission_not_granted,
+                        PackageUtils.getAppNameForPackage(context)));
+                }
 
-            if (checkDisplayOverAppsPermission && amCommandArray.length >= 1 &&
-                (amCommandArray[0].equals("start") || amCommandArray[0].equals("startservice")) &&
-                !PermissionUtils.validateDisplayOverOtherAppsPermissionForPostAndroid10(context, true)) {
-                throw new IllegalStateException(context.getString(R.string.error_display_over_other_apps_permission_not_granted,
-                    PackageUtils.getAppNameForPackage(context)));
+                int exitCode = new Am(stdoutPrintStream, stderrPrintStream, (Application) context.getApplicationContext()).run(amCommandArray);
+                if (exitCodeOut != null && exitCodeOut.length > 0) {
+                    exitCodeOut[0] = exitCode;
+                }
+            } finally {
+                // Set stdout to value set by am command in stdoutPrintStream
+                stdoutPrintStream.flush();
+                stdout.append(stdoutByteStream.toString(StandardCharsets.UTF_8));
+
+                // Set stderr to value set by am command in stderrPrintStream
+                stderrPrintStream.flush();
+                stderr.append(stderrByteStream.toString(StandardCharsets.UTF_8));
             }
-
-            new Am(stdoutPrintStream, stderrPrintStream, (Application) context.getApplicationContext()).run(amCommandArray);
-
-            // Set stdout to value set by am command in stdoutPrintStream
-            stdoutPrintStream.flush();
-            stdout.append(stdoutByteStream.toString(StandardCharsets.UTF_8.name()));
-
-            // Set stderr to value set by am command in stderrPrintStream
-            stderrPrintStream.flush();
-            stderr.append(stderrByteStream.toString(StandardCharsets.UTF_8.name()));
         } catch (Exception e) {
+            if (exitCodeOut != null && exitCodeOut.length > 0) {
+                exitCodeOut[0] = 1;
+            }
             return AmSocketServerErrno.ERRNO_RUN_AM_COMMAND_FAILED_WITH_EXCEPTION.getError(e, Arrays.toString(amCommandArray), e.getMessage());
         }
 

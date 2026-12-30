@@ -17,8 +17,12 @@ public class ResultData implements Serializable {
 
     /** The stdout of command. */
     public final StringBuilder stdout = new StringBuilder();
+    /** Exact original stdout length when streaming output was capped, or {@code null} if uncapped. */
+    public Long stdoutOriginalLength;
     /** The stderr of command. */
     public final StringBuilder stderr = new StringBuilder();
+    /** Exact original stderr length when streaming output was capped, or {@code null} if uncapped. */
+    public Long stderrOriginalLength;
     /** The exit code of command. */
     public Integer exitCode;
 
@@ -32,6 +36,11 @@ public class ResultData implements Serializable {
 
     public void clearStdout() {
         stdout.setLength(0);
+        stdoutOriginalLength = null;
+    }
+
+    public long getStdoutOriginalLength() {
+        return stdoutOriginalLength != null ? Math.max(stdoutOriginalLength, stdout.length()) : stdout.length();
     }
 
     public StringBuilder prependStdout(String message) {
@@ -53,6 +62,11 @@ public class ResultData implements Serializable {
 
     public void clearStderr() {
         stderr.setLength(0);
+        stderrOriginalLength = null;
+    }
+
+    public long getStderrOriginalLength() {
+        return stderrOriginalLength != null ? Math.max(stderrOriginalLength, stderr.length()) : stderr.length();
     }
 
     public StringBuilder prependStderr(String message) {
@@ -97,15 +111,16 @@ public class ResultData implements Serializable {
 
     public synchronized boolean setStateFailed(String type, int code, String message, List<Throwable> throwablesList) {
         if (errorsList == null)
-            errorsList =  new ArrayList<>();
+            errorsList = new ArrayList<>();
 
         Error error = new Error();
+        boolean failed = error.setStateFailed(type, code, message, throwablesList);
         errorsList.add(error);
 
-        return error.setStateFailed(type, code, message, throwablesList);
+        return failed;
     }
 
-    public boolean isStateFailed() {
+    public synchronized boolean isStateFailed() {
         if (errorsList != null) {
             for (Error error : errorsList)
                 if (error.isStateFailed())
@@ -115,8 +130,8 @@ public class ResultData implements Serializable {
         return false;
     }
 
-    public int getErrCode() {
-        if (errorsList != null && errorsList.size() > 0)
+    public synchronized int getErrCode() {
+        if (errorsList != null && !errorsList.isEmpty())
             return errorsList.get(errorsList.size() - 1).getCode();
         else
             return Errno.ERRNO_SUCCESS.getCode();
@@ -177,12 +192,14 @@ public class ResultData implements Serializable {
 
         StringBuilder logString = new StringBuilder();
 
-        if (resultData.errorsList != null) {
-            for (Error error : resultData.errorsList) {
-                if (error.isStateFailed()) {
-                    if (!logString.toString().isEmpty())
-                        logString.append("\n");
-                    logString.append(Error.getErrorLogString(error));
+        synchronized (resultData) {
+            if (resultData.errorsList != null) {
+                for (Error error : resultData.errorsList) {
+                    if (error.isStateFailed()) {
+                        if (logString.length() > 0)
+                            logString.append("\n");
+                        logString.append(Error.getErrorLogString(error));
+                    }
                 }
             }
         }
@@ -224,12 +241,14 @@ public class ResultData implements Serializable {
 
         StringBuilder markdownString = new StringBuilder();
 
-        if (resultData.errorsList != null) {
-            for (Error error : resultData.errorsList) {
-                if (error.isStateFailed()) {
-                    if (!markdownString.toString().isEmpty())
-                        markdownString.append("\n");
-                    markdownString.append(Error.getErrorMarkdownString(error));
+        synchronized (resultData) {
+            if (resultData.errorsList != null) {
+                for (Error error : resultData.errorsList) {
+                    if (error.isStateFailed()) {
+                        if (markdownString.length() > 0)
+                            markdownString.append("\n");
+                        markdownString.append(Error.getErrorMarkdownString(error));
+                    }
                 }
             }
         }
@@ -242,12 +261,14 @@ public class ResultData implements Serializable {
 
         StringBuilder minimalString = new StringBuilder();
 
-        if (resultData.errorsList != null) {
-            for (Error error : resultData.errorsList) {
-                if (error.isStateFailed()) {
-                    if (!minimalString.toString().isEmpty())
-                        minimalString.append("\n");
-                    minimalString.append(Error.getMinimalErrorString(error));
+        synchronized (resultData) {
+            if (resultData.errorsList != null) {
+                for (Error error : resultData.errorsList) {
+                    if (error.isStateFailed()) {
+                        if (minimalString.length() > 0)
+                            minimalString.append("\n");
+                        minimalString.append(Error.getMinimalErrorString(error));
+                    }
                 }
             }
         }
