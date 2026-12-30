@@ -105,12 +105,16 @@ public class LocalSocketRunConfig implements Serializable {
     public LocalSocketRunConfig(@NonNull String title, @NonNull String path, @NonNull ILocalSocketManager localSocketManagerClient) {
         mTitle = title;
         mLocalSocketManagerClient = localSocketManagerClient;
-        mAbstractNamespaceSocket = path.getBytes(StandardCharsets.UTF_8)[0] == 0;
-
-        if (mAbstractNamespaceSocket)
+        if (path == null || path.isEmpty()) {
+            mAbstractNamespaceSocket = false;
             mPath = path;
-        else
-            mPath = FileUtils.getCanonicalPath(path, null);
+        } else {
+            mAbstractNamespaceSocket = path.getBytes(StandardCharsets.UTF_8)[0] == 0;
+            if (mAbstractNamespaceSocket || !path.startsWith("/"))
+                mPath = path;
+            else
+                mPath = FileUtils.getCanonicalPath(path, null);
+        }
     }
 
 

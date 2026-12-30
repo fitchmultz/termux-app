@@ -12,6 +12,7 @@
 #include <memory>
 #include <mutex>
 #include <new>
+#include <poll.h>
 #include <string>
 #include <unistd.h>
 #include <vector>
@@ -288,6 +289,7 @@ string get_process_cmdline(const pid_t pid) {
         cmdline.reserve(256);
         while ((len = fread(buf, 1, sizeof(buf), fp.get())) > 0) {
             cmdline.append(buf, len);
+            if (len < sizeof(buf)) break;
         }
     }
 
@@ -451,6 +453,12 @@ jobject getJniResult(JNIEnv *env, jstring title, const int retvalParam, const in
     return getJniResult(env, title, retvalParam, errnoParam, errmsgPrefixParam + ": " + string(strerror(errnoParam)), 0);
 }
 
+static jobject getJniErrnoResult(JNIEnv *env, jstring title, const int retvalParam, const int errnoParam,
+                                 const string& errmsgPrefixParam, const int intDataParam) {
+    return getJniResult(env, title, retvalParam, errnoParam,
+                        errmsgPrefixParam + ": " + string(strerror(errnoParam)), intDataParam);
+}
+
 jobject getJniResult(JNIEnv *env, jstring title, const int intDataParam) {
     return getJniResult(env, title, 0, 0, "", intDataParam);
 }
@@ -473,6 +481,75 @@ struct ScopedFd {
         return out;
     }
 };
+
+struct ScopedUnlink {
+    const char *path = nullptr;
+    ScopedUnlink() = default;
+    ~ScopedUnlink() {
+        if (path != nullptr) unlink(path);
+    }
+    ScopedUnlink(const ScopedUnlink&) = delete;
+    ScopedUnlink& operator=(const ScopedUnlink&) = delete;
+    void arm(const char *socketPath) noexcept {
+        path = socketPath;
+    }
+    void release() noexcept {
+        path = nullptr;
+    }
+};
+
+static std::string format_socket_path(const char *path, size_t len, bool isAbstract) {
+    std::string out;
+    out.reserve(len + (isAbstract ? 1u : 0u));
+    size_t start = 0;
+    if (isAbstract) {
+        out.push_back('@');
+        start = 1;
+    }
+    for (size_t i = start; i < len; ++i) {
+        if (path[i] == '\0') {
+            out.append("\\0");
+        } else {
+            out.push_back(path[i]);
+        }
+    }
+    return out;
+}
+
+enum class DeadlineWaitStatus {
+    Ready,
+    Timeout,
+    ClockFailed,
+    PollError,
+};
+
+static DeadlineWaitStatus wait_until_deadline(int fd, short events, int64_t deadline, int *outErrno) {
+    struct timespec now = {};
+    while (true) {
+        if (clock_gettime(CLOCK_REALTIME, &now) == -1) {
+            return DeadlineWaitStatus::ClockFailed;
+        }
+        int64_t nowMs = timespec_to_milliseconds(&now);
+        if (nowMs >= deadline) {
+            return DeadlineWaitStatus::Timeout;
+        }
+
+        uint64_t remaining = static_cast<uint64_t>(deadline) - static_cast<uint64_t>(nowMs);
+        int timeoutMs = remaining > static_cast<uint64_t>(INT_MAX) ? INT_MAX : static_cast<int>(remaining);
+        struct pollfd pfd = {};
+        pfd.fd = fd;
+        pfd.events = events;
+        int ret = poll(&pfd, 1, timeoutMs);
+        if (ret > 0) {
+            return DeadlineWaitStatus::Ready;
+        }
+        if (ret == -1) {
+            if (errno == EINTR) continue;
+            *outErrno = errno;
+            return DeadlineWaitStatus::PollError;
+        }
+    }
+}
 
 static jobject throw_native_exception(JNIEnv *env, const char *className, const char *message) noexcept {
     if (!env->ExceptionCheck()) {
@@ -516,10 +593,16 @@ Java_com_termux_shared_net_socket_local_LocalSocketManager_createServerSocketNat
         return getJniResult(env, logTitle, -1, "createServerSocketNative(): Path passed is null");
     }
 
-    // On Linux, sun_path is 108 bytes (UNIX_PATH_MAX) in size
+    // On Linux, sun_path is 108 bytes (UNIX_PATH_MAX): abstract sockets may use all 108 bytes,
+    // while filesystem paths reserve 1 byte for the terminating NUL (max 107 bytes).
+    constexpr size_t kSunPathSize = sizeof(static_cast<struct sockaddr_un *>(nullptr)->sun_path);
     jsize chars = env->GetArrayLength(pathArray);
     if (checkJniException(env)) return NULL;
-    if (chars < 0 || chars >= 108 || static_cast<size_t>(chars) >= sizeof(struct sockaddr_un) - offsetof(struct sockaddr_un, sun_path)) {
+    if (chars <= 0) {
+        return getJniResult(env, logTitle, -1, "createServerSocketNative(): Path passed is empty");
+    }
+    const size_t pathLen = static_cast<size_t>(chars);
+    if (pathLen > kSunPathSize) {
         return getJniResult(env, logTitle, -1, "createServerSocketNative(): Path passed is too long");
     }
 
@@ -529,14 +612,33 @@ Java_com_termux_shared_net_socket_local_LocalSocketManager_createServerSocketNat
         return getJniResult(env, logTitle, -1, "createServerSocketNative(): Path passed is null");
     }
 
+    const bool isAbstract = (path.get()[0] == '\0');
+    if (!isAbstract) {
+        if (pathLen >= kSunPathSize) {
+            path.reset();
+            if (checkJniException(env)) return NULL;
+            return getJniResult(env, logTitle, -1, "createServerSocketNative(): Path passed is too long");
+        }
+        if (memchr(path.get(), '\0', pathLen) != nullptr) {
+            path.reset();
+            if (checkJniException(env)) return NULL;
+            return getJniResult(env, logTitle, -1, "createServerSocketNative(): Path contains embedded NUL byte");
+        }
+    }
+
     struct sockaddr_un adr = {};
     adr.sun_family = AF_UNIX;
-    if (chars > 0) {
-        memcpy(&adr.sun_path, path.get(), static_cast<size_t>(chars));
-    }
+    memcpy(&adr.sun_path, path.get(), pathLen);
 
     path.reset();
     if (checkJniException(env)) return NULL;
+
+    const string displayPath = format_socket_path(adr.sun_path, pathLen, isAbstract);
+    const socklen_t addrlen = static_cast<socklen_t>(
+        offsetof(struct sockaddr_un, sun_path) + pathLen + (isAbstract ? 0u : 1u));
+
+    // Unlink newly bound filesystem socket path if listen() or JniResult allocation fails.
+    ScopedUnlink boundPath;
 
     // Create server socket with SOCK_CLOEXEC (fallback fcntl(FD_CLOEXEC)).
     ScopedFd ownedFd(create_unix_stream_socket());
@@ -545,23 +647,29 @@ Java_com_termux_shared_net_socket_local_LocalSocketManager_createServerSocketNat
         return getJniResult(env, logTitle, -1, errno, "createServerSocketNative(): Create local socket failed");
     }
 
-    // Bind path to server socket
-    if (::bind(fd, reinterpret_cast<struct sockaddr*>(&adr), sizeof(adr)) == -1) {
+    // Bind exact address length to server socket
+    if (::bind(fd, reinterpret_cast<struct sockaddr*>(&adr), addrlen) == -1) {
         int errnoBackup = errno;
         return getJniResult(env, logTitle, -1, errnoBackup,
-                            "createServerSocketNative(): Bind to local socket at path \"" + string(adr.sun_path) + "\" with fd " + to_string(fd) + " failed");
+                            "createServerSocketNative(): Bind to local socket at path \"" + displayPath + "\" with fd " + to_string(fd) + " failed");
+    }
+    if (!isAbstract) {
+        boundPath.arm(adr.sun_path);
     }
 
     // Start listening for client sockets on server socket
     if (listen(fd, backlog) == -1) {
         int errnoBackup = errno;
         return getJniResult(env, logTitle, -1, errnoBackup,
-                            "createServerSocketNative(): Listen on local socket at path \"" + string(adr.sun_path) + "\" with fd " + to_string(fd) + " failed");
+                            "createServerSocketNative(): Listen on local socket at path \"" + displayPath + "\" with fd " + to_string(fd) + " failed");
     }
 
     // Return success and server socket fd in JniResult.intData field
     jobject result = getJniResult(env, logTitle, fd);
-    if (result) ownedFd.release();
+    if (result) {
+        ownedFd.release();
+        boundPath.release();
+    }
     return result;
 } catch (...) {
     return handle_jni_cpp_exception(env);
@@ -653,20 +761,27 @@ Java_com_termux_shared_net_socket_local_LocalSocketManager_readNative(JNIEnv *en
         return getJniResult(env, logTitle, -1, "readNative(): data passed is null");
     }
 
-    struct timespec time = {};
     jbyte* current = data.get() + offset;
     int bytesRead = 0;
     while (bytesRead < bytes) {
         if (deadline > 0) {
-            if (clock_gettime(CLOCK_REALTIME, &time) != -1) {
-                // If current time is greater than the time defined in deadline
-                if (timespec_to_milliseconds(&time) > deadline) {
-                    data.reset();
-                    if (checkJniException(env)) return NULL;
-                    return getJniResult(env, logTitle, -1,
-                                        "readNative(): Deadline \"" + to_string(deadline) + "\" timeout");
-                }
-            } else {
+            int pollErrno = 0;
+            DeadlineWaitStatus status = wait_until_deadline(fd, POLLIN, deadline, &pollErrno);
+            if (status == DeadlineWaitStatus::Timeout) {
+                data.reset();
+                if (checkJniException(env)) return NULL;
+                return getJniResult(env, logTitle, -1, 0,
+                                    "readNative(): Deadline \"" + to_string(deadline) + "\" timeout",
+                                    bytesRead);
+            }
+            if (status == DeadlineWaitStatus::PollError) {
+                data.reset();
+                if (checkJniException(env)) return NULL;
+                return getJniErrnoResult(env, logTitle, -1, pollErrno,
+                                         "readNative(): Failed to poll on fd " + to_string(fd),
+                                         bytesRead);
+            }
+            if (status == DeadlineWaitStatus::ClockFailed) {
                 log_warn(get_title_and_message(env, logTitle,
                                                "readNative(): Deadline \"" + to_string(deadline) +
                                                "\" timeout will not work since failed to get current time"));
@@ -680,7 +795,9 @@ Java_com_termux_shared_net_socket_local_LocalSocketManager_readNative(JNIEnv *en
             int errnoBackup = errno;
             data.reset();
             if (checkJniException(env)) return NULL;
-            return getJniResult(env, logTitle, -1, errnoBackup, "readNative(): Failed to read on fd " + to_string(fd));
+            return getJniErrnoResult(env, logTitle, -1, errnoBackup,
+                                     "readNative(): Failed to read on fd " + to_string(fd),
+                                     bytesRead);
         }
         // EOF, peer closed writing end
         if (ret == 0) {
@@ -728,40 +845,58 @@ Java_com_termux_shared_net_socket_local_LocalSocketManager_sendNative(JNIEnv *en
         return getJniResult(env, logTitle, -1, "sendNative(): data passed is null");
     }
 
-    struct timespec time = {};
     jbyte* current = data.get() + offset;
+    int bytesSent = 0;
     while (bytes > 0) {
+        bool deadlinePolled = false;
         if (deadline > 0) {
-            if (clock_gettime(CLOCK_REALTIME, &time) != -1) {
-                // If current time is greater than the time defined in deadline
-                if (timespec_to_milliseconds(&time) > deadline) {
-                    data.reset();
-                    if (checkJniException(env)) return NULL;
-                    return getJniResult(env, logTitle, -1,
-                                        "sendNative(): Deadline \"" + to_string(deadline) + "\" timeout");
-                }
-            } else {
+            int pollErrno = 0;
+            DeadlineWaitStatus status = wait_until_deadline(fd, POLLOUT, deadline, &pollErrno);
+            if (status == DeadlineWaitStatus::Timeout) {
+                data.reset();
+                if (checkJniException(env)) return NULL;
+                return getJniResult(env, logTitle, -1, 0,
+                                    "sendNative(): Deadline \"" + to_string(deadline) + "\" timeout",
+                                    bytesSent);
+            }
+            if (status == DeadlineWaitStatus::PollError) {
+                data.reset();
+                if (checkJniException(env)) return NULL;
+                return getJniErrnoResult(env, logTitle, -1, pollErrno,
+                                         "sendNative(): Failed to poll on fd " + to_string(fd),
+                                         bytesSent);
+            }
+            if (status == DeadlineWaitStatus::ClockFailed) {
                 log_warn(get_title_and_message(env, logTitle,
                                                "sendNative(): Deadline \"" + to_string(deadline) +
                                                "\" timeout will not work since failed to get current time"));
+            } else {
+                deadlinePolled = true;
             }
         }
 
-        // Send data to socket
-        ssize_t ret = send(fd, current, static_cast<size_t>(bytes), MSG_NOSIGNAL);
+        // Send data to socket; avoid blocking past the polled window when a deadline is active.
+        int sendFlags = MSG_NOSIGNAL | (deadlinePolled ? MSG_DONTWAIT : 0);
+        ssize_t ret = send(fd, current, static_cast<size_t>(bytes), sendFlags);
         if (ret == -1) {
             if (errno == EINTR) continue;
+            if (deadlinePolled && (errno == EAGAIN || errno == EWOULDBLOCK)) continue;
             int errnoBackup = errno;
             data.reset();
             if (checkJniException(env)) return NULL;
-            return getJniResult(env, logTitle, -1, errnoBackup, "sendNative(): Failed to send on fd " + to_string(fd));
+            return getJniErrnoResult(env, logTitle, -1, errnoBackup,
+                                     "sendNative(): Failed to send on fd " + to_string(fd),
+                                     bytesSent);
         }
         if (ret == 0) {
             data.reset();
             if (checkJniException(env)) return NULL;
-            return getJniResult(env, logTitle, -1, EPIPE, "sendNative(): Failed to send on fd " + to_string(fd));
+            return getJniErrnoResult(env, logTitle, -1, EPIPE,
+                                     "sendNative(): Failed to send on fd " + to_string(fd),
+                                     bytesSent);
         }
 
+        bytesSent += static_cast<int>(ret);
         bytes -= static_cast<jint>(ret);
         current += ret;
     }
@@ -769,8 +904,8 @@ Java_com_termux_shared_net_socket_local_LocalSocketManager_sendNative(JNIEnv *en
     data.reset();
     if (checkJniException(env)) return NULL;
 
-    // Return success
-    return getJniResult(env, logTitle);
+    // Return success and bytes sent in JniResult.intData field
+    return getJniResult(env, logTitle, bytesSent);
 } catch (...) {
     return handle_jni_cpp_exception(env);
 }

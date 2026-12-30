@@ -30,8 +30,19 @@ public class UriUtils {
         if (uri == null) return null;
         String path = uri.getPath();
         if (DataUtils.isNullOrEmpty(path)) return null;
+        StringBuilder fullPath = new StringBuilder(path);
+        String scheme = uri.getScheme();
+        if (scheme == null || UriScheme.SCHEME_FILE.equalsIgnoreCase(scheme)) {
+            String query = uri.getQuery();
+            if (query != null) {
+                fullPath.append('?').append(query);
+            }
+        }
         String fragment = uri.getFragment();
-        return path + (DataUtils.isNullOrEmpty(fragment) ? "" : "#" + fragment);
+        if (fragment != null) {
+            fullPath.append('#').append(fragment);
+        }
+        return fullPath.toString();
     }
 
     /**
@@ -58,13 +69,14 @@ public class UriUtils {
     }
 
     /**
-     * Get {@link UriScheme#SCHEME_FILE} {@link Uri} for path.
+     * Get {@link UriScheme#SCHEME_FILE} {@link Uri} for path with an explicit empty authority
+     * (RFC 8089 {@code file:///...}).
      *
      * @param path The path for the {@link Uri}.
      * @return Returns the {@link Uri}.
      */
     public static Uri getFileUri(@NonNull String path) {
-        return new Uri.Builder().scheme(UriScheme.SCHEME_FILE).path(path).build();
+        return new Uri.Builder().scheme(UriScheme.SCHEME_FILE).authority("").path(path).build();
     }
 
     /**
@@ -79,23 +91,26 @@ public class UriUtils {
     }
 
     /**
-     * Get {@link UriScheme#SCHEME_CONTENT} {@link Uri} for path.
+     * Content URIs require a provider authority; call {@link #getContentUri(String, String)}.
      *
      * @param path The path for the {@link Uri}.
-     * @return Returns the {@link Uri}.
+     * @return Never returns; always throws {@link IllegalArgumentException}.
      */
     public static Uri getContentUri(@NonNull String path) {
-        return new Uri.Builder().scheme(UriScheme.SCHEME_CONTENT).path(path).build();
+        throw new IllegalArgumentException("Content URI requires a non-empty authority; use getContentUri(authority, path)");
     }
 
     /**
      * Get {@link UriScheme#SCHEME_CONTENT} {@link Uri} for path.
      *
-     * @param authority The authority for the {@link Uri}.
+     * @param authority The non-empty authority for the {@link Uri}.
      * @param path The path for the {@link Uri}.
      * @return Returns the {@link Uri}.
      */
     public static Uri getContentUri(@NonNull String authority, @NonNull String path) {
+        if (DataUtils.isNullOrEmpty(authority)) {
+            throw new IllegalArgumentException("Content URI requires a non-empty authority");
+        }
         return new Uri.Builder().scheme(UriScheme.SCHEME_CONTENT).authority(authority).path(path).build();
     }
 

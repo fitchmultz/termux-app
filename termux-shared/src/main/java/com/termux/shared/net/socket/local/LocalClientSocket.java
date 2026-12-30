@@ -1,6 +1,7 @@
 package com.termux.shared.net.socket.local;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 
 import com.termux.shared.data.DataUtils;
 import com.termux.shared.errors.Error;
@@ -53,6 +54,9 @@ public class LocalClientSocket implements Closeable {
     /** The {@link InputStream} implementation for the {@link LocalClientSocket}. */
     @NonNull protected final SocketInputStream mInputStream;
 
+    /** Persistent UTF-8 {@link InputStreamReader} shared across non-closing reads. */
+    private InputStreamReader mInputStreamReader;
+
     /**
      * Create an new instance of {@link LocalClientSocket}.
      *
@@ -99,11 +103,13 @@ public class LocalClientSocket implements Closeable {
 
     @Override
     public synchronized void close() throws IOException {
+        mInputStream.close();
+        mInputStreamReader = null;
+        mOutputStream.close();
         if (mFD < 0) return;
         // Linux releases the descriptor even if close reports an I/O error. Never retry its number.
         int fd = mFD;
         mFD = -1;
-        mOutputStream.close();
         if (mInFlight != 0) {
             // Wake blocked I/O, but keep the number reserved until the last JNI call returns.
             JniResult shutdown = LocalSocketManager.shutdownSocket(mLogTitle, fd);
@@ -170,6 +176,9 @@ public class LocalClientSocket implements Closeable {
             endIO(fd);
         }
         if (result == null || result.retval != 0) {
+            if (result != null && result.intData > 0) {
+                bytesRead.value = result.intData;
+            }
             return LocalSocketErrno.ERRNO_READ_DATA_FROM_CLIENT_SOCKET_FAILED.getError(
                 mLocalSocketRunConfig.getTitle(), JniResult.getErrorString(result));
         }
@@ -194,15 +203,33 @@ public class LocalClientSocket implements Closeable {
      * error {@link String}, otherwise {@code null}.
      */
     public Error send(@NonNull byte[] data) {
-        return send(data, 0, data.length);
+        return send(data, 0, data.length, null);
+    }
+
+    /**
+     * Attempts to send data buffer to the file descriptor and records how many bytes were sent
+     * (including partial progress on timeout or error) in {@code bytesSent} when non-null.
+     *
+     * @param data The data buffer containing bytes to send.
+     * @param bytesSent Optional holder updated with the number of bytes sent.
+     * @return Returns the {@code error} if sending was not successful, otherwise {@code null}.
+     */
+    public Error send(@NonNull byte[] data, @Nullable MutableInt bytesSent) {
+        return send(data, 0, data.length, bytesSent);
     }
 
     private long deadline() {
-        long deadline = mLocalSocketRunConfig.getDeadline();
-        return deadline > 0 ? mCreationTime + deadline : 0;
+        long rem = mLocalSocketRunConfig.getDeadline();
+        if (rem <= 0) return 0;
+        return rem > Long.MAX_VALUE - mCreationTime ? Long.MAX_VALUE : mCreationTime + rem;
     }
 
     private Error send(byte[] data, int offset, int length) {
+        return send(data, offset, length, null);
+    }
+
+    private Error send(byte[] data, int offset, int length, @Nullable MutableInt bytesSent) {
+        if (bytesSent != null) bytesSent.value = 0;
         if (mOutputStream.isClosed()) {
             return LocalSocketErrno.ERRNO_SEND_DATA_TO_CLIENT_SOCKET_FAILED.getError(
                 mLocalSocketRunConfig.getTitle(), "Output stream is closed");
@@ -221,10 +248,16 @@ public class LocalClientSocket implements Closeable {
             endIO(fd);
         }
         if (result == null || result.retval != 0) {
+            if (bytesSent != null && result != null && result.intData > 0) {
+                bytesSent.value = result.intData;
+            }
             return LocalSocketErrno.ERRNO_SEND_DATA_TO_CLIENT_SOCKET_FAILED.getError(
                 mLocalSocketRunConfig.getTitle(), JniResult.getErrorString(result));
         }
 
+        if (bytesSent != null) {
+            bytesSent.value = result.intData;
+        }
         return null;
     }
 
@@ -348,7 +381,8 @@ public class LocalClientSocket implements Closeable {
                 mLocalSocketRunConfig.getTitle());
         }
 
-        if (checkDeadline && mLocalSocketRunConfig.getDeadline() > 0 && System.currentTimeMillis() > (mCreationTime + mLocalSocketRunConfig.getDeadline())) {
+        long deadline = deadline();
+        if (checkDeadline && deadline > 0 && System.currentTimeMillis() > deadline) {
             return null;
         }
 
@@ -429,8 +463,11 @@ public class LocalClientSocket implements Closeable {
 
     /** Get {@link InputStreamReader} for {@link #mInputStream} for the client socket. The stream will automatically close when client socket is closed. */
     @NonNull
-    public InputStreamReader getInputStreamReader() {
-        return new InputStreamReader(getInputStream());
+    public synchronized InputStreamReader getInputStreamReader() {
+        if (mInputStreamReader == null) {
+            mInputStreamReader = new InputStreamReader(getInputStream(), StandardCharsets.UTF_8);
+        }
+        return mInputStreamReader;
     }
 
 
@@ -483,15 +520,22 @@ public class LocalClientSocket implements Closeable {
     /** The {@link InputStream} implementation for the {@link LocalClientSocket}. */
     protected class SocketInputStream extends InputStream {
         private final byte[] mBytes = new byte[1];
+        private volatile boolean mClosed;
 
         @Override
         public int read() throws IOException {
+            if (mClosed) {
+                throw new IOException("Stream closed");
+            }
             return read(mBytes, 0, 1) < 0 ? -1 : mBytes[0] & 0xff;
         }
 
         @Override
         public int read(byte[] bytes, int offset, int length) throws IOException {
             Objects.checkFromIndexSize(offset, length, bytes.length);
+            if (mClosed) {
+                throw new IOException("Stream closed");
+            }
             if (length == 0) return 0;
 
             // A peer may wait for our reply without closing its write end.
@@ -503,12 +547,24 @@ public class LocalClientSocket implements Closeable {
 
         @Override
         public int available() throws IOException {
+            if (mClosed) {
+                throw new IOException("Stream closed");
+            }
             MutableInt available = new MutableInt(0);
             Error error = LocalClientSocket.this.available(available);
             if (error != null) {
                 throw new IOException(error.getErrorMarkdownString());
             }
             return available.value;
+        }
+
+        boolean isClosed() {
+            return mClosed;
+        }
+
+        @Override
+        public void close() throws IOException {
+            mClosed = true;
         }
     }
 
