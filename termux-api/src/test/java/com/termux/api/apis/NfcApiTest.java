@@ -188,6 +188,67 @@ public class NfcApiTest {
         }
     }
 
+    @Test public void invalidRequestsFinishImmediatelyWithoutForegroundDispatch() throws Exception {
+        ShadowNfcAdapter adapter = enableNfc();
+        List<Intent> invalidRequests = List.of(
+            new Intent().putExtra("socket_output", "bad-mode").putExtra("mode", "erase"),
+            new Intent().putExtra("socket_output", "bad-read-param").putExtra("mode", "read").putExtra("param", "bogus"),
+            new Intent().putExtra("socket_output", "bad-write-param").putExtra("mode", "write").putExtra("param", "uri"),
+            new Intent().putExtra("socket_output", "missing-value").putExtra("mode", "write").putExtra("param", "text")
+        );
+        List<String[]> expectedErrors = List.of(
+            new String[]{"bad-mode", "Wrong Params", "Should be correct mode value"},
+            new String[]{"bad-read-param", "Wrong Params", "Should be correct param value"},
+            new String[]{"bad-write-param", "Wrong Params", "Should be text for TAG"},
+            new String[]{"missing-value", "exception", "Missing NFC text value"}
+        );
+
+        for (int i = 0; i < invalidRequests.size(); i++) {
+            try (var activity = activity(invalidRequests.get(i))) {
+                assertTrue(activity.get().isFinishing());
+                assertNull(adapter.getEnabledActivity());
+                assertEquals(expectedErrors.get(i)[0], CommandIO.sockets.getLast());
+                JSONObject json = new JSONObject(CommandIO.outputs.getLast());
+                assertEquals(expectedErrors.get(i)[1], json.getString("error"));
+                assertEquals(expectedErrors.get(i)[2], json.getString("description"));
+            }
+        }
+    }
+
+    @Test public void invalidSingleTopNewIntentCancelsPreviousAndFinishesWithoutReenablingDispatch() throws Exception {
+        ShadowNfcAdapter adapter = enableNfc();
+        List<Intent> invalidRequests = List.of(
+            new Intent().putExtra("socket_output", "new-bad-mode").putExtra("mode", "unknown"),
+            new Intent().putExtra("socket_output", "new-bad-read").putExtra("mode", "read").putExtra("param", "invalid"),
+            new Intent().putExtra("socket_output", "new-bad-write").putExtra("mode", "write").putExtra("param", "other"),
+            new Intent().putExtra("socket_output", "new-missing-value").putExtra("mode", "write").putExtra("param", "text")
+        );
+
+        for (Intent invalid : invalidRequests) {
+            CommandIO.sockets.clear();
+            CommandIO.outputs.clear();
+            try (var activity = activity(readRequest("active-read"))) {
+                assertSame(activity.get(), adapter.getEnabledActivity());
+                activity.pause();
+                assertSame(activity.get(), adapter.getDisabledActivity());
+                adapter.setEnabled(true);
+                activity.newIntent(invalid);
+                assertTrue(activity.get().isFinishing());
+                assertEquals(List.of("active-read", invalid.getStringExtra("socket_output")), CommandIO.sockets);
+                assertEquals("Canceled", new JSONObject(CommandIO.outputs.getFirst()).getString("error"));
+                assertTrue(new JSONObject(CommandIO.outputs.getLast()).has("error"));
+
+                // Resuming a finishing activity must not re-enable foreground dispatch.
+                NfcHardware.adapter = Shadow.newInstanceOf(NfcAdapter.class);
+                ShadowNfcAdapter freshAdapter = shadowOf(NfcHardware.adapter);
+                freshAdapter.setEnabled(true);
+                activity.resume();
+                assertNull(freshAdapter.getEnabledActivity());
+                adapter = freshAdapter;
+            }
+        }
+    }
+
     @Test public void receiverWithoutExtrasStillLaunchesStatusActivity() {
         NfcAPI.onReceive(app, new Intent());
         assertEquals(NfcAPI.NfcActivity.class.getName(), shadowOf(app).getNextStartedActivity().getComponent().getClassName());

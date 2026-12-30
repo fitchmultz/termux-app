@@ -39,6 +39,10 @@ import java.io.FileOutputStream;
 import java.io.PrintWriter;
 import java.io.StringWriter;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.Assert.*;
@@ -103,40 +107,74 @@ public class NotificationAndClipboardHardeningTest {
         NotificationListAPI.NotificationService._this = null;
     }
 
-    // S23-1: shellEscape must escape \, ", $, and ` inside double quotes
-    @Test
-    public void shellEscapeNeutralizesShellMetacharacters() {
-        assertEquals("\"\\$(id)\"", NotificationAPI.shellEscape("$(id)").toString());
-        assertEquals("\"\\`id\\`\"", NotificationAPI.shellEscape("`id`").toString());
-        assertEquals("\"hello \\\"world\\\"\"", NotificationAPI.shellEscape("hello \"world\"").toString());
-        assertEquals("\"trailing\\\\\"", NotificationAPI.shellEscape("trailing\\").toString());
-        assertEquals("\"\\\\\\$HOME \\`uname\\` \\\"q\\\"\"",
-            NotificationAPI.shellEscape("\\$HOME `uname` \"q\"").toString());
+    private static String runPosixSh(String[] shArgs) throws Exception {
+        List<String> command = new ArrayList<>(shArgs.length + 1);
+        command.add("/bin/sh");
+        Collections.addAll(command, shArgs);
+        Process process = new ProcessBuilder(command).redirectErrorStream(true).start();
+        String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        assertTrue("/bin/sh command timed out", process.waitFor(10, TimeUnit.SECONDS));
+        assertEquals("Unexpected /bin/sh exit status, output: " + output, 0, process.exitValue());
+        return output;
     }
 
+    // S23-1: Keep reply text out of shell program by passing it via argv positional parameter
     @Test
-    public void notificationReplyEscapesCommandSubstitutionBeforeExecution() {
+    public void notificationReplyPassesReplyViaArgvForDoubleQuotedTemplate() throws Exception {
+        String template = "printf '%s|%s' \"$#\" \"$REPLY\"";
+        String hostileReply = "$(echo INJECTED) `echo BACKTICK` \"; echo SEMI; \" 'single' \\\\ $HOME";
         Intent options = new Intent()
-            .putExtra("id", "escape-test")
+            .putExtra("id", "quoted-reply-test")
             .putExtra("button_text_1", "Reply")
-            .putExtra("button_action_1", "say $REPLY");
+            .putExtra("button_action_1", template);
 
         Notification notification = NotificationAPI.buildNotification(app, options).first.build();
         Notification.Action replyAction = notification.actions[0];
         Intent replyIntent = new Intent(shadowOf(replyAction.actionIntent).getSavedIntent());
 
         Bundle results = new Bundle();
-        results.putCharSequence(replyAction.getRemoteInputs()[0].getResultKey(), "$(id) `whoami` \\\"");
+        results.putCharSequence(replyAction.getRemoteInputs()[0].getResultKey(), hostileReply);
         RemoteInput.addResultsToIntent(replyAction.getRemoteInputs(), replyIntent, results);
 
         NotificationAPI.onReceiveReplyToNotification(new TermuxApiReceiver(), app, replyIntent);
 
         Intent started = shadowOf(app).getNextStartedService();
         assertNotNull(started);
+        String[] args = started.getStringArrayExtra(TERMUX_SERVICE.EXTRA_ARGUMENTS);
         assertArrayEquals(
-            new String[]{"-c", "say \"\\$(id) \\`whoami\\` \\\\\\\"\""},
-            started.getStringArrayExtra(TERMUX_SERVICE.EXTRA_ARGUMENTS)
+            new String[]{"-c", "REPLY=$1; shift; " + template, "_", hostileReply},
+            args
         );
+        assertEquals("0|" + hostileReply, runPosixSh(args));
+    }
+
+    @Test
+    public void notificationReplyPassesReplyViaArgvForUnquotedTemplate() throws Exception {
+        String template = "printf '<%s>' $REPLY";
+        String hostileReply = "$(echo INJECTED) `echo BACKTICK` \";echo_semi;\"";
+        Intent options = new Intent()
+            .putExtra("id", "bare-reply-test")
+            .putExtra("button_text_1", "Reply")
+            .putExtra("button_action_1", template);
+
+        Notification notification = NotificationAPI.buildNotification(app, options).first.build();
+        Notification.Action replyAction = notification.actions[0];
+        Intent replyIntent = new Intent(shadowOf(replyAction.actionIntent).getSavedIntent());
+
+        Bundle results = new Bundle();
+        results.putCharSequence(replyAction.getRemoteInputs()[0].getResultKey(), hostileReply);
+        RemoteInput.addResultsToIntent(replyAction.getRemoteInputs(), replyIntent, results);
+
+        NotificationAPI.onReceiveReplyToNotification(new TermuxApiReceiver(), app, replyIntent);
+
+        Intent started = shadowOf(app).getNextStartedService();
+        assertNotNull(started);
+        String[] args = started.getStringArrayExtra(TERMUX_SERVICE.EXTRA_ARGUMENTS);
+        assertArrayEquals(
+            new String[]{"-c", "REPLY=$1; shift; " + template, "_", hostileReply},
+            args
+        );
+        assertEquals("<$(echo><INJECTED)><`echo><BACKTICK`><\";echo_semi;\">", runPosixSh(args));
     }
 
     // S23-2: Each notification reply button gets a unique PendingIntent identity + explicit FLAG_MUTABLE
@@ -203,7 +241,7 @@ public class NotificationAndClipboardHardeningTest {
         Intent executed = shadowOf(app).getNextStartedService();
         assertNotNull(executed);
         assertArrayEquals(
-            new String[]{"-c", "send-msg \"On my way\""},
+            new String[]{"-c", "REPLY=$1; shift; send-msg $REPLY", "_", "On my way"},
             executed.getStringArrayExtra(TERMUX_SERVICE.EXTRA_ARGUMENTS)
         );
 

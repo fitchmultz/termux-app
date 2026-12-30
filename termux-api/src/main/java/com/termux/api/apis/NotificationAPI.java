@@ -380,15 +380,6 @@ public class NotificationAPI {
         return null;
     }
 
-    static CharSequence shellEscape(CharSequence input) {
-        String escaped = input.toString()
-                .replace("\\", "\\\\")
-                .replace("\"", "\\\"")
-                .replace("$", "\\$")
-                .replace("`", "\\`");
-        return "\"" + escaped + "\"";
-    }
-
     public static void onReceiveReplyToNotification(TermuxApiReceiver termuxApiReceiver,
                                                     Context context, Intent intent) {
         Logger.logDebug(LOG_TAG, "onReceiveReplyToNotification");
@@ -400,13 +391,15 @@ public class NotificationAPI {
             action = intent.getStringExtra("action");
         }
 
-        if (action != null && reply != null)
-            action = action.replace("$REPLY", shellEscape(reply));
-
-        try {
-            createAction(context, action).send();
-        } catch (PendingIntent.CanceledException e) {
-            Logger.logError(LOG_TAG, "CanceledException when performing action: " + action);
+        if (action != null) {
+            try {
+                PendingIntent pendingAction = reply != null
+                        ? createAction(context, "REPLY=$1; shift; " + action, "_", reply.toString())
+                        : createAction(context, action);
+                pendingAction.send();
+            } catch (PendingIntent.CanceledException e) {
+                Logger.logError(LOG_TAG, "CanceledException when performing action: " + action);
+            }
         }
 
         String notificationId = intent.getStringExtra("id");
@@ -423,10 +416,14 @@ public class NotificationAPI {
         }
     }
 
-    static Intent createExecuteIntent(String action){
+    static Intent createExecuteIntent(String action, String... extraArguments) {
         ExecutionCommand executionCommand = new ExecutionCommand();
         executionCommand.executableUri = new Uri.Builder().scheme(TERMUX_SERVICE.URI_SCHEME_SERVICE_EXECUTE).path(BIN_SH).build();
-        executionCommand.arguments = new String[]{"-c", action};
+        String[] arguments = new String[2 + extraArguments.length];
+        arguments[0] = "-c";
+        arguments[1] = action;
+        System.arraycopy(extraArguments, 0, arguments, 2, extraArguments.length);
+        executionCommand.arguments = arguments;
         executionCommand.runner = ExecutionCommand.Runner.APP_SHELL.getName();
 
         // Create execution intent with the action TERMUX_SERVICE#ACTION_SERVICE_EXECUTE to be sent to the TERMUX_SERVICE
@@ -437,8 +434,8 @@ public class NotificationAPI {
         return executionIntent;
     }
 
-    static PendingIntent createAction(final Context context, String action){
-        Intent executeIntent = createExecuteIntent(action);
+    static PendingIntent createAction(final Context context, String action, String... extraArguments) {
+        Intent executeIntent = createExecuteIntent(action, extraArguments);
         // PendingIntent identity ignores extras, including the shell command.
         executeIntent.setIdentifier(UUID.randomUUID().toString());
         return PendingIntent.getService(context, 0, executeIntent, PendingIntent.FLAG_IMMUTABLE);

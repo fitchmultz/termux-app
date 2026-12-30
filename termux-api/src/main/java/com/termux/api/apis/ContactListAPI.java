@@ -14,10 +14,10 @@ import com.termux.api.util.ResultReturner;
 import com.termux.api.util.ResultReturner.ResultJsonWriter;
 import com.termux.shared.logger.Logger;
 
-import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.List;
+import java.util.LinkedHashSet;
 import java.util.Map;
+import java.util.Set;
 
 public class ContactListAPI {
 
@@ -37,7 +37,7 @@ public class ContactListAPI {
     static void listContacts(Context context, JsonWriter out) throws Exception {
         ContentResolver cr = context.getContentResolver();
 
-        Map<String, List<String>> contactIdToNumbersMap = new HashMap<>();
+        Map<String, Set<String>> contactIdToNumbersMap = new HashMap<>();
         String[] projection = {Phone.NUMBER, Phone.CONTACT_ID};
         String selection = Phone.CONTACT_ID + " IS NOT NULL AND " + Phone.NUMBER + " IS NOT NULL";
         try (Cursor phones = cr.query(Phone.CONTENT_URI, projection, selection, null, null)) {
@@ -48,10 +48,7 @@ public class ContactListAPI {
                     String number = phones.getString(phoneNumberIdx);
                     String contactId = phones.getString(phoneContactIdIdx);
                     if (contactId != null && number != null) {
-                        List<String> numbers = contactIdToNumbersMap.computeIfAbsent(contactId, k -> new ArrayList<>());
-                        if (!numbers.contains(number)) {
-                            numbers.add(number);
-                        }
+                        contactIdToNumbersMap.computeIfAbsent(contactId, k -> new LinkedHashSet<>()).add(number);
                     }
                 }
             }
@@ -65,7 +62,7 @@ public class ContactListAPI {
 
                 while (contactIdIdx >= 0 && cursor.moveToNext()) {
                     String contactId = cursor.getString(contactIdIdx);
-                    List<String> numbers = contactId != null ? contactIdToNumbersMap.get(contactId) : null;
+                    Set<String> numbers = contactId != null ? contactIdToNumbersMap.get(contactId) : null;
                     if (numbers != null) {
                         String contactName = cursor.getString(contactDisplayNameIdx);
                         for (String number : numbers) {

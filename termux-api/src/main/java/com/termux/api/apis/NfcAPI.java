@@ -53,7 +53,7 @@ public class NfcAPI {
             requestIntent = savedInstanceState == null ? getIntent()
                 : savedInstanceState.getParcelable(STATE_REQUEST, Intent.class);
             if (requestIntent == null) finish();
-            else if (isStatusRequest(requestIntent)) finishWithStatus();
+            else handleImmediateRequest();
         }
 
         @Override
@@ -103,7 +103,7 @@ public class NfcAPI {
                 }
                 setIntent(intent);
                 requestIntent = intent;
-                if (isStatusRequest(intent)) finishWithStatus();
+                handleImmediateRequest();
             }
         }
 
@@ -116,9 +116,45 @@ public class NfcAPI {
             super.onPause();
         }
 
+        private void handleImmediateRequest() {
+            if (isStatusRequest(requestIntent)) {
+                finishWithStatus();
+                return;
+            }
+            RequestError error = validateRequest(requestIntent);
+            if (error != null) {
+                finishWithError(error.error(), error.description());
+            }
+        }
+
         private static boolean isStatusRequest(Intent request) {
             String mode = request.getStringExtra("mode");
             return mode == null || mode.equals("noData");
+        }
+
+        @Nullable
+        private static RequestError validateRequest(Intent request) {
+            String mode = request.getStringExtra("mode");
+            if (mode == null || mode.equals("noData")) return null;
+            String param = request.getStringExtra("param");
+            return switch (mode) {
+                case "write" -> {
+                    if (!"text".equals(param)) {
+                        yield new RequestError("Wrong Params", "Should be text for TAG");
+                    }
+                    if (request.getStringExtra("value") == null) {
+                        yield new RequestError("exception", "Missing NFC text value");
+                    }
+                    yield null;
+                }
+                case "read" -> {
+                    if (param == null || "short".equals(param) || "noData".equals(param) || "full".equals(param)) {
+                        yield null;
+                    }
+                    yield new RequestError("Wrong Params", "Should be correct param value");
+                }
+                default -> new RequestError("Wrong Params", "Should be correct mode value");
+            };
         }
 
         private void finishWithStatus() {
@@ -137,33 +173,41 @@ public class NfcAPI {
             finish();
         }
 
+        private void finishWithError(String error, String description) {
+            Intent request = requestIntent;
+            requestIntent = null;
+            ResultReturner.returnData(this, request, new ResultReturner.ResultJsonWriter() {
+                @Override
+                public void writeJson(JsonWriter out) throws IOException {
+                    writeError(out, error, description);
+                }
+            });
+            finish();
+        }
+
         private void postResult(Intent request, Intent discovery) {
             ResultReturner.returnData(this, request, new ResultReturner.ResultJsonWriter() {
                 @Override
                 public void writeJson(JsonWriter out) throws IOException {
+                    RequestError error = validateRequest(request);
+                    if (error != null) {
+                        writeError(out, error.error(), error.description());
+                        return;
+                    }
+                    String mode = request.getStringExtra("mode");
                     String param = request.getStringExtra("param");
-                    switch (request.getStringExtra("mode")) {
-                        case "write" -> {
-                            if (!"text".equals(param)) {
-                                writeError(out, "Wrong Params", "Should be text for TAG");
-                                return;
-                            }
-                            try {
-                                writeNdefTag(discovery, request.getStringExtra("value"));
-                            } catch (IOException | FormatException | IllegalArgumentException | SecurityException e) {
-                                writeError(out, "exception", e.getMessage());
-                            }
+                    if ("write".equals(mode)) {
+                        try {
+                            writeNdefTag(discovery, request.getStringExtra("value"));
+                        } catch (IOException | FormatException | IllegalArgumentException | SecurityException e) {
+                            writeError(out, "exception", e.getMessage());
                         }
-                        case "read" -> {
-                            if (param == null || "short".equals(param) || "noData".equals(param)) {
-                                readNDEFTag(discovery, out);
-                            } else if ("full".equals(param)) {
-                                readFullNDEFTag(discovery, out);
-                            } else {
-                                writeError(out, "Wrong Params", "Should be correct param value");
-                            }
+                    } else if ("read".equals(mode)) {
+                        if ("full".equals(param)) {
+                            readFullNDEFTag(discovery, out);
+                        } else {
+                            readNDEFTag(discovery, out);
                         }
-                        default -> writeError(out, "Wrong Params", "Should be correct mode value");
                     }
                 }
             });
@@ -279,5 +323,7 @@ public class NfcAPI {
         }
 
         private record DecodedRecord(NdefRecord record, String payload) {}
+
+        private record RequestError(String error, String description) {}
     }
 }
