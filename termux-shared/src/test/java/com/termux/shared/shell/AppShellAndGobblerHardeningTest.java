@@ -99,8 +99,8 @@ public class AppShellAndGobblerHardeningTest {
     }
 
     @Test
-    public void appShellKillFallsBackToDestroyForciblyWhenPidIsNonPositive() throws Exception {
-        StubProcess fakeProcess = new StubProcess(true, -1L);
+    public void appShellKillUsesDestroyForciblyWithoutRawOsKillAndRespectsReapedState() throws Exception {
+        StubProcess fakeProcess = new StubProcess(false, 4242L);
         ExecutionCommand cmd = new ExecutionCommand(1, "/bin/true", null, null, "/",
             ExecutionCommand.Runner.APP_SHELL.getName(), false);
         var ctor = AppShell.class.getDeclaredConstructor(Process.class, ExecutionCommand.class, AppShell.AppShellClient.class);
@@ -109,17 +109,30 @@ public class AppShellAndGobblerHardeningTest {
 
         shell.kill();
 
-        assertTrue("Os.kill must never be called with pid <= 0", RecordingSignals.killedPids.isEmpty());
-        assertTrue("destroyForcibly() must be called when pid <= 0", fakeProcess.destroyedForcibly.get());
+        assertTrue("AppShell.kill() must never invoke raw Os.kill", RecordingSignals.killedPids.isEmpty());
+        assertTrue("AppShell.kill() must use Process.destroyForcibly()", fakeProcess.destroyedForcibly.get());
+
+        // Once mProcessReaped is true, kill() must not touch the process again.
+        StubProcess reapedProcess = new StubProcess(false, 4243L);
+        AppShell reapedShell = ctor.newInstance(reapedProcess, cmd, null);
+        var reapedField = AppShell.class.getDeclaredField("mProcessReaped");
+        reapedField.setAccessible(true);
+        reapedField.setBoolean(reapedShell, true);
+        reapedShell.kill();
+
+        assertTrue("Os.kill must not be called for reaped process", RecordingSignals.killedPids.isEmpty());
+        assertFalse("destroyForcibly() must not be called after mProcessReaped is true",
+            reapedProcess.destroyedForcibly.get());
     }
 
     // --- S16-2: AppShell.kill never signals already-reaped PID while gobblers block on grandchild pipe ---
 
     @Test
     public void killIfExecutingAfterChildReapedNeverSignalsRecycledPid() throws Exception {
-        // Direct child exits immediately after spawning a short-lived grandchild holding stdout open.
+        // Direct child exits immediately after spawning a grandchild that writes periodically to stdout
+        // so it dies immediately on SIGPIPE once AppShell closes stdout (no stray background process).
         ExecutionCommand command = new ExecutionCommand(2, "/bin/sh",
-            new String[]{"-c", "(sleep 2; printf 'done') & printf 'ready\\n'"},
+            new String[]{"-c", "(while printf 'x'; do sleep 0.05; done) & printf 'ready\\n'"},
             null, "/", ExecutionCommand.Runner.APP_SHELL.getName(), false);
         CountDownLatch exited = new CountDownLatch(1);
         Context context = contextWithStrings();
@@ -391,6 +404,76 @@ public class AppShellAndGobblerHardeningTest {
         gobbler.waitForSuspend();
         assertTrue(gobbler.isSuspended());
         assertEquals(Collections.singletonList("first"), new ArrayList<>(lines));
+
+        gobbler.resumeGobbling();
+        assertTrue(secondLineRead.await(5, TimeUnit.SECONDS));
+        gobbler.join(5000);
+        assertEquals(List.of("first", "second"), lines);
+    }
+
+    @Test
+    public void interruptingSuspendedGobblerNeverReadsWhileSuspendedAndWaitForSuspendPreservesInterrupt() throws Exception {
+        List<String> lines = Collections.synchronizedList(new ArrayList<>());
+        CountDownLatch secondLineRead = new CountDownLatch(1);
+        CountDownLatch allowFirstLine = new CountDownLatch(1);
+        AtomicReference<StreamGobbler> gobblerRef = new AtomicReference<>();
+
+        InputStream gatedStream = new ByteArrayInputStream("first\nsecond\n".getBytes(StandardCharsets.UTF_8)) {
+            private boolean gated = false;
+            @Override
+            public synchronized int read(byte[] b, int off, int len) {
+                if (!gated) {
+                    gated = true;
+                    try {
+                        allowFirstLine.await(5, TimeUnit.SECONDS);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
+                return super.read(b, off, len);
+            }
+        };
+
+        StreamGobbler gobbler = new StreamGobbler("suspend-interrupt",
+            gatedStream,
+            line -> {
+                lines.add(line);
+                if ("first".equals(line)) {
+                    gobblerRef.get().suspendGobbling();
+                } else if ("second".equals(line)) {
+                    secondLineRead.countDown();
+                }
+            }, null, 0);
+        gobblerRef.set(gobbler);
+        gobbler.start();
+
+        // Interrupting waitForSuspend() while still RUNNING must keep waiting until suspended,
+        // and restore the interrupt flag upon returning.
+        AtomicBoolean waiterSawSuspended = new AtomicBoolean(false);
+        AtomicBoolean waiterInterruptRestored = new AtomicBoolean(false);
+        Thread waiter = new Thread(() -> {
+            gobbler.waitForSuspend();
+            waiterSawSuspended.set(gobbler.isSuspended());
+            waiterInterruptRestored.set(Thread.currentThread().isInterrupted());
+        }, "waitForSuspend-interrupt");
+        waiter.start();
+        Thread.sleep(40);
+        waiter.interrupt();
+        Thread.sleep(40);
+        assertTrue("waitForSuspend() must not return while gobbler is still RUNNING", waiter.isAlive());
+
+        allowFirstLine.countDown();
+        waiter.join(5000);
+        assertFalse(waiter.isAlive());
+        assertTrue("waitForSuspend() must only return once suspended", waiterSawSuspended.get());
+        assertTrue("waitForSuspend() must restore interrupt status", waiterInterruptRestored.get());
+
+        // Interrupting the gobbler while suspended must NOT resume reading from the stream.
+        gobbler.interrupt();
+        Thread.sleep(100);
+        assertTrue("Gobbler must remain suspended after interrupt", gobbler.isSuspended());
+        assertEquals("Gobbler must not read while suspended even if interrupted",
+            Collections.singletonList("first"), new ArrayList<>(lines));
 
         gobbler.resumeGobbling();
         assertTrue(secondLineRead.await(5, TimeUnit.SECONDS));

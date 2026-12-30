@@ -95,7 +95,10 @@ public class ResultSenderAndCommandHardeningTest {
             "%1$5000s",
             "%.5000s",
             "%1$04097d",
-            "%1$-10.2147483647s"
+            "%1$-10.2147483647s",
+            "%1$4096s".repeat(20),       // cumulative width 81920 > 65536
+            "%1$4096s".repeat(1000),     // format length 8000 > 4096
+            "%1$4096s".repeat(100_000)   // OOM vector via repeated max-width specifiers
         };
 
         for (String badFormat : maliciousFormats) {

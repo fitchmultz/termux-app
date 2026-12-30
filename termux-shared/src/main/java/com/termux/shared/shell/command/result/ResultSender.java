@@ -31,7 +31,9 @@ import java.util.UUID;
 public class ResultSender {
 
     private static final String LOG_TAG = "ResultSender";
+    private static final int MAX_FORMAT_LENGTH = 4096;
     private static final int MAX_FORMAT_WIDTH_OR_PRECISION = 4096;
+    private static final int MAX_CUMULATIVE_FORMAT_WIDTH_AND_PRECISION = 65536;
 
     /**
      * Send result stored in {@link ResultConfig} to command caller via
@@ -344,6 +346,10 @@ public class ResultSender {
      */
     static void validateResultFileFormat(@NonNull String format) {
         int len = format.length();
+        if (len > MAX_FORMAT_LENGTH) {
+            throw new IllegalArgumentException("Format length exceeds maximum allowed value of " + MAX_FORMAT_LENGTH);
+        }
+        long cumulativeWidthAndPrecision = 0;
         int i = 0;
         while (i < len) {
             int pct = format.indexOf('%', i);
@@ -379,6 +385,10 @@ public class ResultSender {
                 }
                 i++;
             }
+            cumulativeWidthAndPrecision += width;
+            if (cumulativeWidthAndPrecision > MAX_CUMULATIVE_FORMAT_WIDTH_AND_PRECISION) {
+                throw new IllegalArgumentException("Cumulative format width and precision exceeds maximum allowed value of " + MAX_CUMULATIVE_FORMAT_WIDTH_AND_PRECISION);
+            }
 
             // Optional .precision
             if (i < len && format.charAt(i) == '.') {
@@ -390,6 +400,10 @@ public class ResultSender {
                         throw new IllegalArgumentException("Format precision exceeds maximum allowed value of " + MAX_FORMAT_WIDTH_OR_PRECISION);
                     }
                     i++;
+                }
+                cumulativeWidthAndPrecision += precision;
+                if (cumulativeWidthAndPrecision > MAX_CUMULATIVE_FORMAT_WIDTH_AND_PRECISION) {
+                    throw new IllegalArgumentException("Cumulative format width and precision exceeds maximum allowed value of " + MAX_CUMULATIVE_FORMAT_WIDTH_AND_PRECISION);
                 }
             }
 

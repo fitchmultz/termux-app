@@ -1,9 +1,6 @@
 package com.termux.shared.shell.command.runner.app;
 
 import android.content.Context;
-import android.system.ErrnoException;
-import android.system.Os;
-import android.system.OsConstants;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -359,8 +356,7 @@ public final class AppShell {
     }
 
     /**
-     * Kill this {@link AppShell} by sending a {@link OsConstants#SIGILL} to its {@link #mProcess}
-     * if its still executing.
+     * Kill this {@link AppShell} by forcibly terminating {@link #mProcess} if it is still executing.
      *
      * @param context The {@link Context} for operations.
      * @param processResult If set to {@code true}, then the {@link #processAppShellResult(AppShell, ExecutionCommand)}
@@ -411,21 +407,13 @@ public final class AppShell {
     }
 
     /**
-     * Kill this {@link AppShell} by sending a {@link OsConstants#SIGILL} to its {@link #mProcess}.
+     * Kill this {@link AppShell} by forcibly terminating {@link #mProcess}.
+     * Uses {@link Process#destroyForcibly()} instead of raw {@code Os.kill(pid, SIGKILL)} so the
+     * runtime synchronizes against process reaping and cannot signal a recycled PID.
      */
     public synchronized void kill() {
         if (mProcessReaped || !mProcess.isAlive()) return;
-        int pid = ShellUtils.getPid(mProcess);
-        if (pid <= 0) {
-            mProcess.destroyForcibly();
-            return;
-        }
-        try {
-            // Send SIGKILL to process
-            Os.kill(pid, OsConstants.SIGKILL);
-        } catch (ErrnoException e) {
-            Logger.logWarn(LOG_TAG, "Failed to send SIGKILL to \"" + mExecutionCommand.getCommandIdAndLabelLogString() + "\" AppShell with pid " + pid + ": " + e.getMessage());
-        }
+        mProcess.destroyForcibly();
     }
 
     /**

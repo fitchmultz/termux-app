@@ -371,15 +371,18 @@ public class StreamGobbler extends Thread {
     }
 
     private void waitWhileSuspended() {
+        boolean interrupted = false;
         synchronized (this) {
             while (gobbling == Gobbling.SUSPENDED) {
                 try {
                     this.wait(128);
                 } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    break;
+                    interrupted = true;
                 }
             }
+        }
+        if (interrupted) {
+            Thread.currentThread().interrupt();
         }
     }
 
@@ -414,15 +417,18 @@ public class StreamGobbler extends Thread {
      */
     @WorkerThread
     public void waitForSuspend() {
+        boolean interrupted = false;
         synchronized (this) {
             while (gobbling == Gobbling.RUNNING && !finished) {
                 try {
                     this.wait(32);
                 } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    return;
+                    interrupted = true;
                 }
             }
+        }
+        if (interrupted) {
+            Thread.currentThread().interrupt();
         }
     }
 
