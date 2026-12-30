@@ -11,8 +11,8 @@ import android.hardware.usb.UsbDeviceConnection;
 import android.hardware.usb.UsbManager;
 import android.os.Bundle;
 import android.os.IBinder;
+import android.os.ParcelFileDescriptor;
 import android.util.JsonWriter;
-import android.util.SparseArray;
 
 import com.termux.api.util.ResultReturner;
 import com.termux.shared.logger.Logger;
@@ -20,21 +20,17 @@ import com.termux.shared.termux.TermuxConstants;
 
 import java.io.IOException;
 import java.io.PrintWriter;
-import java.util.HashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
-
-import androidx.annotation.NonNull;
 
 public class UsbAPI {
 
-    protected static final String LOG_TAG = "UsbAPI";
-
-    protected static SparseArray<UsbDeviceConnection> openDevices = new SparseArray<>();
-
+    private static final String LOG_TAG = "UsbAPI";
     protected static final String ACTION_USB_PERMISSION = TermuxConstants.TERMUX_API_PACKAGE_NAME + ".USB_PERMISSION";
 
     public static void onReceive(final Context context, final Intent intent) {
@@ -43,288 +39,202 @@ public class UsbAPI {
         Intent serviceIntent = new Intent(context, UsbService.class);
         serviceIntent.setAction(intent.getAction());
         Bundle extras = intent.getExtras();
-        if (extras != null)
-            serviceIntent.putExtras(extras);
+        if (extras != null) serviceIntent.putExtras(extras);
         context.startService(serviceIntent);
     }
 
     public static class UsbService extends Service {
 
-        protected static final String LOG_TAG = "UsbService";
-
-        private final ThreadPoolExecutor mThreadPoolExecutor;
-
-        public UsbService() {
-            super();
-            mThreadPoolExecutor = new ThreadPoolExecutor(1, 1,
-                    0L, TimeUnit.MILLISECONDS,
-                    new LinkedBlockingQueue<>());
-        }
+        private static final String LOG_TAG = "UsbService";
+        private final ThreadPoolExecutor mThreadPoolExecutor = new ThreadPoolExecutor(1, 1,
+            0, TimeUnit.MILLISECONDS, new LinkedBlockingQueue<>());
+        private final Object stateLock = new Object();
+        private int activeRequests;
+        private int latestStartId;
 
         @Override
         public IBinder onBind(Intent intent) {
             return null;
         }
 
-        public void onCreate() {
-            Logger.logDebug(LOG_TAG, "onCreate");
-
-            super.onCreate();
-        }
-
         @Override
         public int onStartCommand(Intent intent, int flags, int startId) {
-            Logger.logDebug(LOG_TAG, "onStartCommand");
-
-            String action = intent.getAction();
-            if (action == null) {
-                Logger.logError(LOG_TAG, "No action passed");
-                ResultReturner.returnData(this, intent, out -> out.append("Missing action\n"));
+            synchronized (stateLock) {
+                latestStartId = startId;
+                activeRequests++;
             }
 
-            if (action != null) {
-                switch (action) {
-                    case "list":
-                        runListAction(intent);
-                        break;
-                    case "permission":
-                        runPermissionAction(intent);
-                        break;
-                    case "open":
-                        runOpenAction(intent);
-                        break;
-                    default:
-                        Logger.logError(LOG_TAG, "Invalid action: \"" + action + "\"");
-                        ResultReturner.returnData(this, intent, out -> out.append("Invalid action: \"" + action + "\"\n"));
+            if (intent == null) {
+                finishRequest();
+            } else {
+                switch (intent.getAction()) {
+                    case null -> returnResult(intent, out -> out.append("Missing action\n"));
+                    case "list" -> returnResult(intent, new ResultReturner.ResultJsonWriter() {
+                        @Override public void writeJson(JsonWriter out) throws IOException {
+                            var devices = getSystemService(UsbManager.class).getDeviceList();
+                            out.beginArray();
+                            for (String deviceName : devices.keySet()) out.value(deviceName);
+                            out.endArray();
+                        }
+                    });
+                    case "permission" -> submitRequest(new DeviceRequest(intent, false));
+                    case "open" -> submitRequest(new DeviceRequest(intent, true));
+                    default -> returnResult(intent, out -> out.append("Invalid action: \"" + intent.getAction() + "\"\n"));
                 }
             }
+            return START_NOT_STICKY;
+        }
 
-            return Service.START_NOT_STICKY;
+        private void submitRequest(DeviceRequest request) {
+            try {
+                mThreadPoolExecutor.execute(request);
+            } catch (RejectedExecutionException e) {
+                request.cancel();
+            }
+        }
+
+        private void finishRequest() {
+            synchronized (stateLock) {
+                if (--activeRequests == 0) stopSelfResult(latestStartId);
+            }
+        }
+
+        private void returnResult(Intent intent, ResultReturner.ResultWriter result) {
+            ResultReturner.returnData(this, intent, result, this::finishRequest);
         }
 
         @Override
         public void onDestroy() {
-            Logger.logDebug(LOG_TAG, "onDestroy");
-
-            super.onDestroy();
-        }
-
-
-
-        protected void runListAction(Intent intent) {
-            Logger.logVerbose(LOG_TAG,"Running 'list' usb devices action");
-
-            ResultReturner.returnData(this, intent, new ResultReturner.ResultJsonWriter() {
-                @Override
-                public void writeJson(JsonWriter out) throws Exception {
-                    listDevices(out);
+            try {
+                for (Runnable request : mThreadPoolExecutor.shutdownNow()) {
+                    ((DeviceRequest) request).cancel();
                 }
-            });
-        }
-
-        protected void listDevices(JsonWriter out) throws IOException {
-            UsbManager usbManager = (UsbManager) getSystemService(Context.USB_SERVICE);
-            HashMap<String, UsbDevice> deviceList = usbManager.getDeviceList();
-            out.beginArray();
-            for (String deviceName : deviceList.keySet()) {
-                out.value(deviceName);
+            } finally {
+                super.onDestroy();
             }
-            out.endArray();
         }
 
+        private final class DeviceRequest implements Runnable {
+            private final Intent intent;
+            private final boolean open;
 
+            DeviceRequest(Intent intent, boolean open) {
+                this.intent = intent;
+                this.open = open;
+            }
 
-        protected void runPermissionAction(Intent intent) {
-            mThreadPoolExecutor.submit(() -> {
-                String deviceName = intent.getStringExtra("device");
+            @Override
+            public void run() {
+                ResultReturner.ResultWriter result;
+                try {
+                    result = prepareResult();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    result = out -> out.append("USB request interrupted.\n");
+                } catch (Throwable t) {
+                    Logger.logStackTraceWithMessage(LOG_TAG, "USB request failed", t);
+                    result = out -> out.append(open ? "Open device failed.\n" : "Permission request failed.\n");
+                }
+                returnResult(intent, result);
+            }
 
-                Logger.logVerbose(LOG_TAG,"Running 'permission' action for device \"" + deviceName + "\"");
+            void cancel() {
+                returnResult(intent, out -> out.append("USB request canceled.\n"));
+            }
 
-                UsbDevice device = getDevice(intent, deviceName);
-                if (device == null) return;
+            private ResultReturner.ResultWriter prepareResult() throws InterruptedException {
+                UsbManager manager = getSystemService(UsbManager.class);
+                UsbDevice device = manager.getDeviceList().get(intent.getStringExtra("device"));
+                if (device == null) return out -> out.append("No such device.\n");
 
-                int status = checkAndRequestUsbDevicePermission(intent, device);
-                ResultReturner.returnData(this, intent, out -> {
-                    if (status == 0) {
-                        Logger.logVerbose(LOG_TAG, "Permission granted for device \"" + device.getDeviceName() + "\"");
-                        out.append("Permission granted.\n" );
-                    } else if (status == 1) {
-                        Logger.logVerbose(LOG_TAG, "Permission denied for device \"" + device.getDeviceName() + "\"");
-                        out.append("Permission denied.\n" );
-                    } else if (status == -1) {
-                        out.append("Permission request timeout.\n" );
-                    }
-                });
-            });
-        }
-
-
-
-        protected void runOpenAction(Intent intent) {
-            mThreadPoolExecutor.submit(() -> {
-                String deviceName = intent.getStringExtra("device");
-
-                Logger.logVerbose(LOG_TAG,"Running 'open' action for device \"" + deviceName + "\"");
-
-                UsbDevice device = getDevice(intent, deviceName);
-                if (device == null) return;
-
-                int status = checkAndRequestUsbDevicePermission(intent, device);
-                ResultReturner.returnData(this, intent, new ResultReturner.WithAncillaryFd() {
-                    @Override
-                    public void writeResult(PrintWriter out) {
-                        if (status == 0) {
-                            int fd = open(device);
-                            if (fd < 0) {
-                                Logger.logVerbose(LOG_TAG, "Failed to open device \"" + device.getDeviceName() + "\": " + fd);
-                                out.append("Open device failed.\n");
-                            } else {
-                                Logger.logVerbose(LOG_TAG, "Open device \"" + device.getDeviceName() + "\" successful");
-                                this.sendFd(out, fd);
-                            }
-                        } else if (status == 1) {
-                            Logger.logVerbose(LOG_TAG, "Permission denied to open device \"" + device.getDeviceName() + "\"");
-                            out.append("Permission denied.\n" );
-                        } else if (status == -1) {
-                            out.append("Permission request timeout.\n" );
+                return switch (checkPermission(manager, device, intent.getBooleanExtra("request", false))) {
+                    case DENIED -> out -> out.append("Permission denied.\n");
+                    case TIMED_OUT -> out -> out.append("Permission request timeout.\n");
+                    case GRANTED -> open ? new ResultReturner.WithAncillaryFd() {
+                        @Override public void writeResult(PrintWriter out) {
+                            openDevice(manager, device, out, this);
                         }
+                    } : out -> out.append("Permission granted.\n");
+                };
+            }
+        }
+
+        private static void openDevice(UsbManager manager, UsbDevice device, PrintWriter out,
+                ResultReturner.WithAncillaryFd result) {
+            try {
+                UsbDeviceConnection connection = manager.openDevice(device);
+                if (connection != null) {
+                    try {
+                        int fd = connection.getFileDescriptor();
+                        if (fd >= 0) {
+                            // The connection owns fd; sendFd takes ownership of the duplicate.
+                            int dupFd = ParcelFileDescriptor.fromFd(fd).detachFd();
+                            result.sendFd(out, dupFd);
+                            return;
+                        }
+                    } finally {
+                        connection.close();
                     }
-                });
-            });
+                }
+            } catch (IOException | RuntimeException e) {
+                Logger.logStackTraceWithMessage(LOG_TAG, "Failed to open USB device", e);
+            } catch (Error e) {
+                // ResultReturner does not clean up ancillary FDs if writeResult throws.
+                result.cleanupFds();
+                throw e;
+            }
+            out.append("Open device failed.\n");
         }
 
-        protected int open(@NonNull UsbDevice device) {
-            UsbManager usbManager = (UsbManager) getSystemService(Context.USB_SERVICE);
+        private enum Permission { GRANTED, DENIED, TIMED_OUT }
 
-            UsbDeviceConnection connection = usbManager.openDevice(device);
-            if (connection == null) return -2;
-
-            int fd = connection.getFileDescriptor();
-            if (fd == -1) {
-                connection.close();
-                return -1;
-            }
-
-            openDevices.put(fd, connection);
-            return fd;
-        }
-
-
-
-        protected UsbDevice getDevice(Intent intent, String deviceName) {
-            UsbManager usbManager = (UsbManager) getSystemService(Context.USB_SERVICE);
-
-            HashMap<String, UsbDevice> deviceList = usbManager.getDeviceList();
-            UsbDevice device = deviceList.get(deviceName);
-            if (device == null) {
-                Logger.logVerbose(LOG_TAG, "Failed to find device \"" + deviceName + "\"");
-                ResultReturner.returnData(this, intent, out -> out.append("No such device.\n"));
-            }
-
-            return device;
-        }
-
-
-
-        protected boolean checkUsbDevicePermission(@NonNull UsbDevice device) {
-            UsbManager usbManager = (UsbManager) getSystemService(Context.USB_SERVICE);
-            return usbManager.hasPermission(device);
-        }
-
-        protected int checkAndRequestUsbDevicePermission(Intent intent, @NonNull UsbDevice device) {
-            boolean checkResult = checkUsbDevicePermission(device);
-            Logger.logVerbose(LOG_TAG, "Permission check result for device \"" + device.getDeviceName() + "\": " + checkResult);
-            if (checkResult) {
-                return 0;
-            }
-
-            if(!intent.getBooleanExtra("request", false)) {
-                return 1;
-            }
-
-            Logger.logVerbose(LOG_TAG, "Requesting permission for device \"" + device.getDeviceName() + "\"");
+        private Permission checkPermission(UsbManager manager, UsbDevice device, boolean request)
+                throws InterruptedException {
+            if (manager.hasPermission(device)) return Permission.GRANTED;
+            if (!request) return Permission.DENIED;
 
             CountDownLatch latch = new CountDownLatch(1);
             AtomicReference<Boolean> result = new AtomicReference<>();
-
-            BroadcastReceiver usbReceiver = new BroadcastReceiver() {
+            AtomicBoolean registered = new AtomicBoolean();
+            BroadcastReceiver receiver = new BroadcastReceiver() {
                 @Override
-                public void onReceive(Context context, Intent usbIntent) {
-                    if (ACTION_USB_PERMISSION.equals(usbIntent.getAction())) {
-                        boolean requestResult = usbIntent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false);
-                        Logger.logVerbose(LOG_TAG, "Permission request result for device \"" + device.getDeviceName() + "\": " + requestResult);
-                        result.set(requestResult);
+                public void onReceive(Context context, Intent intent) {
+                    if (!ACTION_USB_PERMISSION.equals(intent.getAction())
+                            || !device.equals(intent.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice.class))) {
+                        return;
                     }
-                    context.unregisterReceiver(this);
-                    latch.countDown();
+                    boolean granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false);
+                    if (result.compareAndSet(null, granted)) {
+                        try {
+                            unregisterPermissionReceiver(this, registered);
+                        } finally {
+                            latch.countDown();
+                        }
+                    }
                 }
             };
 
-            UsbManager usbManager = (UsbManager) getSystemService(Context.USB_SERVICE);
-
-            Intent usbIntent = new Intent(ACTION_USB_PERMISSION);
-            // Use explicit intent, otherwise permission request intent will be blocked if intent is
-            // mutable and app uses `targetSdkVersion` `>= 34`, or following exception will be logged
-            // to logcat if app uses `targetSdkVersion` `< 34`.
-            // > `android.app.StackTrace: New mutable implicit PendingIntent: pkg=com.termux.api,
-            // > action=com.termux.api.USB_PERMISSION, featureId=null. This will be blocked once the
-            // > app targets U+ for security reasons.`
-            // - https://developer.android.com/about/versions/14/behavior-changes-14#safer-intents
-            usbIntent.setPackage(getPackageName());
-
-            // Use mutable intent, otherwise permission request intent will be blocked if app
-            // uses `targetSdkVersion` `>= 31` and following exception may be logged to logcat.
-            // > java.lang.IllegalArgumentException: com.termux.api: Targeting S+ (version 31 and above)
-            // > requires that one of FLAG_IMMUTABLE or FLAG_MUTABLE be specified when creating a PendingIntent.
-            // > Strongly consider using FLAG_IMMUTABLE, only use FLAG_MUTABLE if some functionality
-            // > depends on the PendingIntent being mutable, e.g. if it needs to be used with inline
-            // > replies or bubbles.
-            // The intent must not be immutable as the `EXTRA_PERMISSION_GRANTED` extra needs to be
-            // returned by the Android framework. Otherwise, if requesting permission after
-            // reattaching device, and user presses `OK` to grant permission, the
-            // `EXTRA_PERMISSION_GRANTED` extra would not exist in the intent, and default `false`
-            // value would get used, and `No permission` condition of the open request would get
-            // triggered, even though permission was granted and it won't need to be requested for
-            // next open request.
-            // - https://developer.android.com/about/versions/12/behavior-changes-12#pending-intent-mutability
-            PendingIntent permissionIntent = PendingIntent.getBroadcast(this, 0, usbIntent, PendingIntent.FLAG_MUTABLE);
-
+            Intent callback = new Intent(ACTION_USB_PERMISSION).setPackage(getPackageName());
+            // The framework fills in EXTRA_DEVICE and EXTRA_PERMISSION_GRANTED.
+            PendingIntent permissionIntent = PendingIntent.getBroadcast(this, device.getDeviceId(), callback,
+                PendingIntent.FLAG_MUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
             try {
-                // Specify flag to not export receiver, otherwise permission request intent will be
-                // blocked if app uses `targetSdkVersion` `>= 34`.
-                // - https://developer.android.com/about/versions/14/behavior-changes-14#runtime-receivers-exported
-                registerReceiver(usbReceiver, new IntentFilter(ACTION_USB_PERMISSION),
-                        Context.RECEIVER_NOT_EXPORTED);
-
-                // Request permission and wait.
-                usbManager.requestPermission(device, permissionIntent);
-
-                try {
-                    if (!latch.await(30L, TimeUnit.SECONDS)) {
-                        Logger.logVerbose(LOG_TAG, "Permission request time out for device \"" + device.getDeviceName() + "\" after 30s");
-                        return -1;
-                    }
-                } catch (InterruptedException e) {
-                    throw new RuntimeException(e);
-                }
-
-                Boolean requestResult = result.get();
-                if (requestResult != null) {
-                    usbReceiver = null;
-                    return requestResult ? 0 : 1;
-                } else {
-                    return 1;
-                }
+                registerReceiver(receiver, new IntentFilter(ACTION_USB_PERMISSION), Context.RECEIVER_NOT_EXPORTED);
+                registered.set(true);
+                manager.requestPermission(device, permissionIntent);
+                if (!latch.await(30, TimeUnit.SECONDS)) return Permission.TIMED_OUT;
+                return Boolean.TRUE.equals(result.get()) ? Permission.GRANTED : Permission.DENIED;
             } finally {
                 try {
-                    if (usbReceiver != null) {
-                        unregisterReceiver(usbReceiver);
-                    }
-                } catch (Exception e) {
-                    // Ignore
+                    unregisterPermissionReceiver(receiver, registered);
+                } finally {
+                    permissionIntent.cancel();
                 }
             }
         }
-    }
 
+        private void unregisterPermissionReceiver(BroadcastReceiver receiver, AtomicBoolean registered) {
+            if (registered.compareAndSet(true, false)) unregisterReceiver(receiver);
+        }
+    }
 }
