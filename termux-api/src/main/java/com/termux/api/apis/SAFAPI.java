@@ -20,10 +20,20 @@ import com.termux.api.util.ResultReturner;
 import com.termux.shared.data.IntentUtils;
 import com.termux.shared.logger.Logger;
 
+import java.io.BufferedReader;
+import java.io.BufferedWriter;
+import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileNotFoundException;
+import java.io.FileOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.io.OutputStream;
+import java.io.OutputStreamWriter;
 import java.io.PrintWriter;
+import java.io.StringWriter;
+import java.nio.charset.StandardCharsets;
 
 public class SAFAPI {
 
@@ -79,10 +89,14 @@ public class SAFAPI {
                     int persistableFlags = data.getFlags()
                         & (Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
                     if (persistableFlags != 0) {
-                        getContentResolver().takePersistableUriPermission(uri, persistableFlags);
+                        try {
+                            getContentResolver().takePersistableUriPermission(uri, persistableFlags);
+                        } catch (SecurityException e) {
+                            Logger.logStackTraceWithMessage(LOG_TAG, "Could not persist document tree access", e);
+                        }
                     }
                     resultReturned = true;
-                    ResultReturner.returnData(this, getIntent(), out -> out.println(data.getDataString()));
+                    ResultReturner.returnData(this, getIntent(), out -> out.println(uri));
                 }
             }
             finish();
@@ -141,7 +155,7 @@ public class SAFAPI {
     }
 
     private static void getManagedDocumentTrees(TermuxApiReceiver apiReceiver, Context context, Intent intent) {
-        ResultReturner.returnData(apiReceiver, intent, new ResultReturner.ResultJsonWriter()
+        returnProviderJson(apiReceiver, intent, "Failed to list managed document trees", new ResultReturner.ResultJsonWriter()
         {
             @Override
             public void writeJson(JsonWriter out) throws Exception {
@@ -186,30 +200,31 @@ public class SAFAPI {
             returnError(apiReceiver, intent, "filename extra null");
             return;
         }
-        String mime = intent.getStringExtra("mimetype");
-        if (mime == null) {
-            mime = "application/octet-stream";
-        }
+        String requestedMime = intent.getStringExtra("mimetype");
+        String mime = requestedMime == null || requestedMime.isBlank() ? "application/octet-stream" : requestedMime;
         Uri treeURI = Uri.parse(treeURIString);
         String id = DocumentsContract.getTreeDocumentId(treeURI);
         try {
             id = DocumentsContract.getDocumentId(treeURI);
         } catch (IllegalArgumentException ignored) {}
-        final String finalMime = mime;
         final String finalId = id;
         ResultReturner.returnData(apiReceiver, intent, out -> {
-            Uri createdUri = DocumentsContract.createDocument(
-                context.getContentResolver(),
-                DocumentsContract.buildDocumentUriUsingTree(treeURI, finalId),
-                finalMime,
-                name
-            );
-            if (createdUri == null) {
-                Logger.logError(LOG_TAG, "Failed to create document: " + name);
-                out.println("ERROR: Failed to create document");
-                return;
+            try {
+                Uri createdUri = DocumentsContract.createDocument(
+                    context.getContentResolver(),
+                    DocumentsContract.buildDocumentUriUsingTree(treeURI, finalId),
+                    mime,
+                    name
+                );
+                if (createdUri == null) {
+                    Logger.logError(LOG_TAG, "Failed to create document: " + name);
+                    out.println("ERROR: Failed to create document");
+                    return;
+                }
+                out.println(createdUri);
+            } catch (FileNotFoundException | RuntimeException e) {
+                out.println(providerError("Failed to create document", e));
             }
-            out.println(createdUri.toString());
         });
     }
 
@@ -239,7 +254,7 @@ public class SAFAPI {
             id = DocumentsContract.getDocumentId(treeURI);
         } catch (IllegalArgumentException ignored) {}
         Uri childDocumentsUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeURI, id);
-        ResultReturner.returnData(apiReceiver, intent, new ResultReturner.ResultJsonWriter()
+        returnStagedProviderJson(apiReceiver, context, intent, "Failed to list directory", new ResultReturner.ResultJsonWriter()
         {
             @Override
             public void writeJson(JsonWriter out) throws Exception {
@@ -253,7 +268,7 @@ public class SAFAPI {
                             statDocument(out, context, documentUri);
                         }
                     }
-                } catch (UnsupportedOperationException ignored) { }
+                }
                 out.endArray();
             }
         });
@@ -266,7 +281,7 @@ public class SAFAPI {
             return;
         }
         Uri docUri = treeUriToDocumentUri(Uri.parse(uriString));
-        ResultReturner.returnData(apiReceiver, intent, new ResultReturner.ResultJsonWriter()
+        returnProviderJson(apiReceiver, intent, "Failed to stat document", new ResultReturner.ResultJsonWriter()
         {
             @Override
             public void writeJson(JsonWriter out) throws Exception {
@@ -289,12 +304,68 @@ public class SAFAPI {
                 } else {
                     out.println(1);
                 }
-            } catch (FileNotFoundException | IllegalArgumentException e ) {
+            } catch (FileNotFoundException | IllegalArgumentException e) {
                 out.println(2);
+            } catch (RuntimeException e) {
+                out.println(providerError("Failed to remove document", e));
             }
         });
     }
 
+    private static void returnStagedProviderJson(TermuxApiReceiver apiReceiver, Context context, Intent intent,
+                                                 String error, ResultReturner.ResultJsonWriter writer) {
+        ResultReturner.returnData(apiReceiver, intent, out -> {
+            // Stage potentially large directory listings in a cache file so heap stays bounded
+            // while still avoiding partial JSON output if the provider fails mid-iteration.
+            File tempFile = File.createTempFile("termux-saf-list-", ".json", context.getCacheDir());
+            try {
+                try (PrintWriter staged = new PrintWriter(new BufferedWriter(
+                        new OutputStreamWriter(new FileOutputStream(tempFile), StandardCharsets.UTF_8)))) {
+                    writer.writeResult(staged);
+                    staged.flush();
+                    if (staged.checkError()) {
+                        throw new IOException("Failed to stage SAF directory listing");
+                    }
+                } catch (RuntimeException e) {
+                    out.println(providerError(error, e));
+                    return;
+                }
+                try (BufferedReader reader = new BufferedReader(
+                        new InputStreamReader(new FileInputStream(tempFile), StandardCharsets.UTF_8))) {
+                    char[] buf = new char[8192];
+                    int read;
+                    while ((read = reader.read(buf)) != -1) {
+                        out.write(buf, 0, read);
+                    }
+                }
+            } finally {
+                if (!tempFile.delete() && tempFile.exists()) {
+                    Logger.logWarn(LOG_TAG, "Failed to delete temp SAF staging file: " + tempFile.getName());
+                }
+            }
+        });
+    }
+
+    private static void returnProviderJson(TermuxApiReceiver apiReceiver, Intent intent, String error,
+                                           ResultReturner.ResultJsonWriter writer) {
+        ResultReturner.returnData(apiReceiver, intent, out -> {
+            // A provider can fail midway through a query. Do not send partial JSON before the error.
+            StringWriter json = new StringWriter();
+            try {
+                writer.writeResult(new PrintWriter(json));
+            } catch (RuntimeException e) {
+                out.println(providerError(error, e));
+                return;
+            }
+            out.print(json);
+        });
+    }
+
+    private static String providerError(String message, Exception e) {
+        Logger.logStackTraceWithMessage(LOG_TAG, message, e);
+        String detail = e.getMessage();
+        return "ERROR: " + message + (detail == null || detail.isBlank() ? "" : ": " + detail);
+    }
 
     private static Uri treeUriToDocumentUri(Uri tree) {
         String id = DocumentsContract.getTreeDocumentId(tree);
@@ -358,6 +429,9 @@ public class SAFAPI {
                         throw new FileNotFoundException("Failed to open input stream for URI: " + f.getUri());
                     }
                     FileUtils.copy(in, out);
+                } catch (RuntimeException e) {
+                    Logger.logStackTraceWithMessage(LOG_TAG, "Failed to read document", e);
+                    throw new IOException("Failed to read document: " + e.getMessage(), e);
                 }
             }
         });
@@ -375,6 +449,8 @@ public class SAFAPI {
                         return;
                     }
                     FileUtils.copy(in, fileOut);
+                } catch (RuntimeException e) {
+                    out.println(providerError("Failed to write document", e));
                 }
             }
         });

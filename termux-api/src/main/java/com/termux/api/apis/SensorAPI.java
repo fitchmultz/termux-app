@@ -22,6 +22,7 @@ import java.io.PrintWriter;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Collections;
+import java.util.Locale;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
@@ -110,7 +111,9 @@ public class SensorAPI {
                 SensorManager sensorManager = getSensorManager(context);
 
                 SensorCommandHandler handler = getSensorCommandHandler(command);
-                SensorCommandResult result = handler.handle(sensorManager, context, intent);
+                SensorCommandResult result = sensorManager == null && (handler == listHandler || handler == sensorHandler)
+                    ? sensorServiceUnavailable()
+                    : handler.handle(sensorManager, context, intent);
 
                 if (result.type == ResultType.SINGLE) {
                     // post one-time result now, rather than an active stream, and hold service lifetime
@@ -220,11 +223,18 @@ public class SensorAPI {
         protected static SensorEventListener sensorEventListener = new SensorEventListener() {
             @Override
             public void onSensorChanged(SensorEvent sensorEvent) {
+                if (sensorEvent == null || sensorEvent.sensor == null || sensorEvent.values == null) {
+                    return;
+                }
+                String sensorName = sensorEvent.sensor.getName();
+                if (sensorName == null) {
+                    return;
+                }
                 JSONArray sensorValuesArray = new JSONArray();
                 JSONObject sensorInfo = new JSONObject();
                 try {
-                    for (int j = 0; j < sensorEvent.values.length; ++j) {
-                        sensorValuesArray.put(j, sensorEvent.values[j]);
+                    for (float value : sensorEvent.values) {
+                        sensorValuesArray.put(Float.isFinite(value) ? (double) value : JSONObject.NULL);
                     }
                     sensorInfo.put("values", sensorValuesArray);
                 } catch (JSONException e) {
@@ -236,7 +246,7 @@ public class SensorAPI {
                 try {
                     semaphore.acquire();
                     acquired = true;
-                    sensorReadout.put(sensorEvent.sensor.getName(), sensorInfo);
+                    sensorReadout.put(sensorName, sensorInfo);
                 } catch (JSONException e) {
                     Logger.logStackTraceWithMessage(LOG_TAG, "onSensorChanged error", e);
                 } catch (InterruptedException e) {
@@ -291,11 +301,19 @@ public class SensorAPI {
          * -----
          */
 
+        private static SensorCommandResult sensorServiceUnavailable() {
+            SensorCommandResult result = new SensorCommandResult();
+            result.error = "Sensor service unavailable";
+            return result;
+        }
 
         /**
          * Handler for returning a list of all available sensors
          */
         static SensorCommandHandler listHandler = (sensorManager, context, intent) -> {
+            if (sensorManager == null) {
+                return sensorServiceUnavailable();
+            }
             SensorCommandResult result = new SensorCommandResult();
             JSONArray sensorArray = new JSONArray();
             List<Sensor> sensorList = sensorManager.getSensorList(Sensor.TYPE_ALL);
@@ -356,6 +374,9 @@ public class SensorAPI {
         static SensorCommandHandler sensorHandler = new SensorCommandHandler() {
             @Override
             public SensorCommandResult handle(SensorManager sensorManager, Context context, Intent intent) {
+                if (sensorManager == null) {
+                    return sensorServiceUnavailable();
+                }
                 SensorCommandResult result = new SensorCommandResult();
                 result.type = ResultType.CONTINUOUS;
 
@@ -410,9 +431,18 @@ public class SensorAPI {
          * Gets a string array of all user requested sensor names to listen to
          */
         protected static String[] getUserRequestedSensors(Intent intent) {
-            // sensor values passed to us from user
-            String sensorListString = intent.hasExtra("sensors") ? intent.getStringExtra("sensors") : "";
-            return sensorListString.split(",");
+            String sensorListString = intent.getStringExtra("sensors");
+            if (sensorListString == null) {
+                return new String[0];
+            }
+            List<String> names = new ArrayList<>();
+            for (String token : sensorListString.split(",")) {
+                String name = token.trim();
+                if (!name.isEmpty()) {
+                    names.add(name);
+                }
+            }
+            return names.toArray(new String[0]);
         }
 
         /**
@@ -427,30 +457,33 @@ public class SensorAPI {
 
             if (listenToAll) {
                 for (Sensor sensor : availableSensors) {
-                    sensorManager.registerListener(sensorEventListener, sensor, SensorManager.SENSOR_DELAY_UI);
+                    if (sensorManager.registerListener(sensorEventListener, sensor, SensorManager.SENSOR_DELAY_UI)) {
+                        sensorsToListenTo.add(sensor);
+                    }
                 }
-                sensorsToListenTo = availableSensors;
                 Logger.logInfo(LOG_TAG, "Listening to ALL sensors");
             } else {
 
                 // try to find matching sensors that were sent in request
                 for (String requestedSensor : requestedSensors) {
-                    // ignore case
-                    requestedSensor = requestedSensor.toUpperCase();
+                    if (requestedSensor.isEmpty()) {
+                        continue;
+                    }
+                    requestedSensor = requestedSensor.toUpperCase(Locale.ROOT);
 
                     Sensor shortestMatchSensor = null;
                     int shortestMatchSensorLength = Integer.MAX_VALUE;
 
                     for (Sensor availableSensor : availableSensors) {
-                        String sensorName = availableSensor.getName().toUpperCase();
+                        String sensorName = availableSensor.getName().toUpperCase(Locale.ROOT);
                         if (sensorName.contains(requestedSensor) && sensorName.length() < shortestMatchSensorLength) {
                             shortestMatchSensor = availableSensor;
                             shortestMatchSensorLength = sensorName.length();
                         }
                     }
 
-                    if (shortestMatchSensor != null) {
-                        sensorManager.registerListener(sensorEventListener, shortestMatchSensor, SensorManager.SENSOR_DELAY_UI);
+                    if (shortestMatchSensor != null && sensorManager.registerListener(
+                            sensorEventListener, shortestMatchSensor, SensorManager.SENSOR_DELAY_UI)) {
                         sensorsToListenTo.add(shortestMatchSensor);
                     }
                 }

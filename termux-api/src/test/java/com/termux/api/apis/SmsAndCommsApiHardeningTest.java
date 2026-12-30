@@ -3,6 +3,8 @@ package com.termux.api.apis;
 import android.app.Application;
 import android.content.ContentProvider;
 import android.content.ContentValues;
+import android.content.Context;
+import android.content.ContextWrapper;
 import android.content.Intent;
 import android.database.Cursor;
 import android.database.MatrixCursor;
@@ -13,6 +15,7 @@ import android.provider.ContactsContract.CommonDataKinds.Phone;
 import android.provider.Telephony.Sms;
 import android.provider.Telephony.TextBasedSmsColumns;
 import android.telephony.SubscriptionManager;
+import android.telephony.SmsManager;
 import android.util.JsonWriter;
 
 import androidx.annotation.NonNull;
@@ -33,6 +36,7 @@ import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
 import org.robolectric.annotation.Implementation;
 import org.robolectric.annotation.Implements;
+import org.robolectric.shadows.ShadowSubscriptionManager.SubscriptionInfoBuilder;
 
 import java.io.ByteArrayInputStream;
 import java.io.PrintWriter;
@@ -41,6 +45,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
 import java.util.function.Function;
 
 import static org.junit.Assert.*;
@@ -248,7 +253,7 @@ public class SmsAndCommsApiHardeningTest {
         FakeSmsProvider.responder = q -> smsRow(1, "+15551234", "match", 1_700_000_000_000L, 1, TextBasedSmsColumns.MESSAGE_TYPE_INBOX);
 
         StringWriter sw = new StringWriter();
-        SmsInboxAPI.getAllSms(app, new JsonWriter(sw), Sms.Inbox.CONTENT_URI,
+        SmsInboxAPI.getAllSms(app, new JsonWriter(sw), TextBasedSmsColumns.MESSAGE_TYPE_INBOX,
             0, 10, "read = 0 OR type = 1", "%5551234%", "date DESC", false);
 
         assertEquals(1, FakeSmsProvider.queries.size());
@@ -342,7 +347,7 @@ public class SmsAndCommsApiHardeningTest {
         // Null message cursor in getAllSms
         FakeSmsProvider.responder = q -> null;
         StringWriter allSmsNullOut = new StringWriter();
-        SmsInboxAPI.getAllSms(app, new JsonWriter(allSmsNullOut), Sms.Inbox.CONTENT_URI,
+        SmsInboxAPI.getAllSms(app, new JsonWriter(allSmsNullOut), TextBasedSmsColumns.MESSAGE_TYPE_INBOX,
             0, 10, null, null, "date DESC", false);
         assertEquals(0, new JSONArray(allSmsNullOut.toString()).length());
 
@@ -350,12 +355,52 @@ public class SmsAndCommsApiHardeningTest {
         FakeContactsProvider.responder = q -> null;
         FakeSmsProvider.responder = q -> smsRow(1, "+15551111", "hello", 1_700_000_000_000L, 9, TextBasedSmsColumns.MESSAGE_TYPE_INBOX);
         StringWriter lookupNullOut = new StringWriter();
-        SmsInboxAPI.getAllSms(app, new JsonWriter(lookupNullOut), Sms.Inbox.CONTENT_URI,
+        SmsInboxAPI.getAllSms(app, new JsonWriter(lookupNullOut), TextBasedSmsColumns.MESSAGE_TYPE_INBOX,
             0, 10, null, null, "date DESC", false);
         JSONArray msgs = new JSONArray(lookupNullOut.toString());
         assertEquals(1, msgs.length());
         assertFalse(msgs.getJSONObject(0).has("sender"));
         assertEquals("hello", msgs.getJSONObject(0).getString("body"));
+    }
+
+    @Test
+    public void conversationMessageSelectionRejectsThreadIdWithNoWhitespaceOrMixedCase() {
+        for (String selection : List.of("thread_id=4", "(THREAD_ID)=4", "read=0\nOR sms.thread_id=4")) {
+            var error = assertThrows(IllegalArgumentException.class, () ->
+                SmsInboxAPI.getConversations(app, new JsonWriter(new StringWriter()),
+                    -1, -1, null, "date DESC",
+                    false, false, false, 0, 10, selection, "date DESC", false));
+            assertTrue(error.getMessage().contains("'message-selection'"));
+        }
+        assertTrue(FakeSmsProvider.queries.isEmpty());
+    }
+
+    @Test
+    public void failedAndQueuedSmsUseBoundTypeFilterAndSkipEmptyContactLookup() throws Exception {
+        FakeContactsProvider.responder = q -> { throw new AssertionError("Empty address must not query contacts"); };
+        Locale previous = Locale.getDefault();
+        try {
+            Locale.setDefault(Locale.forLanguageTag("ar-EG"));
+            for (int type : new int[]{TextBasedSmsColumns.MESSAGE_TYPE_FAILED, TextBasedSmsColumns.MESSAGE_TYPE_QUEUED}) {
+                String name = type == TextBasedSmsColumns.MESSAGE_TYPE_FAILED ? "failed" : "queued";
+                String typeArg = Integer.toString(type);
+                FakeSmsProvider.responder = query -> {
+                    assertEquals(Sms.CONTENT_URI, query.uri());
+                    assertEquals("(read = 0 OR read = 1) AND address LIKE ? AND type = ?", query.selection());
+                    assertArrayEquals(new String[]{"%", typeArg}, query.selectionArgs());
+                    return smsRow(1, "", "message", 1_700_000_000_000L, 1, type);
+                };
+                SmsInboxAPI.onReceive(new TermuxApiReceiver(), app,
+                    new Intent().putExtra("type", type).putExtra("from", "%")
+                        .putExtra("message-selection", "read = 0 OR read = 1"));
+                JSONObject message = new JSONArray(SyncCommandIO.stdout).getJSONObject(0);
+                assertEquals(name, message.getString("type"));
+                assertFalse(message.has("sender"));
+                assertTrue(message.getString("received").matches("2023-[0-9]{2}-[0-9]{2} [0-9:]{8}"));
+            }
+        } finally {
+            Locale.setDefault(previous);
+        }
     }
 
     // S23-14: ContactListAPI guards null phones and contacts cursors
@@ -447,5 +492,45 @@ public class SmsAndCommsApiHardeningTest {
         assertNotNull(SyncCommandIO.stdout);
         assertTrue("Unknown SIM slot should write explicit error, got: " + SyncCommandIO.stdout,
             SyncCommandIO.stdout.contains("Sim slot 9 not found"));
+    }
+
+    @Test
+    public void smsSendRejectsEmptyBodyAndEntireBatchWithBlankRecipient() {
+        var receiver = new TermuxApiReceiver();
+        var manager = shadowOf(app.getSystemService(SmsManager.class));
+        SmsSendAPI.onReceive(receiver, app, new Intent().putExtra("recipients", new String[]{"+15551234"}));
+        assertTrue(SyncCommandIO.stdout.contains("message must not be empty"));
+        for (String invalid : new String[]{null, " \t "}) {
+            SyncCommandIO.stdin = "hello";
+            SmsSendAPI.onReceive(receiver, app, new Intent().putExtra("recipients", new String[]{"+15551234", invalid}));
+            assertTrue(SyncCommandIO.stdout.contains("Recipient must not be blank"));
+            assertNull(manager.getLastSentMultipartTextMessageParams());
+        }
+    }
+
+    @Test
+    public void smsSendUsesContextServiceAndItsMatchingSubscription() {
+        SmsManager manager = app.getSystemService(SmsManager.class);
+        assertSame(manager, SmsSendAPI.getSmsManager(app, new Intent()));
+        shadowOf(app.getSystemService(SubscriptionManager.class)).setActiveSubscriptionInfos(
+            SubscriptionInfoBuilder.newBuilder().setId(14).setSimSlotIndex(1).buildSubscriptionInfo());
+        SmsManager subscription = manager.createForSubscriptionId(14);
+        SyncCommandIO.stdin = "hello";
+        var request = new Intent().putExtra("recipients", new String[]{"+15551234"}).putExtra("slot", 1);
+        SmsSendAPI.onReceive(new TermuxApiReceiver(), app, request);
+        assertEquals("", SyncCommandIO.stdout);
+        var sent = shadowOf(subscription).getLastSentMultipartTextMessageParams();
+        assertNotNull(sent);
+        assertEquals("+15551234", sent.getDestinationAddress());
+        assertEquals(List.of("hello"), sent.getParts());
+
+        String smsService = app.getSystemServiceName(SmsManager.class);
+        Context noSms = new ContextWrapper(app) {
+            @Override public Object getSystemService(String name) {
+                return smsService.equals(name) ? null : super.getSystemService(name);
+            }
+        };
+        SmsSendAPI.onReceive(new TermuxApiReceiver(), noSms, request);
+        assertTrue(SyncCommandIO.stdout.contains("SmsManager not supported"));
     }
 }

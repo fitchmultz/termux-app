@@ -11,9 +11,9 @@ import android.hardware.usb.UsbDeviceConnection;
 import android.hardware.usb.UsbManager;
 import android.os.Bundle;
 import android.os.IBinder;
-import android.os.ParcelFileDescriptor;
 import android.util.JsonWriter;
 
+import com.termux.api.TermuxApiReceiver;
 import com.termux.api.util.ResultReturner;
 import com.termux.shared.logger.Logger;
 import com.termux.shared.termux.TermuxConstants;
@@ -34,13 +34,23 @@ public class UsbAPI {
     protected static final String ACTION_USB_PERMISSION = TermuxConstants.TERMUX_API_PACKAGE_NAME + ".USB_PERMISSION";
 
     public static void onReceive(final Context context, final Intent intent) {
+        onReceive(null, context, intent);
+    }
+
+    public static void onReceive(TermuxApiReceiver apiReceiver, final Context context, final Intent intent) {
         Logger.logDebug(LOG_TAG, "onReceive");
 
         Intent serviceIntent = new Intent(context, UsbService.class);
         serviceIntent.setAction(intent.getAction());
         Bundle extras = intent.getExtras();
         if (extras != null) serviceIntent.putExtras(extras);
-        context.startService(serviceIntent);
+        try {
+            context.startService(serviceIntent);
+        } catch (IllegalStateException | SecurityException e) {
+            Logger.logStackTraceWithMessage(LOG_TAG, "Failed to start UsbService", e);
+            ResultReturner.returnData(apiReceiver != null ? apiReceiver : context, intent,
+                out -> out.append("Failed to start USB service: " + e.getMessage() + "\n"));
+        }
     }
 
     public static class UsbService extends Service {
@@ -71,9 +81,16 @@ public class UsbAPI {
                     case null -> returnResult(intent, out -> out.append("Missing action\n"));
                     case "list" -> returnResult(intent, new ResultReturner.ResultJsonWriter() {
                         @Override public void writeJson(JsonWriter out) throws IOException {
-                            var devices = getSystemService(UsbManager.class).getDeviceList();
+                            UsbManager manager = getSystemService(UsbManager.class);
+                            if (manager == null) {
+                                out.beginObject().name("error").value("USB service unavailable").endObject();
+                                return;
+                            }
+                            var devices = manager.getDeviceList();
                             out.beginArray();
-                            for (String deviceName : devices.keySet()) out.value(deviceName);
+                            if (devices != null) {
+                                for (String deviceName : devices.keySet()) out.value(deviceName);
+                            }
                             out.endArray();
                         }
                     });
@@ -144,7 +161,9 @@ public class UsbAPI {
 
             private ResultReturner.ResultWriter prepareResult() throws InterruptedException {
                 UsbManager manager = getSystemService(UsbManager.class);
-                UsbDevice device = manager.getDeviceList().get(intent.getStringExtra("device"));
+                if (manager == null) return out -> out.append("USB service unavailable.\n");
+                var devices = manager.getDeviceList();
+                UsbDevice device = devices != null ? devices.get(intent.getStringExtra("device")) : null;
                 if (device == null) return out -> out.append("No such device.\n");
 
                 return switch (checkPermission(manager, device, intent.getBooleanExtra("request", false))) {
@@ -167,9 +186,8 @@ public class UsbAPI {
                     try {
                         int fd = connection.getFileDescriptor();
                         if (fd >= 0) {
-                            // The connection owns fd; sendFd takes ownership of the duplicate.
-                            int dupFd = ParcelFileDescriptor.fromFd(fd).detachFd();
-                            result.sendFd(out, dupFd);
+                            // sendFd borrows fd via ParcelFileDescriptor.fromFd(fd); connection stays owner of fd.
+                            result.sendFd(out, fd);
                             return;
                         }
                     } finally {
@@ -178,10 +196,6 @@ public class UsbAPI {
                 }
             } catch (IOException | RuntimeException e) {
                 Logger.logStackTraceWithMessage(LOG_TAG, "Failed to open USB device", e);
-            } catch (Error e) {
-                // ResultReturner does not clean up ancillary FDs if writeResult throws.
-                result.cleanupFds();
-                throw e;
             }
             out.append("Open device failed.\n");
         }

@@ -30,10 +30,13 @@ import java.security.KeyPairGenerator;
 import java.security.KeyStore;
 import java.security.KeyStoreException;
 import java.security.KeyStoreSpi;
+import java.security.PrivateKey;
 import java.security.Provider;
+import java.security.ProviderException;
 import java.security.PublicKey;
 import java.security.Security;
 import java.security.Signature;
+import java.security.SignatureSpi;
 import java.security.cert.Certificate;
 import java.util.Base64;
 import java.util.Collections;
@@ -48,6 +51,7 @@ import static org.junit.Assert.*;
 @Config(sdk = 37, application = Application.class, shadows = KeystoreApiTest.CliResult.class)
 public class KeystoreApiTest {
     private static final String ALGORITHM = "SHA256withRSA";
+    private static final String FAILING_ALGORITHM = "FailingSignature";
     private static final String ALIAS = "signing-key";
     private static KeyPair keyPair;
 
@@ -132,6 +136,29 @@ public class KeystoreApiTest {
         assertTrue(call(verify(signatureFile).putExtra("alias", "absent")).contains("No certificate"));
     }
 
+    @Test public void verifyRejectsMissingAndNonFileSignaturePaths() {
+        assertTrue(call(verify(files.getRoot().toPath().resolve("missing.sig"))).startsWith("ERROR: Cannot read signature file"));
+        assertTrue(call(verify(files.getRoot().toPath())).startsWith("ERROR: Cannot read signature file"));
+    }
+
+    @Test public void signAndVerifyReportUnsupportedSignatureAlgorithms() throws Exception {
+        String unsupported = "UnregisteredSignatureAlgorithm";
+        Path signature = Files.write(files.newFile().toPath(), new byte[] { 1 });
+        assertTrue(call(signatureCommand("sign").putExtra("algorithm", unsupported)).startsWith("ERROR: Cannot sign data"));
+        assertTrue(call(verify(signature).putExtra("algorithm", unsupported)).startsWith("ERROR: Cannot verify data"));
+    }
+
+    @Test public void signingReturnsProviderFailureToCli() {
+        assertEquals("ERROR: Cannot sign data: signing provider unavailable",
+            call(signatureCommand("sign").putExtra("algorithm", FAILING_ALGORITHM)));
+    }
+
+    @Test public void verificationReturnsProviderFailureToCli() throws Exception {
+        Path signature = Files.write(files.newFile().toPath(), new byte[] { 1 });
+        assertEquals("ERROR: Cannot verify data: verification provider unavailable",
+            call(verify(signature).putExtra("algorithm", FAILING_ALGORITHM)));
+    }
+
     private static String call(Intent intent) {
         CliResult.output = null;
         KeystoreAPI.onReceive(null, intent);
@@ -182,7 +209,26 @@ public class KeystoreApiTest {
         TestProvider() {
             super("AndroidKeyStore", 1.0, "In-memory keystore for CLI tests");
             put("KeyStore.AndroidKeyStore", TestKeyStore.class.getName());
+            put("Signature." + FAILING_ALGORITHM, FailingSignature.class.getName());
         }
+    }
+
+    public static class FailingSignature extends SignatureSpi {
+        @Override protected void engineInitVerify(PublicKey key) { }
+        @Override protected void engineInitSign(PrivateKey key) { }
+        @Override protected void engineUpdate(byte data) { }
+        @Override protected void engineUpdate(byte[] data, int offset, int length) { }
+
+        @Override protected byte[] engineSign() {
+            throw new ProviderException("signing provider unavailable");
+        }
+
+        @Override protected boolean engineVerify(byte[] signature) {
+            throw new ProviderException("verification provider unavailable");
+        }
+
+        @Override protected void engineSetParameter(String parameter, Object value) { throw new UnsupportedOperationException(); }
+        @Override protected Object engineGetParameter(String parameter) { throw new UnsupportedOperationException(); }
     }
 
     public static class TestKeyStore extends KeyStoreSpi {

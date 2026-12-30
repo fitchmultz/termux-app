@@ -15,9 +15,12 @@ import android.os.Looper;
 import android.speech.RecognitionService;
 import android.speech.RecognizerIntent;
 import android.speech.SpeechRecognizer;
+import android.widget.CheckBox;
 
+import com.termux.api.R;
 import com.termux.api.apis.DialogAPI.DialogActivity;
 import com.termux.api.apis.TermuxApiLifecycleTest.SyncResultReturner;
+import com.termux.api.util.ResultReturner;
 
 import org.json.JSONObject;
 import org.junit.After;
@@ -28,9 +31,13 @@ import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.android.controller.ActivityController;
 import org.robolectric.annotation.Config;
+import org.robolectric.annotation.Implementation;
+import org.robolectric.annotation.Implements;
 import org.robolectric.shadows.ShadowSpeechRecognizer;
 import org.robolectric.util.ReflectionHelpers;
 
+import java.io.PrintWriter;
+import java.io.StringWriter;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -218,6 +225,59 @@ public class DialogApiTest {
         }
     }
 
+    @Test
+    @Config(shadows = DeferredResult.class)
+    public void acceptedDialogResultSurvivesDismissalAndDeferredSerialization() throws Exception {
+        try (var controller = open(request("checkbox").putExtra("input_values", "one,two"))) {
+            var method = (DialogActivity.InputDialog<?>) input(controller);
+            ((CheckBox) method.widgetView.findViewById(1)).setChecked(true);
+            ((AlertDialog) method.getDialog()).getButton(Dialog.BUTTON_POSITIVE).performClick();
+            idle();
+            assertFalse(method.getDialog().isShowing());
+            assertEquals(Dialog.BUTTON_POSITIVE, method.inputResult.code);
+
+            // Simulate changes after enqueuing the reply, including a nested value.
+            method.inputResult.text = "changed";
+            method.inputResult.index = 99;
+            method.inputResult.error = "changed";
+            method.inputResult.values.getFirst().text = "changed";
+            method.inputResult.values.getFirst().index = 99;
+            var output = new StringWriter();
+            DeferredResult.writer.writeResult(new PrintWriter(output));
+            var json = new JSONObject(output.toString());
+            assertEquals(Dialog.BUTTON_POSITIVE, json.getInt("code"));
+            assertEquals("[two]", json.getString("text"));
+            assertFalse(json.has("index"));
+            assertFalse(json.has("error"));
+            var value = json.getJSONArray("values").getJSONObject(0);
+            assertEquals("two", value.getString("text"));
+            assertEquals(1, value.getInt("index"));
+        } finally {
+            DeferredResult.writer = null;
+        }
+    }
+
+    @Test public void counterClampsInitialValueToOrderedBounds() {
+        for (int initial : new int[] { -10, 100 }) {
+            try (var controller = open(request("counter").putExtra("input_range", new int[] { 8, 3, initial }))) {
+                var method = (DialogActivity.CounterInputMethod) input(controller);
+                assertEquals(initial < 3 ? "3" : "8", method.getResult());
+            }
+        }
+    }
+
+    @Test public void counterNeverWrapsAtIntegerLimits() {
+        for (int initial : new int[] { Integer.MIN_VALUE, Integer.MAX_VALUE }) {
+            int[] range = { Integer.MIN_VALUE, Integer.MAX_VALUE, initial };
+            try (var controller = open(request("counter").putExtra("input_range", range))) {
+                var method = (DialogActivity.CounterInputMethod) input(controller);
+                int button = initial == Integer.MIN_VALUE ? R.id.decrementButton : R.id.incrementButton;
+                method.widgetView.findViewById(button).performClick();
+                assertEquals(Integer.toString(initial), method.getResult());
+            }
+        }
+    }
+
     @Test public void requestWithoutExtrasFinishesWithUnknownMethodError() throws Exception {
         Application application = RuntimeEnvironment.getApplication();
         DialogAPI.onReceive(application, new Intent());
@@ -266,5 +326,16 @@ public class DialogApiTest {
 
     private static void idle() {
         shadowOf(Looper.getMainLooper()).idle();
+    }
+
+    @Implements(value = ResultReturner.class, isInAndroidSdk = false)
+    public static class DeferredResult {
+        static ResultReturner.ResultWriter writer;
+
+        @Implementation protected static void returnData(Object context, Intent intent,
+                ResultReturner.ResultWriter pending) {
+            assertNull("Dialog submitted more than one result", writer);
+            writer = pending;
+        }
     }
 }

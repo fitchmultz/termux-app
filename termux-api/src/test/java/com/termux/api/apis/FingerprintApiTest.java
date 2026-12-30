@@ -95,10 +95,10 @@ public class FingerprintApiTest {
             assertEquals("first", CommandIO.replies.getFirst().socket());
             assertEquals("second", CommandIO.replies.getLast().socket());
             assertEquals(5, CommandIO.json(0).getInt("failed_attempts"));
-            assertEquals("ERROR_LOCKOUT", CommandIO.json(0).getJSONArray("errors").getString(0));
+            assertEquals("ERROR_LOCKOUT_PERMANENT", CommandIO.json(0).getJSONArray("errors").getString(0));
             assertEquals("ERROR_TOO_MANY_FAILED_ATTEMPTS", CommandIO.json(0).getJSONArray("errors").getString(1));
             assertEquals(0, CommandIO.json(1).getInt("failed_attempts"));
-            assertEquals(0, CommandIO.json(1).getJSONArray("errors").length());
+            assertEquals("ERROR_USER_CANCELED", CommandIO.json(1).getJSONArray("errors").getString(0));
             assertEquals(0, firstPrompt.cancels);
             assertEquals(0, secondPrompt.cancels);
             assertTrue(((ExecutorService) firstPrompt.executor).isShutdown());
@@ -139,6 +139,38 @@ public class FingerprintApiTest {
         FingerprintAPI.onReceive(app, new Intent());
         assertEquals(FingerprintAPI.FingerprintActivity.class.getName(),
             shadowOf(app).getNextStartedActivity().getComponent().getClassName());
+    }
+
+    @Test public void unsupportedStrongAuthenticatorReturnsErrorWithoutLaunchingPrompt() throws Exception {
+        Sensor.status = BiometricManager.BIOMETRIC_ERROR_UNSUPPORTED;
+        FingerprintAPI.onReceive(app, request("unsupported"));
+
+        assertNull(shadowOf(app).getNextStartedActivity());
+        assertEquals("unsupported", CommandIO.replies.getFirst().socket());
+        assertEquals("AUTH_RESULT_UNKNOWN", CommandIO.json(0).getString("auth_result"));
+        assertEquals("ERROR_UNSUPPORTED", CommandIO.json(0).getJSONArray("errors").getString(0));
+    }
+
+    @Test public void authenticationErrorsReturnDistinctCodes() throws Exception {
+        record ErrorCase(int code, String status) {}
+        for (ErrorCase error : List.of(
+                new ErrorCase(BiometricPrompt.ERROR_TIMEOUT, "ERROR_TIMEOUT"),
+                new ErrorCase(BiometricPrompt.ERROR_UNABLE_TO_PROCESS, "ERROR_UNABLE_TO_PROCESS"),
+                new ErrorCase(BiometricPrompt.ERROR_HW_UNAVAILABLE, "ERROR_HW_UNAVAILABLE"),
+                new ErrorCase(BiometricPrompt.ERROR_NO_SPACE, "ERROR_NO_SPACE"),
+                new ErrorCase(BiometricPrompt.ERROR_VENDOR, "ERROR_VENDOR"),
+                new ErrorCase(BiometricPrompt.ERROR_CANCELED, "ERROR_CANCELED"),
+                new ErrorCase(BiometricPrompt.ERROR_SECURITY_UPDATE_REQUIRED, "ERROR_SECURITY_UPDATE_REQUIRED"),
+                new ErrorCase(BiometricPrompt.ERROR_LOCKOUT, "ERROR_LOCKOUT"),
+                new ErrorCase(BiometricPrompt.ERROR_NEGATIVE_BUTTON, "ERROR_NEGATIVE_BUTTON"))) {
+            try (var activity = activity(request(error.status()))) {
+                Prompt.prompts.getLast().callback.onAuthenticationError(error.code(), "Localized framework message");
+                JSONObject result = CommandIO.json(CommandIO.replies.size() - 1);
+                assertEquals("AUTH_RESULT_FAILURE", result.getString("auth_result"));
+                assertEquals(1, result.getJSONArray("errors").length());
+                assertEquals(error.status(), result.getJSONArray("errors").getString(0));
+            }
+        }
     }
 
     private static Intent request(String socket) {

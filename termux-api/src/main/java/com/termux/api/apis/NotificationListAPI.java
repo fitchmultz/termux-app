@@ -5,6 +5,7 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.os.Bundle;
 import android.service.notification.NotificationListenerService;
 import android.service.notification.StatusBarNotification;
 import android.util.JsonWriter;
@@ -13,6 +14,8 @@ import androidx.annotation.NonNull;
 
 import java.text.SimpleDateFormat;
 import java.util.Date;
+import java.util.Locale;
+import java.util.concurrent.atomic.AtomicReference;
 
 import com.termux.api.TermuxApiReceiver;
 import com.termux.api.util.ResultReturner;
@@ -48,9 +51,11 @@ public class NotificationListAPI {
         }
 
         notifications = notifications != null ? notifications : new StatusBarNotification[]{};
+        SimpleDateFormat dateFormat = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.ROOT);
 
         out.beginArray();
         for (StatusBarNotification n : notifications) {
+            Notification notification = n.getNotification();
             int id = n.getId();
             String key = "";
             String title = "";
@@ -59,25 +64,22 @@ public class NotificationListAPI {
             String packageName = "";
             String tag = "";
             String group = "";
-            SimpleDateFormat dateFormat = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss");
-            String when = dateFormat.format(new Date(n.getNotification().when));
+            String when = dateFormat.format(new Date(notification.when));
 
-            if (n.getNotification().extras.getCharSequence(Notification.EXTRA_TITLE) != null) {
-                title = n.getNotification().extras.getCharSequence(Notification.EXTRA_TITLE).toString();
-            }
-            if (n.getNotification().extras.getCharSequence(Notification.EXTRA_BIG_TEXT) != null) {
-                text = n.getNotification().extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString();
-            } else if (n.getNotification().extras.getCharSequence(Notification.EXTRA_TEXT) != null) {
-                text = n.getNotification().extras.getCharSequence(Notification.EXTRA_TEXT).toString();
-            }
-            if (n.getNotification().extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES) != null) {
-                lines = n.getNotification().extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES);
+            Bundle extras = notification.extras;
+            if (extras != null) {
+                CharSequence extraTitle = extras.getCharSequence(Notification.EXTRA_TITLE);
+                CharSequence extraText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT);
+                if (extraText == null) extraText = extras.getCharSequence(Notification.EXTRA_TEXT);
+                if (extraTitle != null) title = extraTitle.toString();
+                if (extraText != null) text = extraText.toString();
+                lines = extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES);
             }
             if (n.getTag() != null) {
                 tag = n.getTag();
             }
-            if (n.getNotification().getGroup() != null) {
-                group = n.getNotification().getGroup();
+            if (notification.getGroup() != null) {
+                group = notification.getGroup();
             }
             if (n.getKey() != null) {
                 key = n.getKey();
@@ -97,7 +99,7 @@ public class NotificationListAPI {
             if (lines != null) {
                 out.name("lines").beginArray();
                 for (CharSequence line : lines) {
-                    out.value(line.toString());
+                    if (line != null) out.value(line.toString());
                 }
                 out.endArray();
             }
@@ -109,20 +111,20 @@ public class NotificationListAPI {
 
 
     public static class NotificationService extends NotificationListenerService {
-        static NotificationService _this;
+        private static final AtomicReference<NotificationService> instance = new AtomicReference<>();
 
         public static NotificationService get() {
-            return _this;
+            return instance.get();
         }
 
         @Override
         public void onListenerConnected() {
-            _this = this;
+            instance.set(this);
         }
 
         @Override
         public void onListenerDisconnected() {
-            _this = null;
+            instance.compareAndSet(this, null);
         }
 
 
@@ -148,7 +150,8 @@ public class NotificationListAPI {
                 try {
                     Thread.sleep(1000);
                 } catch (InterruptedException e) {
-                    throw new IllegalStateException("Thread interrupted while waiting for NotificationListenerService to become active");
+                    Thread.currentThread().interrupt();
+                    throw new IllegalStateException("Thread interrupted while waiting for NotificationListenerService to become active", e);
                 }
             }
 

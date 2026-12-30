@@ -2,6 +2,7 @@ package com.termux.api.apis;
 
 import android.app.Application;
 import android.app.Notification;
+import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.RemoteInput;
@@ -18,6 +19,7 @@ import com.termux.api.TermuxApiReceiver;
 import com.termux.api.util.ResultReturner;
 import com.termux.shared.termux.TermuxConstants.TERMUX_APP.TERMUX_SERVICE;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 import org.junit.After;
 import org.junit.Before;
@@ -39,12 +41,16 @@ import java.io.FileOutputStream;
 import java.io.PrintWriter;
 import java.io.StringWriter;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import static android.os.Process.myUserHandle;
 import static org.junit.Assert.*;
 import static org.robolectric.Shadows.shadowOf;
 
@@ -68,6 +74,7 @@ public class NotificationAndClipboardHardeningTest {
     public static class SyncCommandIO {
         static String stdin = "";
         static String stdout;
+        static Runnable beforeWrite;
 
         @Implementation
         protected static void returnData(Object context, Intent intent,
@@ -77,6 +84,7 @@ public class NotificationAndClipboardHardeningTest {
             }
             StringWriter output = new StringWriter();
             if (writer != null) {
+                if (beforeWrite != null) beforeWrite.run();
                 writer.writeResult(new PrintWriter(output));
             }
             stdout = output.toString();
@@ -99,12 +107,14 @@ public class NotificationAndClipboardHardeningTest {
     public void setUp() {
         SyncCommandIO.stdin = "";
         SyncCommandIO.stdout = null;
+        SyncCommandIO.beforeWrite = null;
         CountingClipboardShadow.getPrimaryClipCalls.set(0);
     }
 
     @After
     public void tearDown() {
-        NotificationListAPI.NotificationService._this = null;
+        var listener = NotificationListAPI.NotificationService.get();
+        if (listener != null) listener.onListenerDisconnected();
     }
 
     private static String runPosixSh(String[] shArgs, File workingDir) throws Exception {
@@ -261,9 +271,15 @@ public class NotificationAndClipboardHardeningTest {
             .putExtra("ongoing", true)
             .putExtra("action", "open-chat")
             .putExtra("button_text_1", "Reply")
-            .putExtra("button_action_1", "send-msg \"$REPLY\"");
+            .putExtra("button_action_1", "send-msg \"$REPLY\"")
+            .putExtra("socket_input", "stale-input")
+            .putExtra("socket_output", "stale-output")
+            .putExtra("api_server_pid", 123)
+            .putExtra("api_server_uid", 456)
+            .putExtra("api_server_starttime", 789L)
+            .putExtra("__return_data_called", true);
 
-        SyncCommandIO.stdin = "New message";
+        SyncCommandIO.stdin = "New message\nSecond line";
         NotificationAPI.onReceiveShowNotification(new TermuxApiReceiver(), app, options);
 
         Notification initial = manager.getActiveNotifications()[0].getNotification();
@@ -271,11 +287,15 @@ public class NotificationAndClipboardHardeningTest {
         Intent savedReply = shadowOf(replyAction.actionIntent).getSavedIntent();
         assertEquals("send-msg \"$REPLY\"", savedReply.getStringExtra("reply_action"));
         assertEquals("open-chat", savedReply.getStringExtra("action"));
+        assertFalse(savedReply.getExtras().keySet().stream().anyMatch(key ->
+            key.startsWith("socket_") || key.startsWith("api_server_") || "__return_data_called".equals(key)));
+        assertEquals("stale-input", options.getStringExtra("socket_input"));
 
         Intent replyBroadcast = new Intent(savedReply);
         Bundle results = new Bundle();
         results.putCharSequence(replyAction.getRemoteInputs()[0].getResultKey(), "On my way");
         RemoteInput.addResultsToIntent(replyAction.getRemoteInputs(), replyBroadcast, results);
+        manager.deleteNotificationChannel(initial.getChannelId());
 
         NotificationAPI.onReceiveReplyToNotification(new TermuxApiReceiver(), app, replyBroadcast);
 
@@ -287,6 +307,10 @@ public class NotificationAndClipboardHardeningTest {
         );
 
         Notification reissued = manager.getActiveNotifications()[0].getNotification();
+        assertNotNull(manager.getNotificationChannel(reissued.getChannelId()));
+        assertEquals(Notification.BigTextStyle.class.getName(), reissued.extras.getString(Notification.EXTRA_TEMPLATE));
+        assertEquals(SyncCommandIO.stdin, reissued.extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString());
+        assertNull(shadowOf(reissued.actions[0].actionIntent).getSavedIntent().getClipData());
         assertNotNull("Re-issued ongoing notification must retain contentIntent", reissued.contentIntent);
         assertArrayEquals(
             new String[]{"-c", "open-chat"},
@@ -347,12 +371,12 @@ public class NotificationAndClipboardHardeningTest {
     // S23-5: NotificationListAPI returns immediately after writing API_ERROR object
     @Test
     public void notificationListReturnsCleanApiErrorObjectWithoutFallingThroughToBeginArray() throws Exception {
-        NotificationListAPI.NotificationService._this = new NotificationListAPI.NotificationService() {
+        new NotificationListAPI.NotificationService() {
             @Override
             public StatusBarNotification[] getActiveNotifications() {
                 throw new SecurityException("missing notification listener permission");
             }
-        };
+        }.onListenerConnected();
 
         StringWriter sw = new StringWriter();
         JsonWriter writer = new JsonWriter(sw);
@@ -362,6 +386,156 @@ public class NotificationAndClipboardHardeningTest {
         JSONObject parsed = new JSONObject(sw.toString());
         assertTrue(parsed.has("API_ERROR"));
         assertTrue(parsed.getString("API_ERROR").contains("missing notification listener permission"));
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    public void notificationDecodesInResultWriterAndDownsamplesOversizedPicture() throws Exception {
+        File staged = tempFolder.newFile("staged.png");
+        File path = new File(tempFolder.getRoot(), "published.png");
+        Bitmap source = Bitmap.createBitmap(2300, 116, Bitmap.Config.ARGB_8888);
+        source.eraseColor(0xff1188cc);
+        try (FileOutputStream out = new FileOutputStream(staged)) {
+            assertTrue(source.compress(Bitmap.CompressFormat.PNG, 100, out));
+        }
+        SyncCommandIO.beforeWrite = () -> assertTrue(staged.renameTo(path));
+        NotificationAPI.onReceiveShowNotification(new TermuxApiReceiver(), app,
+            new Intent().putExtra("image-path", path.getAbsolutePath()));
+
+        Bitmap picture = app.getSystemService(NotificationManager.class).getActiveNotifications()[0]
+            .getNotification().extras.getParcelable(Notification.EXTRA_PICTURE, Bitmap.class);
+        assertNotNull(picture);
+        assertEquals(0xff1188cc, picture.getPixel(0, 0));
+        // Android further resizes the displayed picture. Check the actual decode size separately.
+        Bitmap decoded = NotificationAPI.decodeNotificationImage(path.getAbsolutePath());
+        assertEquals(575, decoded.getWidth());
+        assertEquals(29, decoded.getHeight());
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    public void undecodableImageKeepsMultilineTextStyle() throws Exception {
+        File corrupt = tempFolder.newFile("invalid.png");
+        Files.writeString(corrupt.toPath(), "Not a PNG");
+        SyncCommandIO.stdin = "First line\nSecond line";
+        NotificationAPI.onReceiveShowNotification(new TermuxApiReceiver(), app,
+            new Intent().putExtra("image-path", corrupt.getAbsolutePath()));
+
+        Notification notification = app.getSystemService(NotificationManager.class).getActiveNotifications()[0].getNotification();
+        assertNull(notification.getLargeIcon());
+        assertEquals(Notification.BigTextStyle.class.getName(), notification.extras.getString(Notification.EXTRA_TEMPLATE));
+        assertEquals(SyncCommandIO.stdin, notification.extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString());
+    }
+
+    @Test
+    public void postingResolvesEmptyChannelAndReportsMissingCustomChannel() {
+        NotificationManager manager = app.getSystemService(NotificationManager.class);
+        var receiver = new TermuxApiReceiver();
+        Intent custom = new Intent().putExtra("channel", "chat");
+        NotificationAPI.onReceiveShowNotification(receiver, app, custom);
+        assertTrue(SyncCommandIO.stdout.contains("Notification channel does not exist: chat"));
+        assertEquals(0, manager.getActiveNotifications().length);
+        assertTrue(manager.getNotificationChannels().isEmpty());
+
+        manager.createNotificationChannel(new NotificationChannel("chat", "Chat", NotificationManager.IMPORTANCE_LOW));
+        NotificationAPI.onReceiveShowNotification(receiver, app, custom);
+        assertEquals("", SyncCommandIO.stdout);
+        assertEquals("chat", manager.getActiveNotifications()[0].getNotification().getChannelId());
+        assertNull(manager.getNotificationChannel("termux-notification"));
+
+        NotificationAPI.onReceiveShowNotification(receiver, app, new Intent().putExtra("channel", ""));
+        assertNotNull(manager.getNotificationChannel("termux-notification"));
+        assertEquals(2, manager.getActiveNotifications().length);
+    }
+
+    @Test
+    public void ongoingReplyRetainsOnlyThePlatformSizedBody() {
+        NotificationManager manager = app.getSystemService(NotificationManager.class);
+        SyncCommandIO.stdin = "start\n" + "x".repeat(1017) + "🚀" + "tail".repeat(1000);
+        NotificationAPI.onReceiveShowNotification(new TermuxApiReceiver(), app, new Intent()
+            .putExtra("ongoing", true).putExtra("button_text_1", "Reply").putExtra("button_action_1", "echo \"$REPLY\""));
+
+        Notification initial = manager.getActiveNotifications()[0].getNotification();
+        Intent reply = shadowOf(initial.actions[0].actionIntent).getSavedIntent();
+        String expected = SyncCommandIO.stdin.substring(0, 1023);
+        assertEquals(expected, reply.getStringExtra("notification_body"));
+        NotificationAPI.onReceiveReplyToNotification(new TermuxApiReceiver(), app, new Intent(reply));
+        Notification reissued = manager.getActiveNotifications()[0].getNotification();
+        assertEquals(expected, reissued.extras.getString(Notification.EXTRA_BIG_TEXT));
+    }
+
+    @Test
+    public void replyWithoutIdCannotReplaceOrCancelAnUntaggedNotification() {
+        NotificationManager manager = app.getSystemService(NotificationManager.class);
+        manager.createNotificationChannel(new NotificationChannel("chat", "Chat", NotificationManager.IMPORTANCE_LOW));
+        manager.notify(0, new Notification.Builder(app, "chat")
+            .setSmallIcon(android.R.drawable.ic_dialog_info).setContentTitle("Unrelated").build());
+        for (boolean ongoing : new boolean[]{true, false}) {
+            NotificationAPI.onReceiveReplyToNotification(new TermuxApiReceiver(), app,
+                new Intent().putExtra("channel", "chat").putExtra("ongoing", ongoing));
+            StatusBarNotification[] notifications = manager.getActiveNotifications();
+            assertEquals(1, notifications.length);
+            assertEquals("Unrelated", notifications[0].getNotification().extras.getString(Notification.EXTRA_TITLE));
+        }
+    }
+
+    @Test
+    public void notificationListSurvivesAbsentExtrasAndNullLineEntries() throws Exception {
+        Notification bare = new Notification();
+        bare.extras = null;
+        Notification chat = new Notification();
+        chat.extras.putCharSequenceArray(Notification.EXTRA_TEXT_LINES, new CharSequence[]{"first", null, "last"});
+        chat.extras.putCharSequence(Notification.EXTRA_BIG_TEXT, "Expanded");
+        chat.when = 1_700_000_000_000L;
+        new NotificationListAPI.NotificationService() {
+            @Override public StatusBarNotification[] getActiveNotifications() {
+                return new StatusBarNotification[]{
+                    new StatusBarNotification("chat", "chat", 1, null, 1, 1, 0, bare, myUserHandle(), 1),
+                    new StatusBarNotification("chat", "chat", 2, null, 1, 1, 0, chat, myUserHandle(), 2)
+                };
+            }
+        }.onListenerConnected();
+        Locale previous = Locale.getDefault();
+        StringWriter output = new StringWriter();
+        try {
+            Locale.setDefault(Locale.forLanguageTag("ar-EG"));
+            NotificationListAPI.listNotifications(app, new JsonWriter(output));
+        } finally {
+            Locale.setDefault(previous);
+        }
+
+        JSONArray notifications = new JSONArray(output.toString());
+        assertEquals(2, notifications.length());
+        assertEquals("", notifications.getJSONObject(0).getString("content"));
+        JSONObject rendered = notifications.getJSONObject(1);
+        assertEquals("Expanded", rendered.getString("content"));
+        assertEquals("[\"first\",\"last\"]", rendered.getJSONArray("lines").toString());
+        assertTrue(rendered.getString("when").matches("2023-[0-9]{2}-[0-9]{2} [0-9:]{8}"));
+    }
+
+    @Test
+    public void staleListenerDisconnectCannotClearNewConnection() {
+        var previous = new NotificationListAPI.NotificationService();
+        var replacement = new NotificationListAPI.NotificationService();
+        previous.onListenerConnected();
+        replacement.onListenerConnected();
+        previous.onListenerDisconnected();
+        assertSame(replacement, NotificationListAPI.NotificationService.get());
+        replacement.onListenerDisconnected();
+        assertNull(NotificationListAPI.NotificationService.get());
+    }
+
+    @Test
+    public void interruptedListenerWaitPreservesInterruptFlag() throws Exception {
+        var wait = new FutureTask<>(() -> {
+            Thread.currentThread().interrupt();
+            var error = assertThrows(IllegalStateException.class,
+                () -> NotificationListAPI.NotificationService.getNotificationListenerService(app));
+            assertTrue(error.getCause() instanceof InterruptedException);
+            return Thread.currentThread().isInterrupted();
+        });
+        new Thread(wait).start();
+        assertTrue(wait.get(2, TimeUnit.SECONDS));
     }
 
     // S23-8: ClipboardAPI does not call getPrimaryClip() on set operations

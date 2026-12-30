@@ -17,19 +17,23 @@ import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 import org.junit.runner.RunWith;
+import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
 import org.robolectric.annotation.Implementation;
 import org.robolectric.annotation.Implements;
+import org.robolectric.shadows.ShadowAudioManager;
 import org.robolectric.shadows.ShadowMediaPlayer;
 import org.robolectric.shadows.ShadowMediaRecorder;
 import org.robolectric.shadows.ShadowMediaScannerConnection;
 import org.robolectric.shadows.util.DataSource;
 
 import java.io.File;
+import java.io.IOException;
 import java.io.PrintWriter;
 import java.io.StringWriter;
+import java.nio.file.Files;
 
 import static com.termux.api.apis.MediaPlayerAPI.MediaPlayerService.*;
 import static com.termux.api.apis.MicRecorderAPI.MicRecorderService.*;
@@ -85,18 +89,49 @@ public class MediaMicVolumeVibrateHardeningTest {
         cleanupMediaRecorder();
     }
 
-    @Test public void failedStartDoesNotPublishRecordingPath() {
-        mediaRecorder = new MediaRecorder();
-        FailingRecorder shadow = org.robolectric.shadow.api.Shadow.extract(mediaRecorder);
-        shadow.failStart = true;
-        File target = new File(temp.getRoot(), "failed.m4a");
+    @Test public void prepareAndStartFailuresReleaseRecorderAndAllowNextRecording() {
+        var controller = Robolectric.buildService(MicRecorderAPI.MicRecorderService.class).create();
+        try {
+            var service = controller.get();
+            for (String stage : new String[]{ "prepare", "start" }) {
+                getMediaRecorder(service);
+                FailingRecorder shadow = org.robolectric.shadow.api.Shadow.extract(mediaRecorder);
+                shadow.failStage = stage;
+                File target = new File(temp.getRoot(), stage + ".m4a");
+                service.onStartCommand(recordCommand(target), 0, 1);
+                assertTrue(Output.stdout.contains("Recording start error"));
+                assertFalse(isRecording);
+                assertNull(file);
+                assertNull(mediaRecorder);
+                assertTrue(shadow.resetAttempted);
+                assertEquals(ShadowMediaRecorder.STATE_RELEASED, shadow.getState());
+            }
 
-        Intent command = new Intent(app, MicRecorderAPI.MicRecorderService.class).putExtra("file", target.getPath());
-        assertTrue(recordHandler.handle(app, command).error
-            .contains("Recording start error"));
-        assertFalse(isRecording);
-        assertNull(file);
-        cleanupMediaRecorder();
+            File retry = new File(temp.getRoot(), "retry.m4a");
+            service.onStartCommand(recordCommand(retry), 0, 2);
+            assertTrue(Output.stdout.contains("Recording started"));
+            assertTrue(isRecording);
+            assertEquals(retry, file);
+        } finally {
+            controller.destroy();
+        }
+    }
+
+    @Test public void recorderInitializationReleasesThePreviousRecorder() {
+        var controller = Robolectric.buildService(MicRecorderAPI.MicRecorderService.class).create();
+        try {
+            var previous = mediaRecorder;
+            getMediaRecorder(controller.get());
+            assertNotSame(previous, mediaRecorder);
+            assertEquals(ShadowMediaRecorder.STATE_RELEASED, shadowOf(previous).getState());
+        } finally {
+            controller.destroy();
+        }
+    }
+
+    private Intent recordCommand(File target) {
+        return new Intent(app, MicRecorderAPI.MicRecorderService.class).setAction("record")
+            .putExtra("file", target.getPath());
     }
 
     @Test public void playbackStartFailureLeavesPlayerReadyForNextPlay() throws Exception {
@@ -132,6 +167,44 @@ public class MediaMicVolumeVibrateHardeningTest {
         VolumeAPI.onReceive(receiver, app, new Intent());
         assertSame(receiver, Output.owner);
         assertTrue(Output.stdout.contains("\"music\""));
+    }
+
+    @Test
+    @Config(shadows = FailingVolume.class)
+    public void disallowedVolumeChangeReturnsErrorToReceiver() {
+        var receiver = new TermuxApiReceiver();
+        for (String stream : new String[]{ "ring", "notification" }) {
+            VolumeAPI.onReceive(receiver, app, new Intent("set-volume").putExtra("stream", stream).putExtra("volume", 0));
+            assertSame(receiver, Output.owner);
+            assertTrue(Output.stdout, Output.stdout.startsWith("ERROR: ") && Output.stdout.contains(stream));
+        }
+    }
+
+    @Test public void scanReportsMissingPathsAndSkipsNullElements() {
+        var receiver = new TermuxApiReceiver();
+        for (String[] paths : new String[][] { null, {}, { null, null } }) {
+            MediaScannerAPI.onReceive(receiver, app, new Intent().putExtra("paths", paths).putExtra("recursive", true));
+            assertSame(receiver, Output.owner);
+            assertTrue(Output.stdout.startsWith("ERROR: "));
+            assertEquals(1, Output.stdout.lines().count());
+            assertTrue(ShadowMediaScannerConnection.getSavedPaths().isEmpty());
+        }
+
+        MediaScannerAPI.onReceive(receiver, app,
+            new Intent().putExtra("paths", new String[]{ null, "/photo\\,1.jpg", null }).putExtra("recursive", true));
+        assertEquals(1, Output.stdout.lines().filter(line -> line.startsWith("ERROR: ")).count());
+        assertTrue(Output.stdout.contains("Finished scanning 1 file(s)"));
+        assertTrue(ShadowMediaScannerConnection.getSavedPaths().contains("/photo,1.jpg"));
+    }
+
+    @Test public void scanDoesNotRevisitDirectoryThroughSymlink() throws IOException {
+        var root = temp.newFolder().toPath();
+        var image = Files.createFile(root.resolve("photo.jpg"));
+        Files.createSymbolicLink(root.resolve("loop"), root);
+        Integer[] scanned = {0};
+        MediaScannerAPI.scanFilesRecursively(new PrintWriter(new StringWriter()), app, root.toFile(), scanned, false);
+        assertEquals(Integer.valueOf(2), scanned[0]);
+        assertTrue(ShadowMediaScannerConnection.getSavedPaths().contains(image.toString()));
     }
 
     @Test public void scanRecursesIntoRemainingSiblingAfterUnreadableDirectory() throws Exception {
@@ -213,12 +286,17 @@ public class MediaMicVolumeVibrateHardeningTest {
 
     @Implements(MediaRecorder.class)
     public static class FailingRecorder extends ShadowMediaRecorder {
-        boolean failStart;
+        String failStage;
         boolean failCleanup;
         boolean resetAttempted;
 
+        @Implementation @Override protected void prepare() {
+            if ("prepare".equals(failStage)) throw new IllegalStateException("microphone unavailable");
+            super.prepare();
+        }
+
         @Implementation @Override protected void start() {
-            if (failStart) throw new IllegalStateException("microphone unavailable");
+            if ("start".equals(failStage)) throw new IllegalStateException("microphone unavailable");
             super.start();
         }
 
@@ -231,6 +309,15 @@ public class MediaMicVolumeVibrateHardeningTest {
             resetAttempted = true;
             if (failCleanup) throw new IllegalStateException("recorder lost");
             super.reset();
+        }
+    }
+
+    @Implements(AudioManager.class)
+    public static class FailingVolume extends ShadowAudioManager {
+        @Implementation @Override protected void setStreamVolume(int stream, int index, int flags) {
+            assertEquals(0, index);
+            if (stream == AudioManager.STREAM_RING) throw new SecurityException("Notification policy access denied");
+            throw new IllegalStateException("Audio service rejected volume");
         }
     }
 

@@ -2,6 +2,7 @@ package com.termux.api.apis;
 
 import android.Manifest;
 import android.annotation.SuppressLint;
+import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
@@ -35,7 +36,12 @@ public class TelephonyAPI {
     private static final String LOG_TAG = "TelephonyAPI";
 
     private static void writeIfKnown(JsonWriter out, String name, int value) throws IOException {
-        if (value != Integer.MAX_VALUE) out.name(name).value(value);
+        if (value != CellInfo.UNAVAILABLE) out.name(name).value(value);
+    }
+    private static void writeAsuIfKnown(JsonWriter out, CellSignalStrength strength) throws IOException {
+        int asu = strength.getAsuLevel();
+        // Android reports undetectable ASU as 99, or 255 when based on WCDMA RSCP.
+        if (asu != 99 && asu != 255) writeIfKnown(out, "asu", asu);
     }
     private static void writeIfKnown(JsonWriter out, String name, long value) throws IOException {
         if (value != Long.MAX_VALUE) out.name(name).value(value);
@@ -86,9 +92,9 @@ public class TelephonyAPI {
                             out.name("type").value("gsm");
                             out.name("registered").value(cellInfo.isRegistered());
 
-                            out.name("asu").value(gsmInfo.getCellSignalStrength().getAsuLevel());
+                            writeAsuIfKnown(out, gsmInfo.getCellSignalStrength());
                             writeIfKnown(out, "dbm", gsmInfo.getCellSignalStrength().getDbm());
-                            out.name("level").value(gsmInfo.getCellSignalStrength().getLevel());
+                            writeIfKnown(out, "level", gsmInfo.getCellSignalStrength().getLevel());
 
                             writeIfKnown(out, "cid", gsmInfo.getCellIdentity().getCid());
                             writeIfKnown(out, "lac", gsmInfo.getCellIdentity().getLac());
@@ -99,8 +105,8 @@ public class TelephonyAPI {
                             out.name("type").value("lte");
                             out.name("registered").value(cellInfo.isRegistered());
 
-                            out.name("asu").value(lteInfo.getCellSignalStrength().getAsuLevel());
-                            out.name("dbm").value(lteInfo.getCellSignalStrength().getDbm());
+                            writeAsuIfKnown(out, lteInfo.getCellSignalStrength());
+                            writeIfKnown(out, "dbm", lteInfo.getCellSignalStrength().getDbm());
                             writeIfKnown(out, "level", lteInfo.getCellSignalStrength().getLevel());
                             writeIfKnown(out, "timing_advance", lteInfo.getCellSignalStrength().getTimingAdvance());
 
@@ -122,8 +128,8 @@ public class TelephonyAPI {
                             out.name("type").value("nr");
                             out.name("registered").value(cellInfo.isRegistered());
 
-                            out.name("asu").value(ssInfo.getAsuLevel());
-                            out.name("dbm").value(ssInfo.getDbm());
+                            writeAsuIfKnown(out, ssInfo);
+                            writeIfKnown(out, "dbm", ssInfo.getDbm());
                             writeIfKnown(out, "level", ssInfo.getLevel());
                             writeIfKnown(out, "nci", nrcellIdent.getNci());
                             writeIfKnown(out, "pci", nrcellIdent.getPci());
@@ -145,30 +151,30 @@ public class TelephonyAPI {
                             out.name("type").value("cdma");
                             out.name("registered").value(cellInfo.isRegistered());
 
-                            out.name("asu").value(cdmaInfo.getCellSignalStrength().getAsuLevel());
-                            out.name("dbm").value(cdmaInfo.getCellSignalStrength().getDbm());
-                            out.name("level").value(cdmaInfo.getCellSignalStrength().getLevel());
-                            out.name("cdma_dbm").value(cdmaInfo.getCellSignalStrength().getCdmaDbm());
-                            out.name("cdma_ecio").value(cdmaInfo.getCellSignalStrength().getCdmaEcio());
-                            out.name("cdma_level").value(cdmaInfo.getCellSignalStrength().getCdmaLevel());
-                            out.name("evdo_dbm").value(cdmaInfo.getCellSignalStrength().getEvdoDbm());
-                            out.name("evdo_ecio").value(cdmaInfo.getCellSignalStrength().getEvdoEcio());
-                            out.name("evdo_level").value(cdmaInfo.getCellSignalStrength().getEvdoLevel());
-                            out.name("evdo_snr").value(cdmaInfo.getCellSignalStrength().getEvdoSnr());
+                            writeAsuIfKnown(out, cdmaInfo.getCellSignalStrength());
+                            writeIfKnown(out, "dbm", cdmaInfo.getCellSignalStrength().getDbm());
+                            writeIfKnown(out, "level", cdmaInfo.getCellSignalStrength().getLevel());
+                            writeIfKnown(out, "cdma_dbm", cdmaInfo.getCellSignalStrength().getCdmaDbm());
+                            writeIfKnown(out, "cdma_ecio", cdmaInfo.getCellSignalStrength().getCdmaEcio());
+                            writeIfKnown(out, "cdma_level", cdmaInfo.getCellSignalStrength().getCdmaLevel());
+                            writeIfKnown(out, "evdo_dbm", cdmaInfo.getCellSignalStrength().getEvdoDbm());
+                            writeIfKnown(out, "evdo_ecio", cdmaInfo.getCellSignalStrength().getEvdoEcio());
+                            writeIfKnown(out, "evdo_level", cdmaInfo.getCellSignalStrength().getEvdoLevel());
+                            writeIfKnown(out, "evdo_snr", cdmaInfo.getCellSignalStrength().getEvdoSnr());
 
-                            out.name("basestation").value(cdmaInfo.getCellIdentity().getBasestationId());
-                            out.name("latitude").value(cdmaInfo.getCellIdentity().getLatitude());
-                            out.name("longitude").value(cdmaInfo.getCellIdentity().getLongitude());
-                            out.name("network").value(cdmaInfo.getCellIdentity().getNetworkId());
-                            out.name("system").value(cdmaInfo.getCellIdentity().getSystemId());
+                            writeIfKnown(out, "basestation", cdmaInfo.getCellIdentity().getBasestationId());
+                            writeIfKnown(out, "latitude", cdmaInfo.getCellIdentity().getLatitude());
+                            writeIfKnown(out, "longitude", cdmaInfo.getCellIdentity().getLongitude());
+                            writeIfKnown(out, "network", cdmaInfo.getCellIdentity().getNetworkId());
+                            writeIfKnown(out, "system", cdmaInfo.getCellIdentity().getSystemId());
                         } else if (cellInfo instanceof CellInfoWcdma) {
                             CellInfoWcdma wcdmaInfo = (CellInfoWcdma) cellInfo;
                             out.name("type").value("wcdma");
                             out.name("registered").value(cellInfo.isRegistered());
 
-                            out.name("asu").value(wcdmaInfo.getCellSignalStrength().getAsuLevel());
+                            writeAsuIfKnown(out, wcdmaInfo.getCellSignalStrength());
                             writeIfKnown(out, "dbm", wcdmaInfo.getCellSignalStrength().getDbm());
-                            out.name("level").value(wcdmaInfo.getCellSignalStrength().getLevel());
+                            writeIfKnown(out, "level", wcdmaInfo.getCellSignalStrength().getLevel());
 
                             writeIfKnown(out, "cid", wcdmaInfo.getCellIdentity().getCid());
                             writeIfKnown(out, "lac", wcdmaInfo.getCellIdentity().getLac());
@@ -194,12 +200,59 @@ public class TelephonyAPI {
             @Override
             public void writeJson(JsonWriter out) throws Exception {
                 TelephonyManager manager = (TelephonyManager) context.getSystemService(Context.TELEPHONY_SERVICE);
+                if (manager == null) {
+                    out.beginObject().name("API_ERROR").value("TelephonyManager not available").endObject();
+                    return;
+                }
+
+                // Gather service data before emitting JSON so permission failures cannot leave a partial object.
+                boolean dataEnabled;
+                int dataActivity, dataState, phoneType, phoneCount, networkType, simState;
+                String softwareVersion, networkOperator, networkOperatorName, networkCountry;
+                String simCountry, simOperator, simOperatorName;
+                boolean roaming;
+                try {
+                    dataEnabled = manager.isDataEnabled();
+                    dataActivity = manager.getDataActivity();
+                    dataState = manager.getDataState();
+                    phoneType = manager.getPhoneType();
+                    softwareVersion = manager.getDeviceSoftwareVersion();
+                    phoneCount = manager.getPhoneCount();
+                    networkType = manager.getNetworkType();
+                    networkOperator = manager.getNetworkOperator();
+                    networkOperatorName = manager.getNetworkOperatorName();
+                    networkCountry = manager.getNetworkCountryIso();
+                    roaming = manager.isNetworkRoaming();
+                    simCountry = manager.getSimCountryIso();
+                    simOperator = manager.getSimOperator();
+                    simOperatorName = manager.getSimOperatorName();
+                    simState = manager.getSimState();
+                } catch (SecurityException e) {
+                    Logger.logStackTraceWithMessage(LOG_TAG, "Failed to get device info", e);
+                    String detail = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
+                    out.beginObject().name("API_ERROR").value("Failed to get device info: " + detail).endObject();
+                    return;
+                }
+
+                String deviceId = null;
+                String simSerial = null;
+                String subscriberId = null;
+                // Android 10+ restricts these identifiers separately from READ_PHONE_STATE.
+                try {
+                    deviceId = phoneType == TelephonyManager.PHONE_TYPE_GSM ? manager.getImei() : manager.getMeid();
+                } catch (SecurityException ignored) {
+                }
+                try {
+                    simSerial = manager.getSimSerialNumber();
+                    subscriberId = manager.getSubscriberId();
+                } catch (SecurityException ignored) {
+                }
+
                 out.beginObject();
 
                 {
-                    out.name("data_enabled").value(Boolean.toString(manager.isDataEnabled()));
+                    out.name("data_enabled").value(Boolean.toString(dataEnabled));
 
-                    int dataActivity = manager.getDataActivity();
                     String dataActivityString;
                     switch (dataActivity) {
                         case TelephonyManager.DATA_ACTIVITY_NONE:
@@ -223,7 +276,6 @@ public class TelephonyAPI {
                     }
                     out.name("data_activity").value(dataActivityString);
 
-                    int dataState = manager.getDataState();
                     String dataStateString;
                     switch (dataState) {
                         case TelephonyManager.DATA_DISCONNECTED:
@@ -244,21 +296,9 @@ public class TelephonyAPI {
                     }
                     out.name("data_state").value(dataStateString);
 
-                    int phoneType = manager.getPhoneType();
-
-                    String device_id = null;
-
-                    try {
-                        device_id = phoneType == TelephonyManager.PHONE_TYPE_GSM ? manager.getImei() : manager.getMeid();
-                    } catch (SecurityException e) {
-                        // Failed to obtain device id.
-                        // Android 10+ requires READ_PRIVILEGED_PHONE_STATE
-                        // https://source.android.com/devices/tech/config/device-identifiers
-                    }
-
-                    out.name("device_id").value(device_id);
-                    out.name("device_software_version").value(manager.getDeviceSoftwareVersion());
-                    out.name("phone_count").value(manager.getPhoneCount());
+                    out.name("device_id").value(deviceId);
+                    out.name("device_software_version").value(softwareVersion);
+                    out.name("phone_count").value(phoneCount);
                     String phoneTypeString;
                     switch (phoneType) {
                         case TelephonyManager.PHONE_TYPE_CDMA:
@@ -279,10 +319,9 @@ public class TelephonyAPI {
                     }
                     out.name("phone_type").value(phoneTypeString);
 
-                    out.name("network_operator").value(manager.getNetworkOperator());
-                    out.name("network_operator_name").value(manager.getNetworkOperatorName());
-                    out.name("network_country_iso").value(manager.getNetworkCountryIso());
-                    int networkType = manager.getNetworkType();
+                    out.name("network_operator").value(networkOperator);
+                    out.name("network_operator_name").value(networkOperatorName);
+                    out.name("network_country_iso").value(networkCountry);
                     String networkTypeName;
                     switch (networkType) {
                         case TelephonyManager.NETWORK_TYPE_1xRTT:
@@ -341,24 +380,14 @@ public class TelephonyAPI {
                             break;
                     }
                     out.name("network_type").value(networkTypeName);
-                    out.name("network_roaming").value(manager.isNetworkRoaming());
-                    out.name("sim_country_iso").value(manager.getSimCountryIso());
-                    out.name("sim_operator").value(manager.getSimOperator());
-                    out.name("sim_operator_name").value(manager.getSimOperatorName());
+                    out.name("network_roaming").value(roaming);
+                    out.name("sim_country_iso").value(simCountry);
+                    out.name("sim_operator").value(simOperator);
+                    out.name("sim_operator_name").value(simOperatorName);
 
-                    String sim_serial = null;
-                    String subscriber_id = null;
-                    try {
-                        sim_serial = manager.getSimSerialNumber();
-                        subscriber_id = manager.getSubscriberId();
-                    } catch (SecurityException e) {
-                        // Failed to obtain device id.
-                        // Android 10+.
-                    }
-                    out.name("sim_serial_number").value(sim_serial);
-                    out.name("sim_subscriber_id").value(subscriber_id);
+                    out.name("sim_serial_number").value(simSerial);
+                    out.name("sim_subscriber_id").value(subscriberId);
 
-                    int simState = manager.getSimState();
                     String simStateString;
                     switch (simState) {
                         case TelephonyManager.SIM_STATE_ABSENT:
@@ -401,10 +430,7 @@ public class TelephonyAPI {
             return;
         }
 
-        if(numberExtra.contains("#"))
-            numberExtra = numberExtra.replace("#","%23");
-
-        Uri data = Uri.parse("tel:" + numberExtra);
+        Uri data = Uri.fromParts("tel", numberExtra, null);
 
         Intent callIntent = new Intent(Intent.ACTION_CALL);
         callIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
@@ -412,7 +438,7 @@ public class TelephonyAPI {
 
         try {
             context.startActivity(callIntent);
-        } catch (SecurityException e) {
+        } catch (ActivityNotFoundException | SecurityException e) {
             Logger.logStackTraceWithMessage(LOG_TAG, "Exception in phone call", e);
         }
 

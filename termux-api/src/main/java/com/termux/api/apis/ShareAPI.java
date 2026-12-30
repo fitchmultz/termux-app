@@ -9,7 +9,6 @@ import android.database.MatrixCursor;
 import android.net.Uri;
 import android.os.ParcelFileDescriptor;
 import android.provider.MediaStore;
-import android.text.TextUtils;
 import android.webkit.MimeTypeMap;
 
 import com.termux.api.R;
@@ -64,8 +63,13 @@ public class ShareAPI {
             // Read text to share from stdin.
             ResultReturner.returnData(apiReceiver, intent, new ResultReturner.WithStringInput() {
                 @Override
+                protected boolean trimInput() {
+                    return false;
+                }
+
+                @Override
                 public void writeResult(PrintWriter out) {
-                    if (TextUtils.isEmpty(inputString)) {
+                    if (inputString.isEmpty()) {
                         out.println("Error: Nothing to share");
                         return;
                     }
@@ -78,8 +82,11 @@ public class ShareAPI {
                     if (titleExtra != null) sendIntent.putExtra(Intent.EXTRA_SUBJECT, titleExtra);
                     sendIntent.setType(contentTypeExtra == null ? "text/plain" : contentTypeExtra);
 
+                    if (!defaultReceiverExtra) {
+                        sendIntent = Intent.createChooser(sendIntent, context.getResources().getText(R.string.share_file_chooser_title)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    }
                     try {
-                        context.startActivity(Intent.createChooser(sendIntent, context.getResources().getText(R.string.share_file_chooser_title)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                        context.startActivity(sendIntent);
                     } catch (ActivityNotFoundException e) {
                         Logger.logStackTraceWithMessage(LOG_TAG, "No activity found to handle share intent", e);
                         out.println("ERROR: No activity found to handle share intent");

@@ -38,6 +38,7 @@ public class FingerprintAPI {
     private static final String ERROR_TIMEOUT = "ERROR_TIMEOUT";
     private static final String ERROR_TOO_MANY_FAILED_ATTEMPTS = "ERROR_TOO_MANY_FAILED_ATTEMPTS";
     private static final String ERROR_LOCKOUT = "ERROR_LOCKOUT";
+    private static final String ERROR_LOCKOUT_PERMANENT = "ERROR_LOCKOUT_PERMANENT";
 
     private static final String AUTH_RESULT_SUCCESS = "AUTH_RESULT_SUCCESS";
     private static final String AUTH_RESULT_FAILURE = "AUTH_RESULT_FAILURE";
@@ -70,7 +71,32 @@ public class FingerprintAPI {
             }
             case BiometricManager.BIOMETRIC_ERROR_HW_UNAVAILABLE -> "ERROR_HW_UNAVAILABLE";
             case BiometricManager.BIOMETRIC_ERROR_SECURITY_UPDATE_REQUIRED -> "ERROR_SECURITY_UPDATE_REQUIRED";
+            case BiometricManager.BIOMETRIC_ERROR_UNSUPPORTED -> "ERROR_UNSUPPORTED";
             default -> null;
+        };
+    }
+
+    private static String authenticationError(int code) {
+        return switch (code) {
+            case BiometricPrompt.ERROR_HW_UNAVAILABLE -> "ERROR_HW_UNAVAILABLE";
+            case BiometricPrompt.ERROR_UNABLE_TO_PROCESS -> "ERROR_UNABLE_TO_PROCESS";
+            case BiometricPrompt.ERROR_TIMEOUT -> ERROR_TIMEOUT;
+            case BiometricPrompt.ERROR_NO_SPACE -> "ERROR_NO_SPACE";
+            case BiometricPrompt.ERROR_CANCELED -> "ERROR_CANCELED";
+            case BiometricPrompt.ERROR_LOCKOUT -> ERROR_LOCKOUT;
+            case BiometricPrompt.ERROR_VENDOR -> "ERROR_VENDOR";
+            case BiometricPrompt.ERROR_LOCKOUT_PERMANENT -> ERROR_LOCKOUT_PERMANENT;
+            case BiometricPrompt.ERROR_USER_CANCELED -> "ERROR_USER_CANCELED";
+            case BiometricPrompt.ERROR_NO_BIOMETRICS -> "ERROR_NO_BIOMETRICS";
+            case BiometricPrompt.ERROR_HW_NOT_PRESENT -> "ERROR_HW_NOT_PRESENT";
+            case BiometricPrompt.ERROR_NEGATIVE_BUTTON -> "ERROR_NEGATIVE_BUTTON";
+            case BiometricPrompt.ERROR_NO_DEVICE_CREDENTIAL -> "ERROR_NO_DEVICE_CREDENTIAL";
+            case BiometricPrompt.ERROR_SECURITY_UPDATE_REQUIRED -> "ERROR_SECURITY_UPDATE_REQUIRED";
+            case BiometricPrompt.ERROR_SENSOR_PRIVACY_ENABLED -> "ERROR_SENSOR_PRIVACY_ENABLED";
+            case BiometricPrompt.ERROR_IDENTITY_CHECK_NOT_ACTIVE -> "ERROR_IDENTITY_CHECK_NOT_ACTIVE";
+            case BiometricPrompt.ERROR_NOT_ENABLED_FOR_APPS -> "ERROR_NOT_ENABLED_FOR_APPS";
+            case BiometricPrompt.ERROR_CONTENT_VIEW_MORE_OPTIONS_BUTTON -> "ERROR_CONTENT_VIEW_MORE_OPTIONS_BUTTON";
+            default -> "ERROR_UNKNOWN";
         };
     }
 
@@ -127,9 +153,7 @@ public class FingerprintAPI {
                 biometricPrompt = new BiometricPrompt(this, executor, new BiometricPrompt.AuthenticationCallback() {
                     @Override
                     public void onAuthenticationError(int errorCode, @NonNull CharSequence message) {
-                        boolean lockedOut = errorCode == BiometricPrompt.ERROR_LOCKOUT
-                            || errorCode == BiometricPrompt.ERROR_LOCKOUT_PERMANENT;
-                        if (complete(AUTH_RESULT_FAILURE, lockedOut ? ERROR_LOCKOUT : null, false)) {
+                        if (complete(AUTH_RESULT_FAILURE, authenticationError(errorCode), false)) {
                             Logger.logError(LOG_TAG, message.toString());
                         }
                     }
@@ -171,7 +195,7 @@ public class FingerprintAPI {
                 attempts = failedAttempts;
             }
             List<String> errors = error == null ? List.of()
-                : ERROR_LOCKOUT.equals(error) && attempts >= MAX_ATTEMPTS
+                : attempts >= MAX_ATTEMPTS && (ERROR_LOCKOUT.equals(error) || ERROR_LOCKOUT_PERMANENT.equals(error))
                     ? List.of(error, ERROR_TOO_MANY_FAILED_ATTEMPTS) : List.of(error);
 
             timeoutHandler.removeCallbacks(timeout);

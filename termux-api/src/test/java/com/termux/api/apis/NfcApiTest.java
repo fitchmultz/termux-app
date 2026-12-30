@@ -53,6 +53,8 @@ public class NfcApiTest {
         CommandIO.sockets.clear();
         CommandIO.outputs.clear();
         TagIO.events.clear();
+        TagIO.writeFails = false;
+        TagIO.written = null;
         NfcHardware.adapter = null;
     }
 
@@ -114,6 +116,16 @@ public class NfcApiTest {
             assertEquals("Canceled", new JSONObject(CommandIO.outputs.getFirst()).getString("error"));
             assertEquals("replacement", new JSONObject(CommandIO.outputs.getLast()).getJSONObject("Record").getString("Payload"));
         }
+    }
+
+    @Test public void finishingWithoutTagCompletesThePendingRequestOnce() throws Exception {
+        enableNfc();
+        try (var activity = activity(readRequest("back"))) {
+            activity.get().finish();
+        }
+
+        assertEquals(List.of("back"), CommandIO.sockets);
+        assertEquals("Canceled", new JSONObject(CommandIO.outputs.getFirst()).getString("error"));
     }
 
     @Test public void readDecodesUtf16AndPreservesEmptyAndNonTextPayloads() throws Exception {
@@ -181,11 +193,26 @@ public class NfcApiTest {
                 assertTrue(TagIO.events.isEmpty());
             }
         }
+        TagIO.writeFails = true;
         try (var activity = activity(new Intent(write).putExtra("value", "accepted"))) {
             activity.newIntent(discovery(NfcAdapter.ACTION_TAG_DISCOVERED, NdefRecord.createTextRecord("en", "tag")));
             assertEquals(List.of("connect", "write", "close"), TagIO.events);
             assertTrue(new JSONObject(CommandIO.outputs.getLast()).has("error"));
         }
+    }
+
+    @Test public void successfulNdefWriteReturnsJsonAfterClosingTag() throws Exception {
+        enableNfc();
+        Intent request = readRequest("writer").putExtra("mode", "write")
+            .putExtra("param", "text").putExtra("value", "Fold");
+        try (var activity = activity(request)) {
+            activity.newIntent(discovery(NfcAdapter.ACTION_TAG_DISCOVERED, NdefRecord.createTextRecord("en", "old")));
+        }
+
+        assertEquals(List.of("connect", "write", "close"), TagIO.events);
+        assertArrayEquals(new NdefRecord[]{NdefRecord.createTextRecord("en", "Fold")}, TagIO.written.getRecords());
+        assertEquals(List.of("writer"), CommandIO.sockets);
+        assertEquals("ok", new JSONObject(CommandIO.outputs.getFirst()).getString("status"));
     }
 
     @Test public void invalidRequestsFinishImmediatelyWithoutForegroundDispatch() throws Exception {
@@ -300,11 +327,14 @@ public class NfcApiTest {
     @Implements(Ndef.class)
     public static class TagIO extends ShadowBasicTagTechnology {
         static final List<String> events = new ArrayList<>();
+        static boolean writeFails;
+        static NdefMessage written;
 
         @Override @Implementation protected void connect() { events.add("connect"); }
         @Implementation protected void writeNdefMessage(NdefMessage message) throws IOException {
             events.add("write");
-            throw new IOException("Tag removed while writing");
+            if (writeFails) throw new IOException("Tag removed while writing");
+            written = message;
         }
         @Override @Implementation protected void close() { events.add("close"); }
     }

@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.app.Application;
 import android.content.ActivityNotFoundException;
 import android.content.ContentProvider;
+import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Context;
 import android.content.ContextWrapper;
@@ -38,6 +39,7 @@ import org.robolectric.annotation.Config;
 import org.robolectric.annotation.Implementation;
 import org.robolectric.annotation.Implements;
 import org.robolectric.shadows.ShadowActivity;
+import org.robolectric.shadows.ShadowContentResolver;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -121,6 +123,8 @@ public class SafAndShareApiTest {
         static boolean emitNullStatColumns = false;
         static long statSize = THREE_GIB;
         static long statLastModified = 1_700_000_000_000L;
+        static String createdMime;
+        static RuntimeException providerFailure;
 
         static void reset() {
             returnNullQueryCursor = false;
@@ -129,6 +133,8 @@ public class SafAndShareApiTest {
             emitNullStatColumns = false;
             statSize = THREE_GIB;
             statLastModified = 1_700_000_000_000L;
+            createdMime = null;
+            providerFailure = null;
         }
 
         @Override
@@ -140,6 +146,9 @@ public class SafAndShareApiTest {
         @Override
         public Cursor query(@NonNull Uri uri, @Nullable String[] projection, @Nullable String selection,
                             @Nullable String[] selectionArgs, @Nullable String sortOrder) {
+            if (providerFailure != null && !"children".equals(uri.getLastPathSegment())) {
+                throw providerFailure;
+            }
             if (returnNullQueryCursor) {
                 return null;
             }
@@ -163,7 +172,9 @@ public class SafAndShareApiTest {
         @Nullable
         @Override
         public Bundle call(@NonNull String method, @Nullable String arg, @Nullable Bundle extras) {
+            if (providerFailure != null) throw providerFailure;
             if ("android:createDocument".equals(method)) {
+                createdMime = extras.getString(DocumentsContract.Document.COLUMN_MIME_TYPE);
                 Bundle out = new Bundle();
                 if (!returnNullCreatedUri) {
                     out.putParcelable("uri", DocumentsContract.buildDocumentUri(TEST_DOC_AUTHORITY, "created-1"));
@@ -176,6 +187,7 @@ public class SafAndShareApiTest {
         @Nullable
         @Override
         public ParcelFileDescriptor openFile(@NonNull Uri uri, @NonNull String mode) throws FileNotFoundException {
+            if (providerFailure != null) throw providerFailure;
             if (returnNullOpenFile) {
                 return null;
             }
@@ -330,6 +342,74 @@ public class SafAndShareApiTest {
     }
 
     @Test
+    public void safApiCreateDocumentDefaultsBlankMimeType() {
+        var tree = DocumentsContract.buildTreeDocumentUri(TEST_DOC_AUTHORITY, "root");
+        for (String mime : new String[]{ null, "", " \t ", "text/plain" }) {
+            SAFAPI.onReceive(receiver, app, new Intent()
+                .putExtra("safmethod", "createDocument")
+                .putExtra("treeuri", tree.toString())
+                .putExtra("filename", "notes.txt")
+                .putExtra("mimetype", mime));
+            assertEquals(mime == null || mime.isBlank() ? "application/octet-stream" : mime,
+                FakeDocumentsProvider.createdMime);
+            assertEquals("content://" + TEST_DOC_AUTHORITY + "/document/created-1\n",
+                CapturingResultReturner.outputs.getFirst());
+            CapturingResultReturner.reset();
+        }
+    }
+
+    @Test
+    public void safApiProviderFailuresReturnAnErrorInsteadOfEscapingOrTruncatingJson() {
+        var tree = DocumentsContract.buildTreeDocumentUri(TEST_DOC_AUTHORITY, "root");
+        var document = DocumentsContract.buildDocumentUri(TEST_DOC_AUTHORITY, "doc-1");
+        for (String method : List.of("createDocument", "listDirectory", "statURI", "writeDocument")) {
+            FakeDocumentsProvider.providerFailure = "listDirectory".equals(method)
+                ? new IllegalStateException("provider disconnected")
+                : new SecurityException("document access revoked");
+            SAFAPI.onReceive(receiver, app, new Intent()
+                .putExtra("safmethod", method)
+                .putExtra("treeuri", tree.toString())
+                .putExtra("uri", ("statURI".equals(method) ? tree : document).toString())
+                .putExtra("filename", "notes.txt"));
+            assertNull(method, CapturingResultReturner.lastException);
+            assertEquals(method, 1, CapturingResultReturner.outputs.size());
+            String output = CapturingResultReturner.outputs.getFirst();
+            assertTrue(method + ": " + output, output.startsWith("ERROR: "));
+            assertEquals(method, 1, output.lines().count());
+            CapturingResultReturner.reset();
+        }
+
+        // Binary readDocument must fail transport with IOException rather than injecting ERROR text into binary stdout.
+        FakeDocumentsProvider.providerFailure = new SecurityException("document access revoked");
+        SAFAPI.onReceive(receiver, app, new Intent()
+            .putExtra("safmethod", "readDocument")
+            .putExtra("uri", document.toString()));
+        assertTrue("Expected IOException for binary read failure, got: " + CapturingResultReturner.lastException,
+            CapturingResultReturner.lastException instanceof java.io.IOException);
+        assertTrue("Binary read failure must not inject error text into output",
+            CapturingResultReturner.outputs.isEmpty() || CapturingResultReturner.outputs.getFirst().isEmpty());
+        CapturingResultReturner.reset();
+    }
+
+    @Test
+    public void safApiRemoveDocumentPreservesInvalidDocumentExitCode() {
+        var document = DocumentsContract.buildDocumentUri(TEST_DOC_AUTHORITY, "doc-1");
+        var request = new Intent().putExtra("safmethod", "removeDocument").putExtra("uri", document.toString());
+
+        FakeDocumentsProvider.providerFailure = new IllegalArgumentException("No such document");
+        SAFAPI.onReceive(receiver, app, new Intent(request));
+        assertNull(CapturingResultReturner.lastException);
+        assertEquals(List.of("2\n"), CapturingResultReturner.outputs);
+
+        CapturingResultReturner.reset();
+        FakeDocumentsProvider.providerFailure = new SecurityException("document access revoked");
+        SAFAPI.onReceive(receiver, app, new Intent(request));
+        assertNull(CapturingResultReturner.lastException);
+        assertEquals(List.of("ERROR: Failed to remove document: document access revoked\n"),
+            CapturingResultReturner.outputs);
+    }
+
+    @Test
     public void safApiReadAndWriteDocumentHandleNullStreamsWithoutNpe() {
         FakeDocumentsProvider.returnNullOpenFile = true;
         Uri docUri = DocumentsContract.buildDocumentUri(TEST_DOC_AUTHORITY, "doc-1");
@@ -435,6 +515,31 @@ public class SafAndShareApiTest {
         assertEquals(zeroFlagTree.toString() + "\n", CapturingResultReturner.outputs.get(0));
     }
 
+    @Test
+    @Config(shadows = RejectingGrantResolver.class)
+    public void safActivityReturnsSelectedUriWhenProviderDeniesPersistingGrant() {
+        var uri = DocumentsContract.buildTreeDocumentUri(TEST_DOC_AUTHORITY, "transient");
+        try (var controller = Robolectric.buildActivity(TestableSAFActivity.class, new Intent()).create()) {
+            var activity = controller.get();
+            var result = new Intent().setData(uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            activity.onActivityResult(0, Activity.RESULT_OK, result);
+            assertTrue(activity.isFinishing());
+            RejectingGrantResolver resolver = org.robolectric.shadow.api.Shadow.extract(activity.getContentResolver());
+            assertEquals(1, resolver.attempts);
+        }
+        assertEquals(List.of(uri + "\n"), CapturingResultReturner.outputs);
+    }
+
+    @Implements(ContentResolver.class)
+    public static class RejectingGrantResolver extends ShadowContentResolver {
+        int attempts;
+
+        @Implementation @Override protected void takePersistableUriPermission(Uri uri, int flags) {
+            attempts++;
+            throw new SecurityException("No persistable grant");
+        }
+    }
+
     // -------------------------------------------------------------------------
     // S24-10: SAFAPI.statDocument null column guards & 64-bit size
     // -------------------------------------------------------------------------
@@ -523,6 +628,36 @@ public class SafAndShareApiTest {
         assertNotNull(target);
         assertEquals("Invalid action must fall back to Intent.ACTION_VIEW",
             Intent.ACTION_VIEW, target.getAction());
+    }
+
+    @Test
+    public void shareApiPreservesTextWhitespaceButDoesNotShareEmptyInput() {
+        for (String text : List.of("  first line\nsecond line  \n", " \t\n")) {
+            CapturingResultReturner.stdin = text;
+            ShareAPI.onReceive(receiver, app, new Intent().putExtra("action", "send"));
+            Intent chooser = shadowOf(app).getNextStartedActivity();
+            assertNotNull(chooser);
+            assertEquals(Intent.ACTION_CHOOSER, chooser.getAction());
+            Intent target = chooser.getParcelableExtra(Intent.EXTRA_INTENT, Intent.class);
+            assertEquals(text, target.getStringExtra(Intent.EXTRA_TEXT));
+        }
+
+        CapturingResultReturner.reset();
+        ShareAPI.onReceive(receiver, app, new Intent().putExtra("action", "send"));
+        assertNull(shadowOf(app).getNextStartedActivity());
+        assertTrue(CapturingResultReturner.outputs.getFirst().contains("Nothing to share"));
+    }
+
+    @Test
+    public void shareApiSendsTextDirectlyWhenDefaultReceiverIsRequested() {
+        CapturingResultReturner.stdin = "hello";
+        ShareAPI.onReceive(receiver, app, new Intent().putExtra("action", "send")
+            .putExtra("default-receiver", true));
+        Intent target = shadowOf(app).getNextStartedActivity();
+        assertNotNull(target);
+        assertEquals(Intent.ACTION_SEND, target.getAction());
+        assertEquals("hello", target.getStringExtra(Intent.EXTRA_TEXT));
+        assertEquals("text/plain", target.getType());
     }
 
     @Test

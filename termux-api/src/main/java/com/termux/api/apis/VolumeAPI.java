@@ -42,7 +42,12 @@ public class VolumeAPI {
                 String error = "ERROR: Unknown stream: " + streamName;
                 printError(receiver, intent, error);
             } else {
-                setStreamVolume(intent, audioManager, stream);
+                try {
+                    setStreamVolume(intent, audioManager, stream);
+                } catch (RuntimeException e) { // Includes SecurityException for Do Not Disturb restrictions.
+                    printError(receiver, intent, "ERROR: Cannot set " + streamName + " volume: " + e.getMessage());
+                    return;
+                }
                 ResultReturner.noteDone(receiver, intent);
             }
         } else {

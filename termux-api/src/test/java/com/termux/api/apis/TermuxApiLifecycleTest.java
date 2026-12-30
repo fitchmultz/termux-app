@@ -6,8 +6,10 @@ import android.content.Intent;
 import android.hardware.Sensor;
 import android.hardware.SensorEvent;
 import android.hardware.SensorManager;
+import android.location.Location;
 import android.location.LocationListener;
 import android.location.LocationManager;
+import android.os.CancellationSignal;
 import android.media.MediaPlayer;
 import android.os.HandlerThread;
 import android.os.Looper;
@@ -901,6 +903,14 @@ public class TermuxApiLifecycleTest {
     public static class ThrowingLocationManagerShadow extends ShadowLocationManager {
         @Implementation
         @Override
+        public void getCurrentLocation(String provider, CancellationSignal signal,
+                                       java.util.concurrent.Executor executor,
+                                       java.util.function.Consumer<Location> consumer) {
+            throw new SecurityException("simulated location provider failure");
+        }
+
+        @Implementation
+        @Override
         public void requestSingleUpdate(String provider, LocationListener listener, Looper looper) {
             throw new SecurityException("simulated location provider failure");
         }
@@ -960,7 +970,7 @@ public class TermuxApiLifecycleTest {
 
         HandlerThread thread = TestLocationService.lastThread.get();
         assertNotNull("Location thread should have been started", thread);
-        assertTrue("locationThread.quitSafely() must run in finally when requestSingleUpdate throws",
+        assertTrue("locationThread.quitSafely() must run in finally when location registration throws",
             TestLocationService.quitSafelyCalled.get());
         thread.join(3000);
         assertFalse("Location HandlerThread must exit after quitSafely()", thread.isAlive());

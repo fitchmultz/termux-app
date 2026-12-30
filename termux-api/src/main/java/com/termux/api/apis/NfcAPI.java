@@ -95,11 +95,7 @@ public class NfcAPI {
             } else if (action == null) {
                 // singleTop also routes a new CLI invocation to this activity when it is on top.
                 if (requestIntent != null) {
-                    ResultReturner.returnData(getApplicationContext(), requestIntent, new ResultReturner.ResultJsonWriter() {
-                        @Override public void writeJson(JsonWriter out) throws IOException {
-                            writeError(out, "Canceled", "Superseded by a new NFC request");
-                        }
-                    });
+                    cancelRequest("Superseded by a new NFC request");
                 }
                 setIntent(intent);
                 requestIntent = intent;
@@ -114,6 +110,27 @@ public class NfcAPI {
                 adapter.disableForegroundDispatch(this);
             }
             super.onPause();
+        }
+
+        @Override
+        protected void onDestroy() {
+            try {
+                if (requestIntent != null && isFinishing() && !isChangingConfigurations()) {
+                    cancelRequest("NFC activity closed before discovering a tag");
+                }
+            } finally {
+                super.onDestroy();
+            }
+        }
+
+        private void cancelRequest(String description) {
+            Intent request = requestIntent;
+            requestIntent = null;
+            ResultReturner.returnData(getApplicationContext(), request, new ResultReturner.ResultJsonWriter() {
+                @Override public void writeJson(JsonWriter out) throws IOException {
+                    writeError(out, "Canceled", description);
+                }
+            });
         }
 
         private void handleImmediateRequest() {
@@ -201,7 +218,9 @@ public class NfcAPI {
                             writeNdefTag(discovery, request.getStringExtra("value"));
                         } catch (IOException | FormatException | IllegalArgumentException | SecurityException e) {
                             writeError(out, "exception", e.getMessage());
+                            return;
                         }
+                        out.beginObject().name("status").value("ok").endObject();
                     } else if ("read".equals(mode)) {
                         if ("full".equals(param)) {
                             readFullNDEFTag(discovery, out);

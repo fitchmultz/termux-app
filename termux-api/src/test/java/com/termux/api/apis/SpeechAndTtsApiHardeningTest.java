@@ -53,6 +53,7 @@ public class SpeechAndTtsApiHardeningTest {
 
     @Before public void resetTransportAndEngine() {
         Output.stdout = null;
+        Output.writerCheckError = false;
         TtsEngine.shutdowns = 0;
     }
 
@@ -144,6 +145,18 @@ public class SpeechAndTtsApiHardeningTest {
         try {
             assertTrue(speak(controller.get(), new Intent().putExtra("text", "engine error"))
                 .startsWith("ERROR: "));
+        } finally {
+            controller.destroy();
+        }
+    }
+
+    @Test public void ttsListAvailableFlushesJsonWithoutClosingPrintWriter() throws Exception {
+        var controller = Robolectric.buildService(TextToSpeechAPI.TextToSpeechService.class).create();
+        try {
+            String out = speak(controller.get(), new Intent().putExtra("engine", "LIST_AVAILABLE"));
+            assertFalse("LIST_AVAILABLE must not close PrintWriter before out.println()", Output.writerCheckError);
+            assertTrue("Expected JSON array with trailing newline, got: " + out,
+                out.contains("\"name\": \"com.test.tts\"") && out.endsWith("\n"));
         } finally {
             controller.destroy();
         }
@@ -247,6 +260,7 @@ public class SpeechAndTtsApiHardeningTest {
     @Implements(value = ResultReturner.class, isInAndroidSdk = false)
     public static class Output {
         static String stdout;
+        static boolean writerCheckError;
 
         @Implementation protected static void returnData(Object context, Intent intent,
                 ResultReturner.ResultWriter writer) throws Exception {
@@ -255,7 +269,10 @@ public class SpeechAndTtsApiHardeningTest {
                 input.setInput(new ByteArrayInputStream((text == null ? "" : text).getBytes(StandardCharsets.UTF_8)));
             }
             StringWriter output = new StringWriter();
-            writer.writeResult(new PrintWriter(output));
+            PrintWriter pw = new PrintWriter(output);
+            writer.writeResult(pw);
+            pw.flush();
+            writerCheckError = pw.checkError();
             stdout = output.toString();
         }
     }
@@ -268,6 +285,15 @@ public class SpeechAndTtsApiHardeningTest {
         @Implementation protected void __constructor__(Context context, TextToSpeech.OnInitListener init,
                 String engine) {
             init.onInit("offline".equals(engine) ? TextToSpeech.ERROR : TextToSpeech.SUCCESS);
+        }
+
+        @Implementation protected String getDefaultEngine() { return "com.test.tts"; }
+
+        @Implementation protected List<TextToSpeech.EngineInfo> getEngines() {
+            TextToSpeech.EngineInfo info = new TextToSpeech.EngineInfo();
+            info.name = "com.test.tts";
+            info.label = "Test TTS";
+            return List.of(info);
         }
 
         @Implementation protected int setOnUtteranceProgressListener(UtteranceProgressListener listener) {

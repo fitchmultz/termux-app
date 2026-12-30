@@ -104,19 +104,19 @@ public class TextToSpeechAPI {
                         }
 
                         if ("LIST_AVAILABLE".equals(speechEngine)) {
-                            try (JsonWriter writer = new JsonWriter(out)) {
-                                writer.setIndent("  ");
-                                String defaultEngineName = tts.getDefaultEngine();
-                                writer.beginArray();
-                                for (EngineInfo info : tts.getEngines()) {
-                                    writer.beginObject();
-                                    writer.name("name").value(info.name);
-                                    writer.name("label").value(info.label);
-                                    writer.name("default").value(defaultEngineName.equals(info.name));
-                                    writer.endObject();
-                                }
-                                writer.endArray();
+                            JsonWriter writer = new JsonWriter(out);
+                            writer.setIndent("  ");
+                            String defaultEngineName = tts.getDefaultEngine();
+                            writer.beginArray();
+                            for (EngineInfo info : tts.getEngines()) {
+                                writer.beginObject();
+                                writer.name("name").value(info.name);
+                                writer.name("label").value(info.label);
+                                writer.name("default").value(defaultEngineName.equals(info.name));
+                                writer.endObject();
                             }
+                            writer.endArray();
+                            writer.flush();
                             out.println();
                             return;
                         }
