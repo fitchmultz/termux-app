@@ -38,13 +38,13 @@ public class BrightnessAPI {
                 int mode = intent.getBooleanExtra("auto", false)
                     ? Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC
                     : Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL;
-                if (!Settings.System.putInt(resolver, Settings.System.SCREEN_BRIGHTNESS_MODE, mode)) {
+                if (!writeOrConfirm(resolver, Settings.System.SCREEN_BRIGHTNESS_MODE, mode)) {
                     return "Failed to change the screen brightness mode.";
                 }
             }
             if (intent.hasExtra("brightness")) {
                 int brightness = Math.clamp(intent.getIntExtra("brightness", 0), 0, 255);
-                if (!Settings.System.putInt(resolver, Settings.System.SCREEN_BRIGHTNESS, brightness)) {
+                if (!writeOrConfirm(resolver, Settings.System.SCREEN_BRIGHTNESS, brightness)) {
                     return "Failed to change the screen brightness.";
                 }
             }
@@ -53,5 +53,11 @@ public class BrightnessAPI {
             return "Failed to change the screen brightness: " + e.getMessage();
         }
         return null;
+    }
+
+    private static boolean writeOrConfirm(ContentResolver resolver, String key, int value) {
+        // SettingsProvider can return false when the requested value is already set.
+        return Settings.System.putInt(resolver, key, value)
+            || Settings.System.getInt(resolver, key, Integer.MIN_VALUE) == value;
     }
 }

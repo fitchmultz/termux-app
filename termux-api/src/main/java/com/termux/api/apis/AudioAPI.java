@@ -34,12 +34,17 @@ public class AudioAPI {
                 for (AudioDeviceInfo device : am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)) {
                     switch (device.getType()) {
                         case AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+                             AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
+                             AudioDeviceInfo.TYPE_HEARING_AID,
                              AudioDeviceInfo.TYPE_BLE_HEADSET,
-                             AudioDeviceInfo.TYPE_BLE_SPEAKER -> bluetooth = true;
+                             AudioDeviceInfo.TYPE_BLE_SPEAKER,
+                             AudioDeviceInfo.TYPE_BLE_HEARING_AID,
+                             AudioDeviceInfo.TYPE_BLE_BROADCAST -> bluetooth = true;
                         case AudioDeviceInfo.TYPE_WIRED_HEADSET,
                              AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
                              AudioDeviceInfo.TYPE_USB_HEADSET,
-                             AudioDeviceInfo.TYPE_USB_DEVICE -> wired = true;
+                             AudioDeviceInfo.TYPE_USB_DEVICE,
+                             AudioDeviceInfo.TYPE_USB_ACCESSORY -> wired = true;
                     }
                 }
 

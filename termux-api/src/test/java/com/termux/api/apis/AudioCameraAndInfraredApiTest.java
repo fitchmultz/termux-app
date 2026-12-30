@@ -95,19 +95,20 @@ public class AudioCameraAndInfraredApiTest {
     @Test public void audioRecognizesBluetoothWiredAndUsbOutputsWithoutCountingInputDevices() throws Exception {
         var hal = shadowOf(app.getSystemService(AudioManager.class));
         hal.setInputDevices(List.of(device(AudioDeviceInfo.TYPE_USB_DEVICE)));
-        for (int type : List.of(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, AudioDeviceInfo.TYPE_BLE_HEADSET,
-                AudioDeviceInfo.TYPE_BLE_SPEAKER)) {
+        for (int type : List.of(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
+                AudioDeviceInfo.TYPE_HEARING_AID, AudioDeviceInfo.TYPE_BLE_HEADSET, AudioDeviceInfo.TYPE_BLE_SPEAKER,
+                AudioDeviceInfo.TYPE_BLE_HEARING_AID, AudioDeviceInfo.TYPE_BLE_BROADCAST)) {
             hal.setOutputDevices(List.of(device(type)));
             JSONObject audio = audio(app);
-            assertTrue(audio.getBoolean("BLUETOOTH_A2DP_IS_ON"));
+            assertTrue("Bluetooth output type " + type, audio.getBoolean("BLUETOOTH_A2DP_IS_ON"));
             assertFalse(audio.getBoolean("WIREDHEADSET_IS_CONNECTED"));
         }
         for (int type : List.of(AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
-                AudioDeviceInfo.TYPE_USB_HEADSET, AudioDeviceInfo.TYPE_USB_DEVICE)) {
+                AudioDeviceInfo.TYPE_USB_HEADSET, AudioDeviceInfo.TYPE_USB_DEVICE, AudioDeviceInfo.TYPE_USB_ACCESSORY)) {
             hal.setOutputDevices(List.of(device(type)));
             JSONObject audio = audio(app);
             assertFalse(audio.getBoolean("BLUETOOTH_A2DP_IS_ON"));
-            assertTrue(audio.getBoolean("WIREDHEADSET_IS_CONNECTED"));
+            assertTrue("Wired output type " + type, audio.getBoolean("WIREDHEADSET_IS_CONNECTED"));
         }
         hal.setOutputDevices(List.of(device(AudioDeviceInfo.TYPE_BUILTIN_SPEAKER)));
         JSONObject speaker = audio(app);

@@ -194,15 +194,34 @@ public class WifiBatteryAndBrightnessApiTest {
 
     @Test
     @Config(shadows = RefusingSettings.class)
+    public void brightnessAcceptsUnchangedSettingsAcrossConsecutiveManualCommands() throws Exception {
+        setWriteSettingsMode(AppOpsManager.MODE_ALLOWED);
+        ContentResolver resolver = app.getContentResolver();
+        Settings.System.putInt(resolver, Settings.System.SCREEN_BRIGHTNESS_MODE,
+            Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC);
+
+        for (int level : List.of(100, 200, 200)) {
+            assertEquals("", brightness(new Intent().putExtra("auto", false).putExtra("brightness", level)));
+            assertEquals(Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL,
+                Settings.System.getInt(resolver, Settings.System.SCREEN_BRIGHTNESS_MODE));
+            assertEquals(level, Settings.System.getInt(resolver, Settings.System.SCREEN_BRIGHTNESS));
+        }
+    }
+
+    @Test
+    @Config(shadows = RefusingSettings.class)
     public void brightnessReportsBothRejectedSettingsAndProviderExceptions() throws Exception {
         setWriteSettingsMode(AppOpsManager.MODE_ALLOWED);
         assertTrue(Settings.System.canWrite(app));
+        ContentResolver resolver = app.getContentResolver();
+        Settings.System.putInt(resolver, Settings.System.SCREEN_BRIGHTNESS, 140);
         RefusingSettings.rejectedKey = Settings.System.SCREEN_BRIGHTNESS_MODE;
         RefusingSettings.failure = null;
         try {
             assertTrue(brightness(new Intent().putExtra("auto", true)).contains("brightness mode"));
             RefusingSettings.rejectedKey = Settings.System.SCREEN_BRIGHTNESS;
             assertTrue(brightness(new Intent().putExtra("brightness", 50)).contains("ERROR:"));
+            assertEquals(140, Settings.System.getInt(resolver, Settings.System.SCREEN_BRIGHTNESS));
             for (RuntimeException e : List.of(new SecurityException("permission revoked"),
                     new IllegalArgumentException("provider rejected value"))) {
                 RefusingSettings.failure = e;
@@ -261,6 +280,10 @@ public class WifiBatteryAndBrightnessApiTest {
                 if (failure != null) {
                     throw failure;
                 }
+                return false;
+            }
+            // Android's SettingsProvider can report no change as false.
+            if (Settings.System.getInt(resolver, key, Integer.MIN_VALUE) == value) {
                 return false;
             }
             return reflector(DirectSettings.class).putInt(resolver, key, value);
