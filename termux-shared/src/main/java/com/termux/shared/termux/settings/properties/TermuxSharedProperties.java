@@ -5,10 +5,10 @@ import android.content.Context;
 import androidx.annotation.NonNull;
 
 import com.termux.shared.logger.Logger;
-import com.termux.shared.data.DataUtils;
 import com.termux.shared.settings.properties.SharedProperties;
 import com.termux.shared.settings.properties.SharedPropertiesParser;
 import com.termux.shared.termux.TermuxConstants;
+import com.termux.shared.termux.file.TermuxFileUtils;
 
 import java.io.File;
 import java.util.HashMap;
@@ -25,8 +25,8 @@ public abstract class TermuxSharedProperties {
     protected final List<String> mPropertiesFilePaths;
     protected final Set<String> mPropertiesList;
     protected final SharedPropertiesParser mSharedPropertiesParser;
-    protected File mPropertiesFile;
-    protected SharedProperties mSharedProperties;
+    protected volatile File mPropertiesFile;
+    protected volatile SharedProperties mSharedProperties;
 
     public static final String LOG_TAG = "TermuxSharedProperties";
 
@@ -47,11 +47,12 @@ public abstract class TermuxSharedProperties {
         // Properties files must be searched everytime since no file may exist when constructor is
         // called or a higher priority file may have been created afterward. Otherwise, if no file
         // was found, then default props would keep loading, since mSharedProperties would be null. #2836
-        mPropertiesFile = SharedProperties.getPropertiesFileFromList(mPropertiesFilePaths, LOG_TAG);
-        mSharedProperties = null;
-        mSharedProperties = new SharedProperties(mContext, mPropertiesFile, mPropertiesList, mSharedPropertiesParser);
+        File propertiesFile = SharedProperties.getPropertiesFileFromList(mPropertiesFilePaths, LOG_TAG);
+        SharedProperties next = new SharedProperties(mContext, propertiesFile, mPropertiesList, mSharedPropertiesParser);
+        next.loadPropertiesFromDisk();
+        mPropertiesFile = propertiesFile;
+        mSharedProperties = next;
 
-        mSharedProperties.loadPropertiesFromDisk();
         dumpPropertiesToLog();
         dumpInternalPropertiesToLog();
     }
@@ -70,7 +71,8 @@ public abstract class TermuxSharedProperties {
      * raised while reading the file.
      */
     public Properties getProperties(boolean cached) {
-        return mSharedProperties.getProperties(cached);
+        final SharedProperties props = mSharedProperties;
+        return props.getProperties(cached);
     }
 
     /**
@@ -84,7 +86,8 @@ public abstract class TermuxSharedProperties {
      * @return Returns the {@link String} object. This will be {@code null} if key is not found.
      */
     public String getPropertyValue(String key, String def, boolean cached) {
-        return SharedProperties.getDefaultIfNull(mSharedProperties.getProperty(key, cached), def);
+        final SharedProperties props = mSharedProperties;
+        return SharedProperties.getDefaultIfNull(props.getProperty(key, cached), def);
     }
 
     /**
@@ -135,7 +138,8 @@ public abstract class TermuxSharedProperties {
      * @return Returns a copy of {@link Map} object.
      */
     public Map<String, Object> getInternalProperties() {
-        return mSharedProperties.getInternalProperties();
+        final SharedProperties props = mSharedProperties;
+        return props.getInternalProperties();
     }
 
     /**
@@ -152,13 +156,14 @@ public abstract class TermuxSharedProperties {
      * the object stored against the key is {@code null}.
      */
     public Object getInternalPropertyValue(String key, boolean cached) {
+        final SharedProperties props = mSharedProperties;
         Object value;
         if (cached) {
-            value = mSharedProperties.getInternalProperty(key);
+            value = props.getInternalProperty(key);
             // If the value is not null since key was found or if the value was null since the
             // object stored for the key was itself null, we detect the later by checking if the key
             // exists in the map.
-            if (value != null || mSharedProperties.getInternalProperties().containsKey(key)) {
+            if (value != null || props.getInternalProperties().containsKey(key)) {
                 return value;
             } else {
                 // This should not happen normally unless mMap was modified after the
@@ -171,7 +176,7 @@ public abstract class TermuxSharedProperties {
             }
         } else {
             // We get the property value directly from file and return its internal value
-            return getInternalTermuxPropertyValueFromValue(mContext, key, mSharedProperties.getProperty(key, false));
+            return getInternalTermuxPropertyValueFromValue(mContext, key, props.getProperty(key, false));
         }
     }
 
@@ -309,6 +314,34 @@ public abstract class TermuxSharedProperties {
         return (int) SharedProperties.getDefaultIfNotInMap(TermuxPropertyConstants.KEY_BELL_BEHAVIOUR, TermuxPropertyConstants.MAP_BELL_BEHAVIOUR, SharedProperties.toLowerCase(value), TermuxPropertyConstants.DEFAULT_IVALUE_BELL_BEHAVIOUR, true, LOG_TAG);
     }
 
+    private static int parseIntProperty(String key, String value, int def, int min, int max, boolean ignoreErrorIfValueZero) {
+        if (value == null) return def;
+        final int parsed;
+        try {
+            parsed = Integer.parseInt(value);
+        } catch (NumberFormatException e) {
+            Logger.logError(LOG_TAG, "The value \"" + value + "\" for the key \"" + key + "\" is not a valid integer. Using default value \"" + def + "\" instead.");
+            return def;
+        }
+        return SharedProperties.getDefaultIfNotInRange(key, parsed, def, min, max, true, ignoreErrorIfValueZero, LOG_TAG);
+    }
+
+    private static float parseFloatProperty(String key, String value, float def, float min, float max, boolean ignoreErrorIfValueZero) {
+        if (value == null) return def;
+        final float parsed;
+        try {
+            parsed = Float.parseFloat(value);
+        } catch (NumberFormatException e) {
+            Logger.logError(LOG_TAG, "The value \"" + value + "\" for the key \"" + key + "\" is not a valid float. Using default value \"" + def + "\" instead.");
+            return def;
+        }
+        if (!Float.isFinite(parsed)) {
+            Logger.logError(LOG_TAG, "The value \"" + value + "\" for the key \"" + key + "\" is not a finite float. Using default value \"" + def + "\" instead.");
+            return def;
+        }
+        return SharedProperties.getDefaultIfNotInRange(key, parsed, def, min, max, true, ignoreErrorIfValueZero, LOG_TAG);
+    }
+
     /**
      * Returns the int for the value if its not null and is between
      * {@link TermuxPropertyConstants#IVALUE_DELETE_TMPDIR_FILES_OLDER_THAN_X_DAYS_ON_EXIT_MIN} and
@@ -319,12 +352,12 @@ public abstract class TermuxSharedProperties {
      * @return Returns the internal value for value.
      */
     public static int getDeleteTMPDIRFilesOlderThanXDaysOnExitInternalPropertyValueFromValue(String value) {
-        return SharedProperties.getDefaultIfNotInRange(TermuxPropertyConstants.KEY_DELETE_TMPDIR_FILES_OLDER_THAN_X_DAYS_ON_EXIT,
-            DataUtils.getIntFromString(value, TermuxPropertyConstants.DEFAULT_IVALUE_DELETE_TMPDIR_FILES_OLDER_THAN_X_DAYS_ON_EXIT),
+        return parseIntProperty(TermuxPropertyConstants.KEY_DELETE_TMPDIR_FILES_OLDER_THAN_X_DAYS_ON_EXIT,
+            value,
             TermuxPropertyConstants.DEFAULT_IVALUE_DELETE_TMPDIR_FILES_OLDER_THAN_X_DAYS_ON_EXIT,
             TermuxPropertyConstants.IVALUE_DELETE_TMPDIR_FILES_OLDER_THAN_X_DAYS_ON_EXIT_MIN,
             TermuxPropertyConstants.IVALUE_DELETE_TMPDIR_FILES_OLDER_THAN_X_DAYS_ON_EXIT_MAX,
-            true, true, LOG_TAG);
+            true);
     }
 
     /**
@@ -337,12 +370,12 @@ public abstract class TermuxSharedProperties {
      * @return Returns the internal value for value.
      */
     public static int getTerminalCursorBlinkRateInternalPropertyValueFromValue(String value) {
-        return SharedProperties.getDefaultIfNotInRange(TermuxPropertyConstants.KEY_TERMINAL_CURSOR_BLINK_RATE,
-            DataUtils.getIntFromString(value, TermuxPropertyConstants.DEFAULT_IVALUE_TERMINAL_CURSOR_BLINK_RATE),
+        return parseIntProperty(TermuxPropertyConstants.KEY_TERMINAL_CURSOR_BLINK_RATE,
+            value,
             TermuxPropertyConstants.DEFAULT_IVALUE_TERMINAL_CURSOR_BLINK_RATE,
             TermuxPropertyConstants.IVALUE_TERMINAL_CURSOR_BLINK_RATE_MIN,
             TermuxPropertyConstants.IVALUE_TERMINAL_CURSOR_BLINK_RATE_MAX,
-            true, true, LOG_TAG);
+            true);
     }
 
     /**
@@ -367,12 +400,12 @@ public abstract class TermuxSharedProperties {
      * @return Returns the internal value for value.
      */
     public static int getTerminalMarginHorizontalInternalPropertyValueFromValue(String value) {
-        return SharedProperties.getDefaultIfNotInRange(TermuxPropertyConstants.KEY_TERMINAL_MARGIN_HORIZONTAL,
-            DataUtils.getIntFromString(value, TermuxPropertyConstants.DEFAULT_IVALUE_TERMINAL_MARGIN_HORIZONTAL),
+        return parseIntProperty(TermuxPropertyConstants.KEY_TERMINAL_MARGIN_HORIZONTAL,
+            value,
             TermuxPropertyConstants.DEFAULT_IVALUE_TERMINAL_MARGIN_HORIZONTAL,
             TermuxPropertyConstants.IVALUE_TERMINAL_MARGIN_HORIZONTAL_MIN,
             TermuxPropertyConstants.IVALUE_TERMINAL_MARGIN_HORIZONTAL_MAX,
-            true, true, LOG_TAG);
+            true);
     }
 
     /**
@@ -385,12 +418,12 @@ public abstract class TermuxSharedProperties {
      * @return Returns the internal value for value.
      */
     public static int getTerminalMarginVerticalInternalPropertyValueFromValue(String value) {
-        return SharedProperties.getDefaultIfNotInRange(TermuxPropertyConstants.KEY_TERMINAL_MARGIN_VERTICAL,
-            DataUtils.getIntFromString(value, TermuxPropertyConstants.DEFAULT_IVALUE_TERMINAL_MARGIN_VERTICAL),
+        return parseIntProperty(TermuxPropertyConstants.KEY_TERMINAL_MARGIN_VERTICAL,
+            value,
             TermuxPropertyConstants.DEFAULT_IVALUE_TERMINAL_MARGIN_VERTICAL,
             TermuxPropertyConstants.IVALUE_TERMINAL_MARGIN_VERTICAL_MIN,
             TermuxPropertyConstants.IVALUE_TERMINAL_MARGIN_VERTICAL_MAX,
-            true, true, LOG_TAG);
+            true);
     }
 
     /**
@@ -403,16 +436,16 @@ public abstract class TermuxSharedProperties {
      * @return Returns the internal value for value.
      */
     public static int getTerminalTranscriptRowsInternalPropertyValueFromValue(String value) {
-        return SharedProperties.getDefaultIfNotInRange(TermuxPropertyConstants.KEY_TERMINAL_TRANSCRIPT_ROWS,
-            DataUtils.getIntFromString(value, TermuxPropertyConstants.DEFAULT_IVALUE_TERMINAL_TRANSCRIPT_ROWS),
+        return parseIntProperty(TermuxPropertyConstants.KEY_TERMINAL_TRANSCRIPT_ROWS,
+            value,
             TermuxPropertyConstants.DEFAULT_IVALUE_TERMINAL_TRANSCRIPT_ROWS,
             TermuxPropertyConstants.IVALUE_TERMINAL_TRANSCRIPT_ROWS_MIN,
             TermuxPropertyConstants.IVALUE_TERMINAL_TRANSCRIPT_ROWS_MAX,
-            true, true, LOG_TAG);
+            false);
     }
 
     /**
-     * Returns the int for the value if its not null and is between
+     * Returns the float for the value if its not null and is between
      * {@link TermuxPropertyConstants#IVALUE_TERMINAL_TOOLBAR_HEIGHT_SCALE_FACTOR_MIN} and
      * {@link TermuxPropertyConstants#IVALUE_TERMINAL_TOOLBAR_HEIGHT_SCALE_FACTOR_MAX},
      * otherwise returns {@link TermuxPropertyConstants#DEFAULT_IVALUE_TERMINAL_TOOLBAR_HEIGHT_SCALE_FACTOR}.
@@ -421,12 +454,12 @@ public abstract class TermuxSharedProperties {
      * @return Returns the internal value for value.
      */
     public static float getTerminalToolbarHeightScaleFactorInternalPropertyValueFromValue(String value) {
-        return SharedProperties.getDefaultIfNotInRange(TermuxPropertyConstants.KEY_TERMINAL_TOOLBAR_HEIGHT_SCALE_FACTOR,
-            DataUtils.getFloatFromString(value, TermuxPropertyConstants.DEFAULT_IVALUE_TERMINAL_TOOLBAR_HEIGHT_SCALE_FACTOR),
+        return parseFloatProperty(TermuxPropertyConstants.KEY_TERMINAL_TOOLBAR_HEIGHT_SCALE_FACTOR,
+            value,
             TermuxPropertyConstants.DEFAULT_IVALUE_TERMINAL_TOOLBAR_HEIGHT_SCALE_FACTOR,
             TermuxPropertyConstants.IVALUE_TERMINAL_TOOLBAR_HEIGHT_SCALE_FACTOR_MIN,
             TermuxPropertyConstants.IVALUE_TERMINAL_TOOLBAR_HEIGHT_SCALE_FACTOR_MAX,
-            true, true, LOG_TAG);
+            false);
     }
 
     /**
@@ -440,25 +473,28 @@ public abstract class TermuxSharedProperties {
     public static Integer getCodePointForSessionShortcuts(String key, String value) {
         if (key == null) return null;
         if (value == null) return null;
-        String[] parts = value.toLowerCase(Locale.ROOT).trim().split("\\+");
+        String[] parts = value.toLowerCase(Locale.ROOT).trim().split("\\+", 2);
         String input = parts.length == 2 ? parts[1].trim() : null;
-        if (!(parts.length == 2 && parts[0].trim().equals("ctrl")) || input.isEmpty() || input.length() > 2) {
+        if (!(parts.length == 2 && parts[0].trim().equals("ctrl")) || input == null || input.isEmpty() || input.length() > 2) {
             Logger.logError(LOG_TAG, "Keyboard shortcut '" + key + "' is not Ctrl+<something>");
             return null;
         }
 
-        char c = input.charAt(0);
-        int codePoint = c;
-        if (Character.isLowSurrogate(c)) {
-            if (input.length() != 2 || Character.isHighSurrogate(input.charAt(1))) {
+        if (input.length() == 1) {
+            char c = input.charAt(0);
+            if (Character.isSurrogate(c)) {
                 Logger.logError(LOG_TAG, "Keyboard shortcut '" + key + "' is not Ctrl+<something>");
                 return null;
-            } else {
-                codePoint = Character.toCodePoint(input.charAt(1), c);
             }
+            return (int) c;
         }
 
-        return codePoint;
+        if (!Character.isSurrogatePair(input.charAt(0), input.charAt(1))) {
+            Logger.logError(LOG_TAG, "Keyboard shortcut '" + key + "' is not Ctrl+<something>");
+            return null;
+        }
+
+        return input.codePointAt(0);
     }
 
     /**
@@ -472,7 +508,7 @@ public abstract class TermuxSharedProperties {
     }
 
     /**
-     * Returns the path itself if a directory exists at it and is readable, otherwise returns
+     * Returns the expanded path if a directory exists at it and is readable and searchable, otherwise returns
      *  {@link TermuxPropertyConstants#DEFAULT_IVALUE_DEFAULT_WORKING_DIRECTORY}.
      *
      * @param path The {@link String} path to check.
@@ -480,14 +516,15 @@ public abstract class TermuxSharedProperties {
      */
     public static String getDefaultWorkingDirectoryInternalPropertyValueFromValue(String path) {
         if (path == null || path.isEmpty()) return TermuxPropertyConstants.DEFAULT_IVALUE_DEFAULT_WORKING_DIRECTORY;
-        File workDir = new File(path);
-        if (!workDir.exists() || !workDir.isDirectory() || !workDir.canRead()) {
+        String expandedPath = TermuxFileUtils.getExpandedTermuxPath(path);
+        File workDir = new File(expandedPath);
+        if (!workDir.exists() || !workDir.isDirectory() || !workDir.canRead() || !workDir.canExecute()) {
             // Fallback to default directory if user configured working directory does not exist,
-            // is not a directory or is not readable.
-            Logger.logError(LOG_TAG, "The path \"" + path + "\" for the key \"" + TermuxPropertyConstants.KEY_DEFAULT_WORKING_DIRECTORY + "\" does not exist, is not a directory or is not readable. Using default value \"" + TermuxPropertyConstants.DEFAULT_IVALUE_DEFAULT_WORKING_DIRECTORY + "\" instead.");
+            // is not a directory, is not readable, or is not searchable.
+            Logger.logError(LOG_TAG, "The path \"" + expandedPath + "\" for the key \"" + TermuxPropertyConstants.KEY_DEFAULT_WORKING_DIRECTORY + "\" does not exist, is not a directory or is not readable/executable. Using default value \"" + TermuxPropertyConstants.DEFAULT_IVALUE_DEFAULT_WORKING_DIRECTORY + "\" instead.");
             return TermuxPropertyConstants.DEFAULT_IVALUE_DEFAULT_WORKING_DIRECTORY;
         } else {
-            return path;
+            return expandedPath;
         }
     }
 

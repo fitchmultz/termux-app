@@ -17,7 +17,7 @@ import java.util.List;
 
 public class TermuxShellManager {
 
-    private static TermuxShellManager shellManager;
+    private static volatile TermuxShellManager shellManager;
 
     private static int SHELL_ID = 0;
 
@@ -59,7 +59,9 @@ public class TermuxShellManager {
 
     /** Track a command that has been accepted but has not started a session or task yet. */
     public synchronized void trackPending(@NonNull ExecutionCommand command) {
-        mPendingPluginExecutionCommands.add(command);
+        if (!mPendingPluginExecutionCommands.contains(command)) {
+            mPendingPluginExecutionCommands.add(command);
+        }
     }
 
     /** Retire a request after dispatch, including rejection or reuse of an existing shell. */
@@ -77,13 +79,17 @@ public class TermuxShellManager {
     /** Track a started session, removing its command from the pending list. */
     public synchronized void trackSession(@NonNull TermuxSession session) {
         retirePending(session.getExecutionCommand());
-        mTermuxSessions.add(session);
+        if (!mTermuxSessions.contains(session)) {
+            mTermuxSessions.add(session);
+        }
     }
 
     /** Track a started background task, removing its command from the pending list. */
     public synchronized void trackTask(@NonNull AppShell task) {
         retirePending(task.getExecutionCommand());
-        mTermuxTasks.add(task);
+        if (!mTermuxTasks.contains(task)) {
+            mTermuxTasks.add(task);
+        }
     }
 
     public synchronized void untrackSession(@NonNull TermuxSession session) {
@@ -116,7 +122,7 @@ public class TermuxShellManager {
      * @param context The {@link Context} for operations.
      * @return Returns the {@link TermuxShellManager}.
      */
-    public static TermuxShellManager init(@NonNull Context context) {
+    public static synchronized TermuxShellManager init(@NonNull Context context) {
         if (shellManager == null)
             shellManager = new TermuxShellManager(context);
 
@@ -143,7 +149,7 @@ public class TermuxShellManager {
         preferences.resetTerminalSessionNumberSinceBoot();
     }
 
-    public static void onAppExit(@NonNull Context context) {
+    public static synchronized void onAppExit(@NonNull Context context) {
         // Ensure any shells started after boot have valid ENV_SHELL_CMD__APP_SHELL_NUMBER_SINCE_APP_START and
         // ENV_SHELL_CMD__TERMINAL_SESSION_NUMBER_SINCE_APP_START exported
         APP_SHELL_NUMBER_SINCE_APP_START = 0;
@@ -151,7 +157,10 @@ public class TermuxShellManager {
     }
 
     public static synchronized int getNextShellId() {
-        return SHELL_ID++;
+        int id = SHELL_ID;
+        if (id < 0) id = 0;
+        SHELL_ID = (id == Integer.MAX_VALUE) ? 0 : id + 1;
+        return id;
     }
 
     public static synchronized int getAndIncrementAppShellNumberSinceAppStart() {

@@ -53,7 +53,7 @@ public class TermuxPluginUtils {
      * @param executionCommand The {@link ExecutionCommand} to process.
      */
     public static void processPluginExecutionCommandResult(final Context context, String logTag, final ExecutionCommand executionCommand) {
-        if (executionCommand == null) return;
+        if (context == null || executionCommand == null) return;
 
         logTag = DataUtils.getDefaultIfNull(logTag, LOG_TAG);
         Error error = null;
@@ -94,8 +94,8 @@ public class TermuxPluginUtils {
                 sendPluginCommandErrorNotification(context, logTag, null,
                     ResultData.getErrorsListMinimalString(resultData),
                     ExecutionCommand.getExecutionCommandMarkdownString(executionCommand),
-                    false, true, TermuxUtils.AppInfoMode.TERMUX_AND_CALLING_PACKAGE,true,
-                    executionCommand.resultConfig.resultPendingIntent != null ? executionCommand.resultConfig.resultPendingIntent.getCreatorPackage(): null);
+                    true, true, TermuxUtils.AppInfoMode.TERMUX_AND_CALLING_PACKAGE, true,
+                    executionCommand.resultConfig.resultPendingIntent != null ? executionCommand.resultConfig.resultPendingIntent.getCreatorPackage() : null);
             }
 
         }
@@ -122,6 +122,7 @@ public class TermuxPluginUtils {
                                                           final ExecutionCommand executionCommand,
                                                           boolean forceNotification,
                                                           @NonNull String errmsg) {
+        if (context == null || executionCommand == null) return;
         executionCommand.setStateFailed(Errno.ERRNO_FAILED.getCode(), errmsg);
         processPluginExecutionCommandError(context, logTag, executionCommand, forceNotification);
     }
@@ -289,13 +290,21 @@ public class TermuxPluginUtils {
      * @param showToast If set to {@code true}, then a toast will be shown for {@code notificationTextString}.
      * @param addDeviceInfo If set to {@code true}, then device info should be appended to the message.
      */
+    private static CharSequence getDefaultPluginErrorNotificationTitle(CharSequence title) {
+        return (title == null || title.toString().isEmpty())
+            ? TermuxConstants.TERMUX_APP_NAME + " Plugin Execution Command Error"
+            : title;
+    }
+
     public static void sendPluginCommandErrorNotification(final Context currentPackageContext, String logTag,
                                                          CharSequence title, String notificationTextString,
                                                          String message, boolean forceNotification,
                                                          boolean showToast,
                                                          boolean addDeviceInfo) {
+        title = getDefaultPluginErrorNotificationTitle(title);
+        String safeMessage = message != null ? message : "";
         sendPluginCommandErrorNotification(currentPackageContext, logTag,
-            title, notificationTextString, "## " + title + "\n\n" + message + "\n\n",
+            title, notificationTextString, "## " + title + "\n\n" + safeMessage + "\n\n",
             forceNotification, showToast, TermuxUtils.AppInfoMode.TERMUX_AND_PLUGIN_PACKAGE, addDeviceInfo, null);
     }
 
@@ -352,12 +361,11 @@ public class TermuxPluginUtils {
 
         // Send a notification to show the error which when clicked will open the ReportActivity
         // to show the details of the error
-        if (title == null || title.toString().isEmpty())
-            title = TermuxConstants.TERMUX_APP_NAME + " Plugin Execution Command Error";
+        title = getDefaultPluginErrorNotificationTitle(title);
 
         Logger.logDebug(logTag, "Sending \"" + title + "\" notification.");
 
-        StringBuilder reportString = new StringBuilder(message);
+        StringBuilder reportString = new StringBuilder(message != null ? message : "");
 
         if (appInfoMode != null)
             reportString.append("\n\n").append(TermuxUtils.getAppInfoMarkdownString(currentPackageContext, appInfoMode,
@@ -379,7 +387,7 @@ public class TermuxPluginUtils {
         if (result.contentIntent == null) return;
 
         // Must ensure result code for PendingIntents and id for notification are unique otherwise will override previous
-        int nextNotificationId = TermuxNotificationUtils.getNextNotificationId(termuxPackageContext);
+        int nextNotificationId = TermuxNotificationUtils.getNextNotificationId(currentPackageContext);
 
         PendingIntent contentIntent = PendingIntent.getActivity(termuxPackageContext, nextNotificationId, result.contentIntent, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
 

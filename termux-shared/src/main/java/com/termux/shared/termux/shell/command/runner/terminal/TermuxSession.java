@@ -79,30 +79,32 @@ public class TermuxSession {
                                         @NonNull final IShellEnvironment shellEnvironmentClient,
                                         @Nullable HashMap<String, String> additionalEnvironment,
                                         final boolean setStdoutOnExit) {
-        if (executionCommand.executable != null && executionCommand.executable.isEmpty())
-            executionCommand.executable = null;
-        if (executionCommand.workingDirectory == null || executionCommand.workingDirectory.isEmpty())
-            executionCommand.workingDirectory = shellEnvironmentClient.getDefaultWorkingDirectoryPath();
-        if (executionCommand.workingDirectory.isEmpty())
-            executionCommand.workingDirectory = "/";
+        String executable = executionCommand.executable;
+        if (executable != null && executable.isEmpty())
+            executable = null;
+        String workingDirectory = executionCommand.workingDirectory;
+        if (workingDirectory == null || workingDirectory.isEmpty())
+            workingDirectory = shellEnvironmentClient.getDefaultWorkingDirectoryPath();
+        if (workingDirectory.isEmpty())
+            workingDirectory = "/";
 
         String defaultBinPath = shellEnvironmentClient.getDefaultBinPath();
         if (defaultBinPath.isEmpty())
             defaultBinPath = "/system/bin";
 
         boolean isLoginShell = false;
-        if (executionCommand.executable == null) {
+        if (executable == null) {
             if (!executionCommand.isFailsafe) {
                 for (String shellBinary : UnixShellEnvironment.LOGIN_SHELL_BINARIES) {
                     File shellFile = new File(defaultBinPath, shellBinary);
                     if (shellFile.canExecute()) {
-                        executionCommand.executable = shellFile.getAbsolutePath();
+                        executable = shellFile.getAbsolutePath();
                         break;
                     }
                 }
             }
 
-            if (executionCommand.executable == null) {
+            if (executable == null) {
                 // Fall back to system shell as last resort:
                 // Do not start a login shell since ~/.profile may cause startup failure if its invalid.
                 // /system/bin/sh is provided by mksh (not toybox) and does load .mkshrc but for android its set
@@ -111,27 +113,33 @@ public class TermuxSession {
                 // https://cs.android.com/android/platform/superproject/+/android-11.0.0_r3:external/mksh/src/main.c;l=663
                 // https://cs.android.com/android/platform/superproject/+/android-11.0.0_r3:external/mksh/src/main.c;l=41
                 // https://cs.android.com/android/platform/superproject/+/android-11.0.0_r3:external/mksh/Android.bp;l=114
-                executionCommand.executable = "/system/bin/sh";
+                executable = "/system/bin/sh";
             } else {
                 isLoginShell = true;
             }
-
         }
 
         // Setup command args
-        String[] commandArgs = shellEnvironmentClient.setupShellCommandArguments(executionCommand.executable, executionCommand.arguments);
+        String[] commandArgs = shellEnvironmentClient.setupShellCommandArguments(executable, executionCommand.arguments);
 
-        executionCommand.executable = commandArgs[0];
-        String processName = (isLoginShell ? "-" : "") + ShellUtils.getExecutableBasename(executionCommand.executable);
+        executable = commandArgs[0];
+        String processName = (isLoginShell ? "-" : "") + ShellUtils.getExecutableBasename(executable);
 
         String[] arguments = new String[commandArgs.length];
         arguments[0] = processName;
         if (commandArgs.length > 1) System.arraycopy(commandArgs, 1, arguments, 1, commandArgs.length - 1);
 
-        executionCommand.arguments = arguments;
+        String commandLabel = executionCommand.commandLabel != null ? executionCommand.commandLabel : processName;
 
-        if (executionCommand.commandLabel == null)
-            executionCommand.commandLabel = processName;
+        if (!executionCommand.setState(ExecutionCommand.ExecutionState.EXECUTING)) {
+            executionCommand.setStateFailed(Errno.ERRNO_FAILED.getCode(), currentPackageContext.getString(R.string.error_failed_to_execute_termux_session_command, executionCommand.getCommandIdAndLabelLogString()));
+            return null;
+        }
+
+        executionCommand.executable = executable;
+        executionCommand.arguments = arguments;
+        executionCommand.workingDirectory = workingDirectory;
+        executionCommand.commandLabel = commandLabel;
 
         // Setup command environment
         HashMap<String, String> environment = shellEnvironmentClient.setupShellCommandEnvironment(currentPackageContext,
@@ -141,13 +149,6 @@ public class TermuxSession {
         List<String> environmentList = ShellEnvironmentUtils.convertEnvironmentToEnviron(environment);
         Collections.sort(environmentList);
         String[] environmentArray = environmentList.toArray(new String[0]);
-
-        if (!executionCommand.setState(ExecutionCommand.ExecutionState.EXECUTING)) {
-            executionCommand.setStateFailed(Errno.ERRNO_FAILED.getCode(), currentPackageContext.getString(R.string.error_failed_to_execute_termux_session_command, executionCommand.getCommandIdAndLabelLogString()));
-            if (executionCommand.claimResultDelivery())
-                TermuxSession.processTermuxSessionResult(null, executionCommand);
-            return null;
-        }
 
         if (Logger.getLogLevel() >= Logger.LOG_LEVEL_DEBUG)
             Logger.logDebugExtended(LOG_TAG, executionCommand.toString());
@@ -176,9 +177,9 @@ public class TermuxSession {
      * and then calls {@link #processTermuxSessionResult(TermuxSession, ExecutionCommand)} to process the result}.
      *
      */
-    public void finish() {
+    private boolean finishLocked() {
         // If process is still running, then ignore the call
-        if (mTerminalSession.isRunning() || !mExecutionCommand.claimResultDelivery()) return;
+        if (mTerminalSession.isRunning() || !mExecutionCommand.claimResultDelivery()) return false;
 
         int exitCode = mTerminalSession.getExitStatus();
 
@@ -189,7 +190,7 @@ public class TermuxSession {
 
         if (!mExecutionCommand.isStateFailed()) {
             mExecutionCommand.resultData.exitCode = exitCode;
-            if (!mExecutionCommand.setState(ExecutionCommand.ExecutionState.EXECUTED)) return;
+            if (!mExecutionCommand.setState(ExecutionCommand.ExecutionState.EXECUTED)) return false;
         }
 
         if (this.mSetStdoutOnExit) {
@@ -197,7 +198,15 @@ public class TermuxSession {
             if (transcript != null) mExecutionCommand.resultData.stdout.append(transcript);
         }
 
-        if (mProcessResultOnExit) TermuxSession.processTermuxSessionResult(this, null);
+        return mProcessResultOnExit;
+    }
+
+    public void finish() {
+        final boolean shouldProcessResult;
+        synchronized (this) {
+            shouldProcessResult = finishLocked();
+        }
+        if (shouldProcessResult) TermuxSession.processTermuxSessionResult(this, null);
     }
 
     /**
@@ -210,28 +219,36 @@ public class TermuxSession {
      *                      finished callback calls {@link #finish()}.
      */
     public void killIfExecuting(@NonNull final Context context, boolean processResult) {
-        // An unexpected exit may be retained for inspection without finishing this wrapper.
-        // No further native callback will arrive for it, and nothing remains to cancel.
-        if (!mTerminalSession.isRunning()) {
-            mProcessResultOnExit = processResult;
-            finish();
-            return;
+        final boolean shouldProcessResult;
+        final boolean shouldKill;
+        synchronized (this) {
+            // An unexpected exit may be retained for inspection without finishing this wrapper.
+            // No further native callback will arrive for it, and nothing remains to cancel.
+            if (!mTerminalSession.isRunning()) {
+                mProcessResultOnExit = processResult;
+                shouldProcessResult = finishLocked();
+                shouldKill = false;
+            } else if (mExecutionCommand.hasExecuted()) {
+                // If execution command has already finished executing, then no need to process results or send SIGKILL
+                Logger.logDebug(LOG_TAG, "Ignoring sending SIGKILL to \"" + mExecutionCommand.getCommandIdAndLabelLogString() + "\" TermuxSession since it has already finished executing");
+                return;
+            } else {
+                Logger.logDebug(LOG_TAG, "Send SIGKILL to \"" + mExecutionCommand.getCommandIdAndLabelLogString() + "\" TermuxSession");
+                if (mExecutionCommand.setStateFailed(Errno.ERRNO_FAILED.getCode(), context.getString(R.string.error_sending_sigkill_to_process))) {
+                    mExecutionCommand.resultData.exitCode = 137; // SIGKILL
+                    mProcessResultOnExit = processResult;
+                }
+                shouldProcessResult = false;
+                shouldKill = true;
+            }
         }
 
-        // If execution command has already finished executing, then no need to process results or send SIGKILL
-        if (mExecutionCommand.hasExecuted()) {
-            Logger.logDebug(LOG_TAG, "Ignoring sending SIGKILL to \"" + mExecutionCommand.getCommandIdAndLabelLogString() + "\" TermuxSession since it has already finished executing");
-            return;
+        if (shouldProcessResult) {
+            TermuxSession.processTermuxSessionResult(this, null);
+        } else if (shouldKill) {
+            // Send SIGKILL to process outside the lock
+            mTerminalSession.finishIfRunning();
         }
-
-        Logger.logDebug(LOG_TAG, "Send SIGKILL to \"" + mExecutionCommand.getCommandIdAndLabelLogString() + "\" TermuxSession");
-        if (mExecutionCommand.setStateFailed(Errno.ERRNO_FAILED.getCode(), context.getString(R.string.error_sending_sigkill_to_process))) {
-            mExecutionCommand.resultData.exitCode = 137; // SIGKILL
-            mProcessResultOnExit = processResult;
-        }
-
-        // Send SIGKILL to process
-        mTerminalSession.finishIfRunning();
     }
 
     /**

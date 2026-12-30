@@ -207,35 +207,45 @@ public class TermuxAppSharedPreferences extends AppSharedPreferences {
 
 
 
+    private static final Object BOOT_COUNTER_LOCK = new Object();
+
     public int getLastNotificationId() {
         return SharedPreferenceUtils.getInt(mSharedPreferences, TERMUX_APP.KEY_LAST_NOTIFICATION_ID, TERMUX_APP.DEFAULT_VALUE_KEY_LAST_NOTIFICATION_ID);
     }
 
     public void setLastNotificationId(int notificationId) {
-        SharedPreferenceUtils.setInt(mSharedPreferences, TERMUX_APP.KEY_LAST_NOTIFICATION_ID, notificationId, false);
+        SharedPreferenceUtils.setInt(mSharedPreferences, TERMUX_APP.KEY_LAST_NOTIFICATION_ID, notificationId, true);
     }
 
 
-    public synchronized int getAndIncrementAppShellNumberSinceBoot() {
-        // Keep value at MAX_VALUE on integer overflow and not 0, since not first shell
-        return SharedPreferenceUtils.getAndIncrementInt(mSharedPreferences, TERMUX_APP.KEY_APP_SHELL_NUMBER_SINCE_BOOT,
-            TERMUX_APP.DEFAULT_VALUE_APP_SHELL_NUMBER_SINCE_BOOT, true, Integer.MAX_VALUE);
+    public int getAndIncrementAppShellNumberSinceBoot() {
+        synchronized (BOOT_COUNTER_LOCK) {
+            // Keep value at MAX_VALUE on integer overflow and not 0, since not first shell
+            return SharedPreferenceUtils.getAndIncrementInt(mSharedPreferences, TERMUX_APP.KEY_APP_SHELL_NUMBER_SINCE_BOOT,
+                TERMUX_APP.DEFAULT_VALUE_APP_SHELL_NUMBER_SINCE_BOOT, true, Integer.MAX_VALUE);
+        }
     }
 
-    public synchronized void resetAppShellNumberSinceBoot() {
-        SharedPreferenceUtils.setInt(mSharedPreferences, TERMUX_APP.KEY_APP_SHELL_NUMBER_SINCE_BOOT,
-            TERMUX_APP.DEFAULT_VALUE_APP_SHELL_NUMBER_SINCE_BOOT, true);
+    public void resetAppShellNumberSinceBoot() {
+        synchronized (BOOT_COUNTER_LOCK) {
+            SharedPreferenceUtils.setInt(mSharedPreferences, TERMUX_APP.KEY_APP_SHELL_NUMBER_SINCE_BOOT,
+                TERMUX_APP.DEFAULT_VALUE_APP_SHELL_NUMBER_SINCE_BOOT, true);
+        }
     }
 
-    public synchronized int getAndIncrementTerminalSessionNumberSinceBoot() {
-        // Keep value at MAX_VALUE on integer overflow and not 0, since not first shell
-        return SharedPreferenceUtils.getAndIncrementInt(mSharedPreferences, TERMUX_APP.KEY_TERMINAL_SESSION_NUMBER_SINCE_BOOT,
-            TERMUX_APP.DEFAULT_VALUE_TERMINAL_SESSION_NUMBER_SINCE_BOOT, true, Integer.MAX_VALUE);
+    public int getAndIncrementTerminalSessionNumberSinceBoot() {
+        synchronized (BOOT_COUNTER_LOCK) {
+            // Keep value at MAX_VALUE on integer overflow and not 0, since not first shell
+            return SharedPreferenceUtils.getAndIncrementInt(mSharedPreferences, TERMUX_APP.KEY_TERMINAL_SESSION_NUMBER_SINCE_BOOT,
+                TERMUX_APP.DEFAULT_VALUE_TERMINAL_SESSION_NUMBER_SINCE_BOOT, true, Integer.MAX_VALUE);
+        }
     }
 
-    public synchronized void resetTerminalSessionNumberSinceBoot() {
-        SharedPreferenceUtils.setInt(mSharedPreferences, TERMUX_APP.KEY_TERMINAL_SESSION_NUMBER_SINCE_BOOT,
-            TERMUX_APP.DEFAULT_VALUE_TERMINAL_SESSION_NUMBER_SINCE_BOOT, true);
+    public void resetTerminalSessionNumberSinceBoot() {
+        synchronized (BOOT_COUNTER_LOCK) {
+            SharedPreferenceUtils.setInt(mSharedPreferences, TERMUX_APP.KEY_TERMINAL_SESSION_NUMBER_SINCE_BOOT,
+                TERMUX_APP.DEFAULT_VALUE_TERMINAL_SESSION_NUMBER_SINCE_BOOT, true);
+        }
     }
 
 
