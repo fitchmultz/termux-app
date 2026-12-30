@@ -9,6 +9,8 @@ import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.speech.RecognitionListener;
 import android.speech.RecognizerIntent;
 import android.speech.SpeechRecognizer;
@@ -20,162 +22,166 @@ import com.termux.shared.logger.Logger;
 import java.io.PrintWriter;
 import java.util.List;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
 
 public class SpeechToTextAPI {
 
     private static final String LOG_TAG = "SpeechToTextAPI";
 
     public static class SpeechToTextService extends IntentService {
+        private static final String LOG_TAG = "SpeechToTextService";
+        private static final long RECOGNITION_TIMEOUT_NANOS = TimeUnit.MINUTES.toNanos(2);
 
-        private static final String STOP_ELEMENT = "";
+        private final Handler mainHandler = new Handler(Looper.getMainLooper());
+        // Main-thread state. Only the result queue is shared with the IntentService worker.
+        private Recognition activeRecognition;
+        private boolean destroyed;
 
         public SpeechToTextService() {
-            this(SpeechToTextService.class.getSimpleName());
+            super(SpeechToTextService.class.getSimpleName());
         }
 
-        public SpeechToTextService(String name) {
-            super(name);
-        }
-
-        protected SpeechRecognizer mSpeechRecognizer;
-        final LinkedBlockingQueue<String> queueu = new LinkedBlockingQueue<>();
-
-        private static final String LOG_TAG = "SpeechToTextService";
-
-        @Override
-        public void onCreate() {
-            Logger.logDebug(LOG_TAG, "onCreate");
-
-            super.onCreate();
-            final Context context = this;
-
-            mSpeechRecognizer = SpeechRecognizer.createSpeechRecognizer(this);
-
-            mSpeechRecognizer.setRecognitionListener(new RecognitionListener() {
-                @Override
-                public void onRmsChanged(float rmsdB) {
-                    // Do nothing.
-                }
-
-                @Override
-                public void onResults(Bundle results) {
-                    List<String> recognitions = results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
-                    Logger.logError(LOG_TAG, "RecognitionListener#onResults(" + recognitions + ")");
-                    queueu.addAll(recognitions);
-                }
-
-                @Override
-                public void onReadyForSpeech(Bundle params) {
-                    // Do nothing.
-                }
-
-                @Override
-                public void onPartialResults(Bundle partialResults) {
-                    // Do nothing.
-                    List<String> strings = partialResults.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
-                    Logger.logError(LOG_TAG, "RecognitionListener#onPartialResults(" + strings + ")");
-                    queueu.addAll(strings);
-                }
-
-                @Override
-                public void onEvent(int eventType, Bundle params) {
-                    // Do nothing.
-                }
-
-                @Override
-                public void onError(int error) {
-                    String description;
-                    switch (error) {
-                        case SpeechRecognizer.ERROR_CLIENT:
-                            description = "ERROR_CLIENT";
-                            break;
-                        case SpeechRecognizer.ERROR_SPEECH_TIMEOUT:
-                            description = "ERROR_SPEECH_TIMEOUT";
-                            break;
-                        case SpeechRecognizer.ERROR_RECOGNIZER_BUSY:
-                            description = "ERROR_RECOGNIZER_BUSY";
-                            break;
-                        case SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS:
-                            description = "ERROR_INSUFFICIENT_PERMISSIONS";
-                            break;
-                        default:
-                            description = Integer.toString(error);
-                    }
-                    Logger.logError(LOG_TAG, "RecognitionListener#onError(" + description + ")");
-                    queueu.add(STOP_ELEMENT);
-                }
-
-                @Override
-                public void onEndOfSpeech() {
-                    Logger.logError(LOG_TAG, "RecognitionListener#onEndOfSpeech()");
-                    queueu.add(STOP_ELEMENT);
-                }
-
-                @Override
-                public void onBufferReceived(byte[] buffer) {
-                    // Do nothing.
-                }
-
-                @Override
-                public void onBeginningOfSpeech() {
-                    // Do nothing.
-                }
-            });
-
-            PackageManager pm = context.getPackageManager();
-            List<ResolveInfo> installedList = pm.queryIntentActivities(new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH), 0);
-            boolean speechRecognitionInstalled = !installedList.isEmpty();
-
-            if (!speechRecognitionInstalled) {
-                // confirm
-// button
-// Install Button click handler
-                new AlertDialog.Builder(context).setMessage("For recognition it’s necessary to install \"Google Voice Search\"")
-                        .setTitle("Install Voice Search from Google Play?").setPositiveButton("Install", (dialog, which) -> {
-                            Intent installIntent = new Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=com.google.android.voicesearch"));
-                            // setting flags to avoid going in application history (Activity call
-                            // stack)
-                            installIntent.setFlags(Intent.FLAG_ACTIVITY_NO_HISTORY | Intent.FLAG_ACTIVITY_NEW_DOCUMENT);
-                            context.startActivity(installIntent);
-                        }).setNegativeButton("Cancel", null) // cancel button
-                        .create().show();
+        private void startRecognition(Recognition recognition) {
+            if (destroyed) {
+                recognition.finish();
+                return;
             }
+            activeRecognition = recognition;
+            try {
+                if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+                    recognition.fail("Speech recognition service not available");
+                    return;
+                }
+                recognition.recognizer = SpeechRecognizer.createSpeechRecognizer(this);
+                recognition.recognizer.setRecognitionListener(recognition);
 
-            Intent recognizerIntent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
-            recognizerIntent.putExtra(RecognizerIntent.EXTRA_PROMPT, "Enter shell command");
-            recognizerIntent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
-            recognizerIntent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 10);
-            recognizerIntent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-US");
-            recognizerIntent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
-            mSpeechRecognizer.startListening(recognizerIntent);
+                Intent recognizerIntent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+                recognizerIntent.putExtra(RecognizerIntent.EXTRA_PROMPT, "Enter shell command");
+                recognizerIntent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+                recognizerIntent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 10);
+                recognizerIntent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-US");
+                recognizerIntent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
+                recognition.recognizer.startListening(recognizerIntent);
+            } catch (RuntimeException e) {
+                Logger.logStackTraceWithMessage(LOG_TAG, "Could not start speech recognition", e);
+                recognition.fail("Could not start speech recognition: " + e.getMessage());
+            }
         }
 
-        @Override
-        public void onDestroy() {
-            Logger.logDebug(LOG_TAG, "onDestroy");
+        private void stopRecognition(Recognition recognition) {
+            recognition.finish();
+            if (activeRecognition == recognition) activeRecognition = null;
+            SpeechRecognizer recognizer = recognition.recognizer;
+            recognition.recognizer = null;
+            if (recognizer != null) {
+                try {
+                    recognizer.destroy();
+                } catch (RuntimeException e) {
+                    Logger.logStackTraceWithMessage(LOG_TAG, "Could not destroy speech recognizer", e);
+                }
+            }
+        }
 
+        @Override public void onDestroy() {
+            destroyed = true;
+            if (activeRecognition != null) stopRecognition(activeRecognition);
             super.onDestroy();
-            mSpeechRecognizer.destroy();
         }
 
-        @Override
-        protected void onHandleIntent(final Intent intent) {
+        @Override protected void onHandleIntent(Intent intent) {
             Logger.logDebug(LOG_TAG, "onHandleIntent:\n" + IntentUtils.getIntentString(intent));
 
             ResultReturner.returnData(this, intent, new ResultReturner.WithInput() {
-                @Override
-                public void writeResult(PrintWriter out) throws Exception {
-                    while (true) {
-                        String s = queueu.take();
-                        if (s == STOP_ELEMENT) {
-                            return;
-                        } else {
-                            out.println(s);
+                @Override public void writeResult(PrintWriter out) {
+                    Recognition recognition = new Recognition();
+                    long deadline = System.nanoTime() + RECOGNITION_TIMEOUT_NANOS;
+                    mainHandler.post(() -> startRecognition(recognition));
+                    try {
+                        while (true) {
+                            long remaining = deadline - System.nanoTime();
+                            Result result = remaining > 0
+                                ? recognition.results.poll(remaining, TimeUnit.NANOSECONDS) : null;
+                            if (result == null) {
+                                out.println("ERROR: Speech recognition timed out");
+                                return;
+                            }
+                            if (result == Result.STOP) return;
+                            out.println(result.text());
                         }
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        out.println("ERROR: Speech recognition interrupted");
+                    } finally {
+                        mainHandler.post(() -> stopRecognition(recognition));
                     }
                 }
             });
+        }
 
+        private record Result(String text) {
+            private static final Result STOP = new Result(null);
+        }
+
+        private static final class Recognition implements RecognitionListener {
+            private final LinkedBlockingQueue<Result> results = new LinkedBlockingQueue<>();
+            private SpeechRecognizer recognizer;
+            private boolean finished;
+
+            private void finish() {
+                if (!finished) {
+                    finished = true;
+                    results.add(Result.STOP);
+                }
+            }
+
+            private void fail(String description) {
+                if (finished) return;
+                Logger.logError(LOG_TAG, description);
+                results.add(new Result("ERROR: " + description));
+                finish();
+            }
+
+            private void addResults(Bundle bundle) {
+                if (finished || bundle == null) return;
+                List<String> recognitions = bundle.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
+                if (recognitions == null) return;
+                for (String text : recognitions) {
+                    if (text != null) results.add(new Result(text));
+                }
+            }
+
+            @Override public void onResults(Bundle bundle) {
+                addResults(bundle);
+                finish();
+            }
+
+            @Override public void onPartialResults(Bundle bundle) { addResults(bundle); }
+
+            @Override public void onError(int error) {
+                fail(switch (error) {
+                    case SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "ERROR_NETWORK_TIMEOUT";
+                    case SpeechRecognizer.ERROR_NETWORK -> "ERROR_NETWORK";
+                    case SpeechRecognizer.ERROR_AUDIO -> "ERROR_AUDIO";
+                    case SpeechRecognizer.ERROR_SERVER -> "ERROR_SERVER";
+                    case SpeechRecognizer.ERROR_CLIENT -> "ERROR_CLIENT";
+                    case SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "ERROR_SPEECH_TIMEOUT";
+                    case SpeechRecognizer.ERROR_NO_MATCH -> "ERROR_NO_MATCH";
+                    case SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "ERROR_RECOGNIZER_BUSY";
+                    case SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "ERROR_INSUFFICIENT_PERMISSIONS";
+                    case SpeechRecognizer.ERROR_TOO_MANY_REQUESTS -> "ERROR_TOO_MANY_REQUESTS";
+                    case SpeechRecognizer.ERROR_SERVER_DISCONNECTED -> "ERROR_SERVER_DISCONNECTED";
+                    case SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED -> "ERROR_LANGUAGE_NOT_SUPPORTED";
+                    case SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE -> "ERROR_LANGUAGE_UNAVAILABLE";
+                    default -> "Speech recognition failed (code " + error + ")";
+                });
+            }
+
+            @Override public void onReadyForSpeech(Bundle params) {}
+            @Override public void onBeginningOfSpeech() {}
+            @Override public void onRmsChanged(float rmsdB) {}
+            @Override public void onBufferReceived(byte[] buffer) {}
+            @Override public void onEndOfSpeech() {} // Final results can arrive after the microphone stops.
+            @Override public void onEvent(int eventType, Bundle params) {}
         }
     }
 

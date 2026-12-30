@@ -267,24 +267,29 @@ public class MediaPlayerAPI {
                     return result;
                 }
 
-                if (hasTrack) {
-                    try {
-                        player.stop();
-                    } catch (IllegalStateException ignored) {
-                    }
-                    player.reset();
-                    hasTrack = false;
-                }
-
                 try {
+                    if (hasTrack) player.reset();
                     player.setDataSource(mediaFile.getCanonicalPath());
                     player.prepare();
-                } catch (IOException e) {
-                    result.error = e.getMessage();
+                    player.start();
+                } catch (IOException | RuntimeException e) {
+                    hasTrack = false;
+                    trackName = null;
+                    try {
+                        player.reset();
+                    } catch (RuntimeException resetError) {
+                        Logger.logStackTraceWithMessage(LOG_TAG, "Could not reset failed playback", resetError);
+                        if (mediaPlayer == player) mediaPlayer = null;
+                        try {
+                            player.release();
+                        } catch (RuntimeException releaseError) {
+                            Logger.logStackTraceWithMessage(LOG_TAG, "Could not release failed player", releaseError);
+                        }
+                    }
+                    result.error = "ERROR: Could not play " + mediaFile.getName() + ": " + e;
                     return result;
                 }
 
-                player.start();
                 hasTrack = true;
                 trackName = mediaFile.getName();
                 result.message = "Now Playing: " + trackName;

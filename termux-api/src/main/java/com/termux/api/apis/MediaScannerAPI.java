@@ -10,8 +10,9 @@ import com.termux.shared.logger.Logger;
 
 import java.io.File;
 import java.io.PrintWriter;
+import java.util.ArrayDeque;
+import java.util.Deque;
 import java.util.Locale;
-import java.util.Stack;
 
 public class MediaScannerAPI {
 
@@ -51,9 +52,12 @@ public class MediaScannerAPI {
 
     private static void scanFilesRecursively(PrintWriter out, Context context, String[] filePaths, Integer[] totalScanned, Boolean verbose) {
         for (String filePath : filePaths) {
-            Stack<File> subDirs = new Stack<>();
-            File currentPath = new File(filePath);
-            while (currentPath != null && currentPath.isDirectory() && currentPath.canRead()) {
+            Deque<File> subDirs = new ArrayDeque<>();
+            subDirs.push(new File(filePath));
+            while (!subDirs.isEmpty()) {
+                File currentPath = subDirs.pop();
+                if (!currentPath.isDirectory() || !currentPath.canRead()) continue;
+
                 File[] fileList = null;
 
                 try {
@@ -69,12 +73,6 @@ public class MediaScannerAPI {
                         if (fileList[i].isDirectory()) subDirs.push(fileList[i]);
                     }
                     scanFiles(out, context, filesToScan, totalScanned, verbose);
-                }
-
-                if (!subDirs.isEmpty()) {
-                    currentPath = new File(subDirs.pop().toString());
-                } else {
-                    currentPath = null;
                 }
             }
         }
