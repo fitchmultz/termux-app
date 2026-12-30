@@ -1,6 +1,8 @@
 package com.termux.shared.termux.shell;
 
 import android.app.Application;
+import android.app.Notification;
+import android.app.NotificationManager;
 import android.content.Context;
 import android.content.ContextWrapper;
 import android.content.SharedPreferences;
@@ -40,9 +42,11 @@ import org.junit.rules.TemporaryFolder;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
+import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
 import org.robolectric.annotation.Implementation;
 import org.robolectric.annotation.Implements;
+import org.robolectric.shadows.ShadowNotificationManager;
 import org.robolectric.util.ReflectionHelpers;
 import org.robolectric.util.ReflectionHelpers.ClassParameter;
 
@@ -443,10 +447,29 @@ public class TermuxShellAndPluginHardeningTest {
         assertFalse("Null message must not render literal 'null'",
             ShadowPluginNotificationRecorder.lastMessage.contains("\nnull\n"));
 
-        // 10-arg overload with null message must not throw NPE (tested directly without recording shadow bypass)
+        // 10-arg overload with real com.termux package context and message == null must NOT NPE
+        // and must actually post the notification with the default title and safe text.
+        Context termuxCtx = createPackageContextWrapper(app, TermuxConstants.TERMUX_PACKAGE_NAME);
+        NotificationManager nm = (NotificationManager) app.getSystemService(Context.NOTIFICATION_SERVICE);
+        assertNotNull(nm);
+        ShadowNotificationManager shadowNm = Shadows.shadowOf(nm);
+        nm.cancelAll();
+
+        ShadowPluginNotificationRecorder.reset();
         ShadowPluginNotificationRecorder.delegateTenArgToReal = true;
         TermuxPluginUtils.sendPluginCommandErrorNotification(
-            app, "Test", null, "short", null, true, false, null, false, null);
+            termuxCtx, "Test", null, "short error text", null, true, false, null, false, null);
+
+        List<Notification> posted = shadowNm.getAllNotifications();
+        assertEquals("10-arg sendPluginCommandErrorNotification with null message must post notification",
+            1, posted.size());
+        Notification notification = posted.get(0);
+        assertEquals(TermuxConstants.TERMUX_APP_NAME + " Plugin Execution Command Error",
+            notification.extras.getCharSequence(Notification.EXTRA_TITLE).toString());
+        assertNotNull("Notification text must be non-null",
+            notification.extras.getCharSequence(Notification.EXTRA_TEXT));
+        assertEquals("short error text",
+            notification.extras.getCharSequence(Notification.EXTRA_TEXT).toString());
     }
 
     // --- R12-19: TermuxNotificationUtils wraparound, reserved ID skip, sync commit, per-package partitioning ---

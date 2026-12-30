@@ -94,6 +94,14 @@ public class TermuxFileUtils {
      * @param path The {@code path} to check.
      * @return Returns the allowed path if it {@code path} is under it, otherwise {@link TermuxConstants#TERMUX_FILES_DIR_PATH}.
      */
+    private static boolean isPathUnder(@NonNull String path, @Nullable String root) {
+        if (root == null || root.isEmpty()) return false;
+        String normalizedRoot = FileUtils.normalizePath(root);
+        if (normalizedRoot == null || normalizedRoot.isEmpty()) return false;
+        if ("/".equals(normalizedRoot)) return path.startsWith("/") && path.length() > 1;
+        return path.startsWith(normalizedRoot + "/");
+    }
+
     private static boolean isPathEqualOrUnder(@NonNull String path, @Nullable String root) {
         if (root == null || root.isEmpty()) return false;
         String normalizedRoot = FileUtils.normalizePath(root);
@@ -107,7 +115,10 @@ public class TermuxFileUtils {
 
         String canonicalPath = getCanonicalPath(path, null, true);
 
-        if (isPathEqualOrUnder(canonicalPath, TermuxConstants.TERMUX_STORAGE_HOME_DIR_PATH)) {
+        // Return TERMUX_STORAGE_HOME_DIR_PATH only for strict children; exact ~/storage falls through
+        // to TERMUX_FILES_DIR_PATH so FileUtils.validateDirectoryFileExistenceAndPermissions (which
+        // requires path strictly under an existing parentDirPath) can create ~/storage if absent.
+        if (isPathUnder(canonicalPath, TermuxConstants.TERMUX_STORAGE_HOME_DIR_PATH)) {
             return TermuxConstants.TERMUX_STORAGE_HOME_DIR_PATH;
         }
 

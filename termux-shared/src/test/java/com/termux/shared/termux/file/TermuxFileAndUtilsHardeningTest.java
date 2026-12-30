@@ -7,11 +7,14 @@ import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.res.Resources;
+import android.os.Environment;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import com.termux.shared.errors.Error;
+import com.termux.shared.file.FilePublicationTest;
+import com.termux.shared.file.FileUtils;
 import com.termux.shared.file.FileUtilsErrno;
 import com.termux.shared.shell.command.ExecutionCommand;
 import com.termux.shared.shell.command.environment.IShellEnvironment;
@@ -50,7 +53,8 @@ import static org.junit.Assert.assertTrue;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 37, application = Application.class, shadows = {
     TermuxFileAndUtilsHardeningTest.ShadowAppShell.class,
-    TermuxFileAndUtilsHardeningTest.ShadowTermuxFilesAccessibility.class
+    TermuxFileAndUtilsHardeningTest.ShadowTermuxFilesAccessibility.class,
+    FilePublicationTest.HostStat.class
 })
 public class TermuxFileAndUtilsHardeningTest {
 
@@ -96,13 +100,21 @@ public class TermuxFileAndUtilsHardeningTest {
 
     @Test
     public void r12_7_allowedWorkingDirectoryParentCanonicalizesAndMatchesExactRoots() throws IOException {
-        assertEquals(TermuxConstants.TERMUX_STORAGE_HOME_DIR_PATH,
-            TermuxFileUtils.getMatchedAllowedTermuxWorkingDirectoryParentPathForPath("~/storage"));
-        assertEquals(TermuxConstants.TERMUX_STORAGE_HOME_DIR_PATH,
-            TermuxFileUtils.getMatchedAllowedTermuxWorkingDirectoryParentPathForPath("~/storage/shared"));
-        assertEquals(TermuxConstants.TERMUX_STORAGE_HOME_DIR_PATH,
+        // Exact ~/storage must resolve to TERMUX_FILES_DIR_PATH so FileUtils.isPathInDirPath succeeds
+        // and validateDirectoryFileExistenceAndPermissions can create ~/storage if absent.
+        String storageRootParent = TermuxFileUtils.getMatchedAllowedTermuxWorkingDirectoryParentPathForPath("~/storage");
+        assertEquals(TermuxConstants.TERMUX_FILES_DIR_PATH, storageRootParent);
+        assertEquals(TermuxConstants.TERMUX_FILES_DIR_PATH,
             TermuxFileUtils.getMatchedAllowedTermuxWorkingDirectoryParentPathForPath(
                 TermuxConstants.TERMUX_STORAGE_HOME_DIR_PATH));
+        assertTrue("Exact ~/storage must be strictly inside its matched parent for mkdirs to succeed",
+            FileUtils.isPathInDirPath(TermuxConstants.TERMUX_STORAGE_HOME_DIR_PATH, storageRootParent, false));
+
+        // Strict children under ~/storage resolve to TERMUX_STORAGE_HOME_DIR_PATH
+        String storageChildParent = TermuxFileUtils.getMatchedAllowedTermuxWorkingDirectoryParentPathForPath("~/storage/shared");
+        assertEquals(TermuxConstants.TERMUX_STORAGE_HOME_DIR_PATH, storageChildParent);
+        assertTrue("Child under ~/storage must be strictly inside TERMUX_STORAGE_HOME_DIR_PATH",
+            FileUtils.isPathInDirPath(TermuxConstants.TERMUX_STORAGE_HOME_DIR_PATH + "/shared", storageChildParent, false));
 
         // Exact /sdcard root and subpath
         String sdcardMatch = TermuxFileUtils.getMatchedAllowedTermuxWorkingDirectoryParentPathForPath("/sdcard");
@@ -111,13 +123,48 @@ public class TermuxFileAndUtilsHardeningTest {
         assertFalse("/sdcard must not fall back to TERMUX_FILES_DIR_PATH",
             TermuxConstants.TERMUX_FILES_DIR_PATH.equals(sdcardMatch));
 
-        // Parent traversal out of allowed roots must fall back to TERMUX_FILES_DIR_PATH
+        // Parent traversal and lookalike sibling prefixes must never match allowed storage roots
         assertEquals(TermuxConstants.TERMUX_FILES_DIR_PATH,
             TermuxFileUtils.getMatchedAllowedTermuxWorkingDirectoryParentPathForPath("/sdcard/../etc"));
         assertEquals(TermuxConstants.TERMUX_FILES_DIR_PATH,
             TermuxFileUtils.getMatchedAllowedTermuxWorkingDirectoryParentPathForPath("~/storage/../.termux"));
         assertEquals(TermuxConstants.TERMUX_FILES_DIR_PATH,
+            TermuxFileUtils.getMatchedAllowedTermuxWorkingDirectoryParentPathForPath("~/storage-evil"));
+        assertEquals(TermuxConstants.TERMUX_FILES_DIR_PATH,
             TermuxFileUtils.getMatchedAllowedTermuxWorkingDirectoryParentPathForPath("/sdcard2/foo"));
+        String filesEvilPath = TermuxConstants.TERMUX_FILES_DIR_PATH + "-evil";
+        String filesEvilParent = TermuxFileUtils.getMatchedAllowedTermuxWorkingDirectoryParentPathForPath(filesEvilPath);
+        assertFalse("Sibling lookalike /data/data/com.termux/files-evil must not be in TERMUX_FILES_DIR_PATH",
+            FileUtils.isPathInDirPath(filesEvilPath, filesEvilParent, false));
+
+        // Direct validateDirectoryFileExistenceAndPermissions with createDirectoryIfMissing=true:
+        // creates absent directory inside an allowed root, refuses absent lookalike sibling outside allowed roots.
+        File extRoot = Environment.getExternalStorageDirectory();
+        assertNotNull(extRoot);
+        assertTrue(extRoot.isDirectory() || extRoot.mkdirs());
+        File allowedAbsentDir = new File(extRoot, "r12_7_created_child_" + System.nanoTime());
+        assertFalse(allowedAbsentDir.exists());
+        try {
+            Error createErr = TermuxFileUtils.validateDirectoryFileExistenceAndPermissions(
+                "working", allowedAbsentDir.getAbsolutePath() + "/sub/..", true, false, false, false, false);
+            assertNull("Absent dir under allowed external storage root must be created: " + createErr, createErr);
+            assertTrue("Directory under allowed root must exist after mkdirs", allowedAbsentDir.isDirectory());
+        } finally {
+            allowedAbsentDir.delete();
+        }
+
+        File evilSiblingDir = new File(extRoot.getParentFile(), extRoot.getName() + "-evil-" + System.nanoTime());
+        assertFalse(evilSiblingDir.exists());
+        try {
+            Error evilErr = TermuxFileUtils.validateDirectoryFileExistenceAndPermissions(
+                "working", evilSiblingDir.getAbsolutePath(), true, false, false, false, false);
+            assertNotNull("Absent lookalike sibling outside allowed root must fail", evilErr);
+            assertTrue("Expected ERRNO_FILE_NOT_FOUND_AT_PATH, got " + evilErr,
+                FileUtilsErrno.ERRNO_FILE_NOT_FOUND_AT_PATH.equalsErrorTypeAndCode(evilErr));
+            assertFalse("Lookalike sibling outside allowed root must NOT be created", evilSiblingDir.exists());
+        } finally {
+            evilSiblingDir.delete();
+        }
 
         // validateDirectoryFileExistenceAndPermissions handles .. paths consistently and preserves empty-path error
         File sub = tempFolder.newFolder("a", "b");
