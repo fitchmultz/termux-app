@@ -44,6 +44,7 @@ public class NotificationListAPI {
         } catch (Throwable t) {
             Logger.logStackTraceWithMessage("Failed to get active notifications", t);
             out.beginObject().name("API_ERROR").value("Failed to get active notifications:\n" + Logger.getStackTraceString(t)).endObject();
+            return;
         }
 
         notifications = notifications != null ? notifications : new StatusBarNotification[]{};

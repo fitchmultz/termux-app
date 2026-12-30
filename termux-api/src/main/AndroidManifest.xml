@@ -112,6 +112,7 @@
 
         <activity android:name=".apis.NfcAPI$NfcActivity"
             android:theme="@style/DialogTheme"
+            android:launchMode="singleTop"
             android:noHistory="true"
             android:excludeFromRecents="true"
             android:exported="false"

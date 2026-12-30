@@ -39,6 +39,7 @@ public class NotificationAPI {
     private static final String CHANNEL_ID = "termux-notification";
     private static final String CHANNEL_TITLE = "Termux API notification channel";
     private static final String KEY_TEXT_REPLY = "TERMUX_TEXT_REPLY";
+    private static final String EXTRA_REPLY_ACTION = "reply_action";
 
     /**
      * Show a notification. Driven by the termux-show-notification script.
@@ -55,7 +56,10 @@ public class NotificationAPI {
                 NotificationManager manager = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
 
                 if (!TextUtils.isEmpty(inputString)) {
-                    if (inputString.contains("\n")) {
+                    Notification.Style currentStyle = notification.getStyle();
+                    if (inputString.contains("\n")
+                            && !(currentStyle instanceof Notification.BigPictureStyle)
+                            && !(currentStyle instanceof Notification.MediaStyle)) {
                         notification.setStyle(new Notification.BigTextStyle().bigText(inputString));
                     } else {
                         notification.setContentText(inputString);
@@ -341,12 +345,14 @@ public class NotificationAPI {
                 .setLabel(buttonText)
                 .build();
 
+        Intent replyIntent = getMessageReplyIntent((Intent) intent.clone(), buttonNum, buttonText, buttonAction, notificationId);
+
         // Build a PendingIntent for the reply action to trigger.
         PendingIntent replyPendingIntent =
                 PendingIntent.getBroadcast(context,
                         buttonNum,
-                        getMessageReplyIntent((Intent)intent.clone(), buttonText, buttonAction, notificationId),
-                        PendingIntent.FLAG_UPDATE_CURRENT);
+                        replyIntent,
+                        PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_MUTABLE);
 
         // Create the reply action and add the remote input.
         return actionBuilder(R.drawable.ic_event_note_black_24dp, buttonText, replyPendingIntent)
@@ -354,14 +360,15 @@ public class NotificationAPI {
                         .build();
     }
 
-    private static Intent getMessageReplyIntent(Intent oldIntent,
+    private static Intent getMessageReplyIntent(Intent oldIntent, int buttonNum,
                                                 String buttonText, String buttonAction,
                                                 String notificationId) {
         return oldIntent.
                 setClassName(TermuxConstants.TERMUX_API_PACKAGE_NAME, TermuxAPIConstants.TERMUX_API_RECEIVER_NAME).
+                setIdentifier(notificationId + ":" + buttonNum).
                 putExtra("api_method", "NotificationReply").
                 putExtra("id", notificationId).
-                putExtra("action", buttonAction);
+                putExtra(EXTRA_REPLY_ACTION, buttonAction);
     }
 
 
@@ -373,25 +380,36 @@ public class NotificationAPI {
         return null;
     }
 
-    static CharSequence shellEscape(CharSequence input) {
-        return "\"" + input.toString().replace("\"", "\\\"") + "\"";
-    }
-
+    /**
+     * Executes a notification reply action with the reply text bound to shell parameter {@code REPLY}
+     * via positional argv ({@code sh -c 'REPLY=$1; shift; <action>' _ <reply>}) instead of string
+     * interpolation so reply text can never become shell syntax.
+     *
+     * <p>Breaking change from upstream string interpolation: unquoted {@code $REPLY} undergoes
+     * standard POSIX word splitting and pathname expansion (globbing). Reply templates should quote
+     * {@code "$REPLY"} (for example, {@code send-msg "$REPLY"}) to pass multiword replies and
+     * wildcards as a single literal argument.
+     */
     public static void onReceiveReplyToNotification(TermuxApiReceiver termuxApiReceiver,
                                                     Context context, Intent intent) {
         Logger.logDebug(LOG_TAG, "onReceiveReplyToNotification");
 
         CharSequence reply = getMessageText(intent);
 
-        String action = intent.getStringExtra("action");
+        String action = intent.getStringExtra(EXTRA_REPLY_ACTION);
+        if (action == null) {
+            action = intent.getStringExtra("action");
+        }
 
-        if (action != null && reply != null)
-            action = action.replace("$REPLY", shellEscape(reply));
-
-        try {
-            createAction(context, action).send();
-        } catch (PendingIntent.CanceledException e) {
-            Logger.logError(LOG_TAG, "CanceledException when performing action: " + action);
+        if (action != null) {
+            try {
+                PendingIntent pendingAction = reply != null
+                        ? createAction(context, "REPLY=$1; shift; " + action, "_", reply.toString())
+                        : createAction(context, action);
+                pendingAction.send();
+            } catch (PendingIntent.CanceledException e) {
+                Logger.logError(LOG_TAG, "CanceledException when performing action: " + action);
+            }
         }
 
         String notificationId = intent.getStringExtra("id");
@@ -408,10 +426,14 @@ public class NotificationAPI {
         }
     }
 
-    static Intent createExecuteIntent(String action){
+    static Intent createExecuteIntent(String action, String... extraArguments) {
         ExecutionCommand executionCommand = new ExecutionCommand();
         executionCommand.executableUri = new Uri.Builder().scheme(TERMUX_SERVICE.URI_SCHEME_SERVICE_EXECUTE).path(BIN_SH).build();
-        executionCommand.arguments = new String[]{"-c", action};
+        String[] arguments = new String[2 + extraArguments.length];
+        arguments[0] = "-c";
+        arguments[1] = action;
+        System.arraycopy(extraArguments, 0, arguments, 2, extraArguments.length);
+        executionCommand.arguments = arguments;
         executionCommand.runner = ExecutionCommand.Runner.APP_SHELL.getName();
 
         // Create execution intent with the action TERMUX_SERVICE#ACTION_SERVICE_EXECUTE to be sent to the TERMUX_SERVICE
@@ -422,8 +444,13 @@ public class NotificationAPI {
         return executionIntent;
     }
 
-    static PendingIntent createAction(final Context context, String action){
-        Intent executeIntent = createExecuteIntent(action);
+    /**
+     * Creates a service {@link PendingIntent} executing {@code action} with {@code sh -c} plus any
+     * positional {@code extraArguments} passed out-of-band in argv (e.g. {@code "_", replyText} so
+     * templates can safely reference {@code "$REPLY"} without shell interpolation).
+     */
+    static PendingIntent createAction(final Context context, String action, String... extraArguments) {
+        Intent executeIntent = createExecuteIntent(action, extraArguments);
         // PendingIntent identity ignores extras, including the shell command.
         executeIntent.setIdentifier(UUID.randomUUID().toString());
         return PendingIntent.getService(context, 0, executeIntent, PendingIntent.FLAG_IMMUTABLE);

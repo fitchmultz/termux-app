@@ -9,254 +9,183 @@ import android.util.JsonWriter;
 import android.widget.Toast;
 
 import androidx.annotation.NonNull;
+import androidx.biometric.BiometricManager;
 import androidx.biometric.BiometricPrompt;
-import androidx.core.hardware.fingerprint.FingerprintManagerCompat;
 import androidx.fragment.app.FragmentActivity;
 
 import com.termux.api.util.ResultReturner;
 import com.termux.shared.logger.Logger;
 
-import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.Executor;
-import java.util.concurrent.Executors;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static android.content.Intent.FLAG_ACTIVITY_NEW_TASK;
+import static androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_STRONG;
 
-/**
- * This API allows users to use device fingerprint sensor as an authentication mechanism
- */
+/** This API allows users to authenticate with the device's biometric sensor. */
 public class FingerprintAPI {
 
-    protected static final String TAG             = "FingerprintAPI";
-    protected static final String KEY_NAME        = "TermuxFingerprintAPIKey";
-    protected static final String KEYSTORE_NAME   = "AndroidKeyStore";
-
-    // milliseconds to wait before canceling
-    protected static final int SENSOR_TIMEOUT = 10000;
-
-    // maximum authentication attempts before locked out
-    protected static final int MAX_ATTEMPTS   = 5;
-
-    // error constants
-    protected static final String ERROR_UNSUPPORTED_OS_VERSION    = "ERROR_UNSUPPORTED_OS_VERSION";
-    protected static final String ERROR_NO_HARDWARE               = "ERROR_NO_HARDWARE";
-    protected static final String ERROR_NO_ENROLLED_FINGERPRINTS  = "ERROR_NO_ENROLLED_FINGERPRINTS";
-    protected static final String ERROR_KEY_GENERATOR             = "ERROR_KEY_GENERATOR";
-    protected static final String ERROR_CIPHER                    = "ERROR_CIPHER";
-    protected static final String ERROR_TIMEOUT                   = "ERROR_TIMEOUT";
-    protected static final String ERROR_TOO_MANY_FAILED_ATTEMPTS  = "ERROR_TOO_MANY_FAILED_ATTEMPTS";
-    protected static final String ERROR_LOCKOUT                   = "ERROR_LOCKOUT";
-
-    // fingerprint authentication result constants
-    protected static final String AUTH_RESULT_SUCCESS = "AUTH_RESULT_SUCCESS";
-    protected static final String AUTH_RESULT_FAILURE = "AUTH_RESULT_FAILURE";
-    protected static final String AUTH_RESULT_UNKNOWN = "AUTH_RESULT_UNKNOWN";
-
-
-
-    // store result of fingerprint initialization / authentication
-    protected static FingerprintResult fingerprintResult = new FingerprintResult();
-
-    // have we posted our result back?
-    protected static boolean postedResult = false;
-
-
     private static final String LOG_TAG = "FingerprintAPI";
+    private static final int SENSOR_TIMEOUT = 10_000;
+    private static final int MAX_ATTEMPTS = 5;
 
-    /**
-     * Handles setup of fingerprint sensor and writes Fingerprint result to console
-     */
+    private static final String ERROR_NO_HARDWARE = "ERROR_NO_HARDWARE";
+    private static final String ERROR_NO_ENROLLED_FINGERPRINTS = "ERROR_NO_ENROLLED_FINGERPRINTS";
+    private static final String ERROR_TIMEOUT = "ERROR_TIMEOUT";
+    private static final String ERROR_TOO_MANY_FAILED_ATTEMPTS = "ERROR_TOO_MANY_FAILED_ATTEMPTS";
+    private static final String ERROR_LOCKOUT = "ERROR_LOCKOUT";
+
+    private static final String AUTH_RESULT_SUCCESS = "AUTH_RESULT_SUCCESS";
+    private static final String AUTH_RESULT_FAILURE = "AUTH_RESULT_FAILURE";
+    private static final String AUTH_RESULT_UNKNOWN = "AUTH_RESULT_UNKNOWN";
+
     public static void onReceive(final Context context, final Intent intent) {
         Logger.logDebug(LOG_TAG, "onReceive");
 
-        resetFingerprintResult();
-
-        FingerprintManagerCompat fingerprintManagerCompat = FingerprintManagerCompat.from(context);
-        // make sure we have a valid fingerprint sensor before attempting to launch Fingerprint activity
-        if (validateFingerprintSensor(context, fingerprintManagerCompat)) {
-            Intent fingerprintIntent = new Intent(context, FingerprintActivity.class);
-            fingerprintIntent.putExtras(intent.getExtras());
-            fingerprintIntent.setFlags(FLAG_ACTIVITY_NEW_TASK);
-            context.startActivity(fingerprintIntent);
-        } else {
-            postFingerprintResult(context, intent, fingerprintResult);
+        String error = validateFingerprintSensor(context);
+        if (error != null) {
+            postFingerprintResult(context, intent, AUTH_RESULT_UNKNOWN, 0, List.of(error));
+            return;
         }
+
+        Intent fingerprintIntent = new Intent(context, FingerprintActivity.class).addFlags(FLAG_ACTIVITY_NEW_TASK);
+        Bundle extras = intent.getExtras();
+        if (extras != null) fingerprintIntent.putExtras(extras);
+        context.startActivity(fingerprintIntent);
     }
 
-    /**
-     * Writes the result of our fingerprint result to the console
-     */
-    protected static void postFingerprintResult(Context context, Intent intent, final FingerprintResult result) {
+    private static String validateFingerprintSensor(Context context) {
+        return switch (BiometricManager.from(context).canAuthenticate(BIOMETRIC_STRONG)) {
+            case BiometricManager.BIOMETRIC_ERROR_NO_HARDWARE -> {
+                Toast.makeText(context, "No fingerprint scanner found!", Toast.LENGTH_SHORT).show();
+                yield ERROR_NO_HARDWARE;
+            }
+            case BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED -> {
+                Toast.makeText(context, "No fingerprints enrolled", Toast.LENGTH_SHORT).show();
+                yield ERROR_NO_ENROLLED_FINGERPRINTS;
+            }
+            case BiometricManager.BIOMETRIC_ERROR_HW_UNAVAILABLE -> "ERROR_HW_UNAVAILABLE";
+            case BiometricManager.BIOMETRIC_ERROR_SECURITY_UPDATE_REQUIRED -> "ERROR_SECURITY_UPDATE_REQUIRED";
+            default -> null;
+        };
+    }
+
+    private static void postFingerprintResult(Context context, Intent intent, String authResult,
+            int failedAttempts, List<String> errors) {
         ResultReturner.returnData(context, intent, new ResultReturner.ResultJsonWriter() {
             @Override
             public void writeJson(JsonWriter out) throws Exception {
                 out.beginObject();
-
-                out.name("errors");
-                out.beginArray();
-
-                for (String error : result.errors) {
-                    out.value(error);
-                }
+                out.name("errors").beginArray();
+                for (String error : errors) out.value(error);
                 out.endArray();
-
-                out.name("failed_attempts").value(result.failedAttempts);
-                out.name("auth_result").value(result.authResult);
+                out.name("failed_attempts").value(failedAttempts);
+                out.name("auth_result").value(authResult);
                 out.endObject();
-
-                out.flush();
-                out.close();
-                postedResult = true;
             }
         });
     }
 
-    /**
-     * Ensure that we have a fingerprint sensor and that the user has already enrolled fingerprints
-     */
-    protected static boolean validateFingerprintSensor(Context context, FingerprintManagerCompat fingerprintManagerCompat) {
-        boolean result = true;
+    /** Owns the prompt and result for one CLI invocation. */
+    public static class FingerprintActivity extends FragmentActivity {
 
-        if (!fingerprintManagerCompat.isHardwareDetected()) {
-            Toast.makeText(context, "No fingerprint scanner found!", Toast.LENGTH_SHORT).show();
-            appendFingerprintError(ERROR_NO_HARDWARE);
-            result = false;
-        }
+        private final AtomicBoolean resultPosted = new AtomicBoolean();
+        private final Object resultLock = new Object();
+        private int failedAttempts;
 
-        if (!fingerprintManagerCompat.hasEnrolledFingerprints()) {
-            Toast.makeText(context, "No fingerprints enrolled", Toast.LENGTH_SHORT).show();
-            appendFingerprintError(ERROR_NO_ENROLLED_FINGERPRINTS);
-            result = false;
-        }
-        return result;
-    }
-
-
-
-    /**
-     * Activity that is necessary for authenticating w/ fingerprint sensor
-     */
-    public static class FingerprintActivity extends FragmentActivity{
-
-        private static final String LOG_TAG = "FingerprintActivity";
+        private final Handler timeoutHandler = new Handler(Looper.getMainLooper());
+        private final Runnable timeout = () -> complete(AUTH_RESULT_FAILURE, ERROR_TIMEOUT, true);
+        private ExecutorService executor;
+        private BiometricPrompt biometricPrompt;
 
         @Override
         public void onCreate(Bundle savedInstanceState) {
-            Logger.logDebug(LOG_TAG, "onCreate");
-
             super.onCreate(savedInstanceState);
-            handleFingerprint();
-        }
+            if (savedInstanceState != null) {
+                // The original activity owns cancellation and the CLI result.
+                finish();
+                return;
+            }
 
-        /**
-         * Handle setup and listening of fingerprint sensor
-         */
-        protected void handleFingerprint() {
-            Executor executor = Executors.newSingleThreadExecutor();
-            authenticateWithFingerprint(this, getIntent(), executor);
-        }
+            try {
+                Intent intent = getIntent();
+                BiometricPrompt.PromptInfo info = new BiometricPrompt.PromptInfo.Builder()
+                    .setTitle(labelOrDefault(intent.getStringExtra("title"), "Authenticate"))
+                    .setNegativeButtonText(labelOrDefault(intent.getStringExtra("cancel"), "Cancel"))
+                    .setDescription(intent.getStringExtra("description"))
+                    .setSubtitle(intent.getStringExtra("subtitle"))
+                    .setAllowedAuthenticators(BIOMETRIC_STRONG)
+                    .build();
 
-        /**
-         * Handles authentication callback from our fingerprint sensor
-         */
-        protected static void authenticateWithFingerprint(final FragmentActivity context, final Intent intent, final Executor executor) {
-            BiometricPrompt biometricPrompt = new BiometricPrompt(context, executor, new BiometricPrompt.AuthenticationCallback() {
-                @Override
-                public void onAuthenticationError(int errorCode, @NonNull CharSequence errString) {
-                    if (errorCode == BiometricPrompt.ERROR_LOCKOUT) {
-                        appendFingerprintError(ERROR_LOCKOUT);
-
-                        // first time locked out, subsequent auth attempts will fail immediately for a bit
-                        if (fingerprintResult.failedAttempts >= MAX_ATTEMPTS) {
-                            appendFingerprintError(ERROR_TOO_MANY_FAILED_ATTEMPTS);
+                // AndroidX can submit its final cancellation callback after we shut down.
+                executor = new ThreadPoolExecutor(1, 1, 0, TimeUnit.MILLISECONDS,
+                    new LinkedBlockingQueue<>(), new ThreadPoolExecutor.DiscardPolicy());
+                biometricPrompt = new BiometricPrompt(this, executor, new BiometricPrompt.AuthenticationCallback() {
+                    @Override
+                    public void onAuthenticationError(int errorCode, @NonNull CharSequence message) {
+                        boolean lockedOut = errorCode == BiometricPrompt.ERROR_LOCKOUT
+                            || errorCode == BiometricPrompt.ERROR_LOCKOUT_PERMANENT;
+                        if (complete(AUTH_RESULT_FAILURE, lockedOut ? ERROR_LOCKOUT : null, false)) {
+                            Logger.logError(LOG_TAG, message.toString());
                         }
                     }
-                    setAuthResult(AUTH_RESULT_FAILURE);
-                    postFingerprintResult(context, intent, fingerprintResult);
-                    Logger.logError(LOG_TAG, errString.toString());
-                }
 
-                @Override
-                public void onAuthenticationSucceeded(@NonNull BiometricPrompt.AuthenticationResult result) {
-                    setAuthResult(AUTH_RESULT_SUCCESS);
-                    postFingerprintResult(context, intent, fingerprintResult);
-                }
+                    @Override
+                    public void onAuthenticationSucceeded(@NonNull BiometricPrompt.AuthenticationResult result) {
+                        complete(AUTH_RESULT_SUCCESS, null, false);
+                    }
 
-                @Override
-                public void onAuthenticationFailed() {
-                    addFailedAttempt();
-                }
-            });
+                    @Override
+                    public void onAuthenticationFailed() {
+                        synchronized (resultLock) {
+                            if (!resultPosted.get()) failedAttempts++;
+                        }
+                    }
+                });
 
-            BiometricPrompt.PromptInfo.Builder builder = new BiometricPrompt.PromptInfo.Builder();
-            builder.setTitle(intent.hasExtra("title") ? intent.getStringExtra("title") : "Authenticate");
-            builder.setNegativeButtonText(intent.hasExtra("cancel") ? intent.getStringExtra("cancel") : "Cancel");
-            if (intent.hasExtra("description")) {
-                builder.setDescription(intent.getStringExtra("description"));
+                timeoutHandler.postDelayed(timeout, SENSOR_TIMEOUT);
+                biometricPrompt.authenticate(info);
+            } catch (IllegalArgumentException e) {
+                Logger.logStackTraceWithMessage(LOG_TAG, "Invalid fingerprint prompt", e);
+                complete(AUTH_RESULT_FAILURE, "ERROR_INVALID_PROMPT", true);
             }
-            if (intent.hasExtra("subtitle")) {
-                builder.setSubtitle(intent.getStringExtra("subtitle"));
-            }
-
-            // listen to fingerprint sensor
-            biometricPrompt.authenticate(builder.build());
-
-            addSensorTimeout(context, intent, biometricPrompt);
         }
 
-        /**
-         * Adds a timeout for our fingerprint sensor which will force a result return if we
-         * haven't already received one
-         */
-        protected static void addSensorTimeout(final Context context, final Intent intent, final BiometricPrompt biometricPrompt) {
-            final Handler timeoutHandler = new Handler(Looper.getMainLooper());
-            timeoutHandler.postDelayed(() -> {
-                if (!postedResult) {
-                    appendFingerprintError(ERROR_TIMEOUT);
-                    biometricPrompt.cancelAuthentication();
-                    postFingerprintResult(context, intent, fingerprintResult);
-                }
-            }, SENSOR_TIMEOUT);
+        @Override
+        protected void onDestroy() {
+            try {
+                if (biometricPrompt != null) complete(AUTH_RESULT_FAILURE, null, true);
+            } finally {
+                super.onDestroy();
+            }
         }
-    }
 
-    /**
-     * Clear out previous fingerprint result
-     */
-    protected static void resetFingerprintResult() {
-        fingerprintResult = new FingerprintResult();
-        postedResult = false;
-    }
+        private boolean complete(String authResult, String error, boolean cancel) {
+            final int attempts;
+            synchronized (resultLock) {
+                if (!resultPosted.compareAndSet(false, true)) return false;
+                attempts = failedAttempts;
+            }
+            List<String> errors = error == null ? List.of()
+                : ERROR_LOCKOUT.equals(error) && attempts >= MAX_ATTEMPTS
+                    ? List.of(error, ERROR_TOO_MANY_FAILED_ATTEMPTS) : List.of(error);
 
-    /**
-     * Increment failed authentication attempts
-     */
-    protected static void addFailedAttempt() {
-        fingerprintResult.failedAttempts++;
-    }
+            timeoutHandler.removeCallbacks(timeout);
+            try {
+                if (cancel && biometricPrompt != null) biometricPrompt.cancelAuthentication();
+            } finally {
+                if (executor != null) executor.shutdown();
+                postFingerprintResult(this, getIntent(), authResult, attempts, errors);
+            }
+            return true;
+        }
 
-    /**
-     * Add an error to our fingerprint result
-     */
-    protected static void appendFingerprintError(String error) {
-        fingerprintResult.errors.add(error);
-    }
-
-    /**
-     * Set the final result of our authentication
-     */
-    protected static void setAuthResult(String authResult) {
-        fingerprintResult.authResult = authResult;
-    }
-
-
-    /**
-     * Simple class to encapsulate information about result of a fingerprint authentication attempt
-     */
-    static class FingerprintResult {
-        public String authResult = AUTH_RESULT_UNKNOWN;
-        public int failedAttempts = 0;
-        public List<String> errors = new ArrayList<>();
+        private static String labelOrDefault(String label, String fallback) {
+            return label == null || label.isBlank() ? fallback : label;
+        }
     }
 }

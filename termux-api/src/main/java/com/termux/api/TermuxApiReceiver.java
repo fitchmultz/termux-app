@@ -122,7 +122,7 @@ public class TermuxApiReceiver extends BroadcastReceiver {
                 break;
             case "CallLog":
                 if (TermuxApiPermissionActivity.checkAndRequestPermissions(context, intent, Manifest.permission.READ_CALL_LOG)) {
-                    CallLogAPI.onReceive(context, intent);
+                    CallLogAPI.onReceive(this, context, intent);
                 }
                 break;
             case "Clipboard":
@@ -246,7 +246,7 @@ public class TermuxApiReceiver extends BroadcastReceiver {
                 TextToSpeechAPI.onReceive(context, intent);
                 break;
             case "Toast":
-                ToastAPI.onReceive(context, intent);
+                ToastAPI.onReceive(this, context, intent);
                 break;
             case "Torch":
                 TorchAPI.onReceive(this, context, intent);

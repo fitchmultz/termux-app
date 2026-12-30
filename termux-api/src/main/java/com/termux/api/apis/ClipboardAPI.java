@@ -21,7 +21,6 @@ public class ClipboardAPI {
         Logger.logDebug(LOG_TAG, "onReceive");
 
         final ClipboardManager clipboard = (ClipboardManager) context.getSystemService(Context.CLIPBOARD_SERVICE);
-        final ClipData clipData = clipboard.getPrimaryClip();
 
         boolean version2 = "2".equals(intent.getStringExtra("api_version"));
         if (version2) {
@@ -39,45 +38,34 @@ public class ClipboardAPI {
                     }
                 });
             } else {
-                ResultReturner.returnData(apiReceiver, intent, out -> {
-                    if (clipData == null) {
-                        out.print("");
-                    } else {
-                        int itemCount = clipData.getItemCount();
-                        for (int i = 0; i < itemCount; i++) {
-                            Item item = clipData.getItemAt(i);
-                            CharSequence text = item.coerceToText(context);
-                            if (!TextUtils.isEmpty(text)) {
-                                out.print(text);
-                            }
-                        }
-                    }
-                });
+                final ClipData clipData = clipboard.getPrimaryClip();
+                ResultReturner.returnData(apiReceiver, intent, out -> writeClipData(context, clipData, out));
             }
         } else {
             final String newClipText = intent.getStringExtra("text");
             if (newClipText != null) {
                 // Set clip.
                 clipboard.setPrimaryClip(ClipData.newPlainText("", newClipText));
+                ResultReturner.returnData(apiReceiver, intent, out -> {});
+            } else {
+                final ClipData clipData = clipboard.getPrimaryClip();
+                ResultReturner.returnData(apiReceiver, intent, out -> writeClipData(context, clipData, out));
             }
+        }
+    }
 
-            ResultReturner.returnData(apiReceiver, intent, out -> {
-                if (newClipText == null) {
-                    // Get clip.
-                    if (clipData == null) {
-                        out.print("");
-                    } else {
-                        int itemCount = clipData.getItemCount();
-                        for (int i = 0; i < itemCount; i++) {
-                            Item item = clipData.getItemAt(i);
-                            CharSequence text = item.coerceToText(context);
-                            if (!TextUtils.isEmpty(text)) {
-                                out.print(text);
-                            }
-                        }
-                    }
+    private static void writeClipData(Context context, ClipData clipData, PrintWriter out) {
+        if (clipData == null) {
+            out.print("");
+        } else {
+            int itemCount = clipData.getItemCount();
+            for (int i = 0; i < itemCount; i++) {
+                Item item = clipData.getItemAt(i);
+                CharSequence text = item.coerceToText(context);
+                if (!TextUtils.isEmpty(text)) {
+                    out.print(text);
                 }
-            });
+            }
         }
     }
 
