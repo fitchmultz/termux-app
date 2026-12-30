@@ -144,11 +144,15 @@ public class DialogAPI {
                 speech.destroyRecognizer();
             }
 
-            if (!isChangingConfigurations()) {
+            boolean changingConfigurations = isChangingConfigurations();
+            if (!changingConfigurations) {
                 postResult(this, null);
+            }
 
-                if (mInputMethod != null) {
-                    Dialog dialog = mInputMethod.getDialog();
+            if (mInputMethod instanceof InputDialog<?> inputDialog) {
+                Dialog dialog = inputDialog.getDialog();
+                if (dialog != null) {
+                    if (changingConfigurations) dialog.setOnDismissListener(null);
                     dismissDialog(dialog);
                 }
             }

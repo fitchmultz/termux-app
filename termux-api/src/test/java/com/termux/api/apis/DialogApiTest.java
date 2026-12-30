@@ -87,6 +87,29 @@ public class DialogApiTest {
         }
     }
 
+    @Test public void unhandledConfigurationChangeDismissesOldDialogWithoutPostingFromOldActivity() throws Exception {
+        try (var controller = open(request("text"))) {
+            DialogActivity original = controller.get();
+            Dialog dialog = input(controller).getDialog();
+            assertTrue(dialog.isShowing());
+
+            Configuration changed = new Configuration(original.getResources().getConfiguration());
+            changed.setLocale(Locale.FRANCE);
+            controller.configurationChange(changed);
+            idle();
+
+            assertFalse("The old activity must release its dialog window", dialog.isShowing());
+            assertFalse("Dismissing the old dialog must not call onBackPressed()", original.isFinishing());
+            DialogActivity replacement = controller.get();
+            assertNotSame(original, replacement);
+            assertTrue(replacement.isFinishing());
+            assertNull(input(controller));
+            assertEquals(1, SyncResultReturner.outputs.size());
+            assertEquals(Dialog.BUTTON_NEGATIVE, result(0).getInt("code"));
+        }
+        assertEquals(1, SyncResultReturner.outputs.size());
+    }
+
     @Test public void recreatedSheetFinishesWithoutRestoredFragmentCallback() throws Exception {
         try (var controller = open(request("sheet").putExtra("input_values", "one,two"))) {
             idle();
