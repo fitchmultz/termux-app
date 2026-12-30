@@ -23,6 +23,13 @@ from typing import NotRequired, TypedDict
 
 import snapshot
 
+try:
+    from compression.zstd import ZstdError
+except ImportError:
+    ZSTD_ERRORS = ()
+else:
+    ZSTD_ERRORS = (ZstdError,)
+
 
 class LockProvenance(TypedDict):
     repository: str
@@ -109,6 +116,7 @@ PAYLOAD_ERRORS = (
     zipfile.BadZipFile,
     lzma.LZMAError,
     zlib.error,
+    *ZSTD_ERRORS,
 )
 
 
@@ -519,22 +527,7 @@ def load_lock(path: Path) -> LockData:
 
 
 def delivered_packages(lock: LockData) -> list[dict[str, str]]:
-    records: list[dict[str, str]] = []
-    for record in lock["packages"]:
-        if record["Package"] == "lsof":
-            require(
-                record["Version"] == LSOF_BACKPORT["base_version"]
-                and record["SHA256"] == LSOF_BACKPORT["base_sha256"],
-                "Review the lsof backport against the refreshed official package",
-            )
-            record = {
-                **record,
-                "Version": LSOF_BACKPORT["version"],
-                "Filename": LSOF_BACKPORT["filename"],
-                "Size": LSOF_BACKPORT["size"],
-                "SHA256": LSOF_BACKPORT["sha256"],
-            }
-        records.append(record)
+    records = snapshot.package_inputs(lock["packages"], LSOF_BACKPORT)
     require(
         closure(records) == records, "Delivered package closure differs from the lock"
     )

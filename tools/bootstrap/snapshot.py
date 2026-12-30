@@ -13,10 +13,6 @@ import sys
 import tarfile
 import tempfile
 from pathlib import Path
-from typing import TYPE_CHECKING
-
-if TYPE_CHECKING:
-    from bootstrap import LockData
 
 HERE = Path(__file__).resolve().parent
 RELEASE = (
@@ -64,24 +60,57 @@ def input_lock(lock_path: Path) -> bytes:
     return (json.dumps(lock, indent=2) + "\n").encode()
 
 
+def package_inputs(
+    packages: list[dict[str, str]], backport: dict[str, str] | None
+) -> list[dict[str, str]]:
+    if backport is None:
+        return packages
+    records = []
+    for record in packages:
+        if record["Package"] == "lsof":
+            require(
+                record["Version"] == backport["base_version"]
+                and record["SHA256"] == backport["base_sha256"],
+                "Review the lsof backport against the refreshed official package",
+            )
+            record = {
+                **record,
+                "Version": backport["version"],
+                "Filename": backport["filename"],
+                "Size": backport["size"],
+                "SHA256": backport["sha256"],
+            }
+        records.append(record)
+    return records
+
+
 def expected_members(
     lock_path: Path, profile_path: Path
-) -> tuple[list[dict[str, str]], str, dict[str, str]]:
-    from bootstrap import delivered_packages
-
-    lock: LockData = json.loads(lock_path.read_text())
+) -> tuple[list[dict[str, str]], str, dict[str, str], dict[str, str] | None]:
+    lock_bytes = input_lock(lock_path)
+    lock = json.loads(lock_bytes)
+    locked_packages: list[dict[str, str]] = lock["packages"]
+    provenance: dict[str, str] = lock["provenance"]
+    profile_hash: str = lock["profile_sha256"]
     sources: dict[str, str] = json.loads(profile_path.read_text())["sources"]
-    lock_hash = hashlib.sha256(input_lock(lock_path)).hexdigest()
+    lock_hash = hashlib.sha256(lock_bytes).hexdigest()
     release = lock_path.with_suffix(".InRelease")
     require(
-        sha(profile_path) == lock["profile_sha256"],
+        sha(profile_path) == profile_hash,
         "Snapshot profile differs from lock",
     )
     require(
-        sha(release) == lock["provenance"]["inrelease_sha256"],
+        sha(release) == provenance["inrelease_sha256"],
         "Snapshot InRelease differs from lock",
     )
-    packages = delivered_packages(lock)
+    # Signed release builds copy only this helper and snapshots.json before
+    # checking out a tag. Take the backport pin from that tag's profile directory.
+    backport_path = profile_path.parent / "lsof/backport.json"
+    backport = None
+    if backport_path.is_file() and any(r["Package"] == "lsof" for r in locked_packages):
+        pins: dict[str, str] = json.loads(backport_path.read_text())
+        backport = pins
+    packages = package_inputs(locked_packages, backport)
     inputs = set(sources.values()) | {record["SHA256"] for record in packages}
     require(
         all(re.fullmatch(r"[0-9a-f]{64}", digest) for digest in inputs),
@@ -91,12 +120,12 @@ def expected_members(
     members.update(
         {
             "metadata/bootstrap.lock.json": lock_hash,
-            "metadata/profile.json": lock["profile_sha256"],
-            "metadata/InRelease": lock["provenance"]["inrelease_sha256"],
-            "metadata/Packages": lock["provenance"]["index_sha256"],
+            "metadata/profile.json": profile_hash,
+            "metadata/InRelease": provenance["inrelease_sha256"],
+            "metadata/Packages": provenance["index_sha256"],
         }
     )
-    return packages, lock_hash, members
+    return packages, lock_hash, members, backport
 
 
 def verify_archive(
@@ -182,22 +211,25 @@ def download_public_asset(filename: str, temporary: Path) -> None:
     )
 
 
-def download_archive(archive: Path, temporary: Path) -> None:
+def download_release_asset(url: str, filename: str, temporary: Path) -> None:
+    require(url.startswith("https://"), f"Not an HTTPS input: {url}")
     try:
         subprocess.run(
-            [*CURL_OPTIONS, "--output", str(temporary), f"{RELEASE}/{archive.name}"],
+            [*CURL_OPTIONS, "--output", str(temporary), url],
             check=True,
         )
     except subprocess.CalledProcessError:
         # Only a failed browser download changes transport. Checksums remain outside this
         # handler: successfully downloaded but untrusted bytes must never cause a retry.
-        download_public_asset(archive.name, temporary)
+        download_public_asset(filename, temporary)
+
+
+def download_archive(archive: Path, temporary: Path) -> None:
+    download_release_asset(f"{RELEASE}/{archive.name}", archive.name, temporary)
 
 
 def restore(lock_path: Path, profile_path: Path, cache: Path, archives: Path) -> bool:
-    from bootstrap import LSOF_BACKPORT, fetch
-
-    _, lock_hash, expected = expected_members(lock_path, profile_path)
+    _, lock_hash, expected, backport = expected_members(lock_path, profile_path)
     snapshots = json.loads((HERE / "snapshots.json").read_text())
     require(isinstance(snapshots, dict), "Invalid snapshot manifest")
     recorded = snapshots.get(lock_hash)
@@ -228,12 +260,11 @@ def restore(lock_path: Path, profile_path: Path, cache: Path, archives: Path) ->
         stage = Path(directory)
         # Published snapshots predate delivery of the lsof backport in the tar.
         # Verify their original layout, then cache only delivered inputs.
-        backport = LSOF_BACKPORT["sha256"]
         legacy = None
-        if f"inputs/{backport}" in expected:
-            base = LSOF_BACKPORT["base_sha256"]
+        if backport is not None:
+            base = backport["base_sha256"]
             legacy = dict(expected)
-            del legacy[f"inputs/{backport}"]
+            del legacy[f"inputs/{backport['sha256']}"]
             legacy[f"inputs/{base}"] = base
         legacy_layout = verify_archive(archive, expected, stage, legacy)
         inputs = [
@@ -248,8 +279,17 @@ def restore(lock_path: Path, profile_path: Path, cache: Path, archives: Path) ->
                     target.is_file() and sha(target) == digest,
                     f"Checksum mismatch in cache: {target}; remove it explicitly",
                 )
-        if legacy_layout and not (cache / backport).exists():
-            fetch(LSOF_BACKPORT["url"], backport, stage)
+        if legacy_layout and backport is not None:
+            digest = backport["sha256"]
+            if not (cache / digest).exists():
+                temporary = stage / digest
+                download_release_asset(
+                    backport["url"], Path(backport["filename"]).name, temporary
+                )
+                require(
+                    sha(temporary) == digest,
+                    "Downloaded lsof backport checksum mismatch",
+                )
         for digest in inputs:
             target = cache / digest
             if not target.exists():
@@ -261,7 +301,7 @@ def restore(lock_path: Path, profile_path: Path, cache: Path, archives: Path) ->
 def create(
     lock_path: Path, profile_path: Path, metadata: Path, cache: Path, output: Path
 ) -> None:
-    packages, _, expected = expected_members(lock_path, profile_path)
+    packages, _, expected, _ = expected_members(lock_path, profile_path)
     files = {
         "metadata/profile.json": profile_path,
         "metadata/InRelease": metadata / "InRelease",

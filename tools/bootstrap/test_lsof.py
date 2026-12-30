@@ -75,7 +75,7 @@ esac
         script.write_text("#!/bin/sh\nset -eu\n" + body + "\n")
         script.chmod(0o700)
 
-    def build(self, *, tmpdir, race="none"):
+    def build(self, *, tmpdir, race="none", cdpath=""):
         return subprocess.run(
             ["bash", b.HERE / "lsof/build.sh", self.source, self.official, self.output],
             cwd=self.work,
@@ -84,6 +84,7 @@ esac
                 "PREFIX": b.PREFIX.rstrip("/"),
                 "PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}",
                 "TMPDIR": tmpdir,
+                "CDPATH": cdpath,
                 "RACE": race,
                 "OUTPUT": str(self.output),
             },
@@ -97,7 +98,7 @@ esac
         self.assertEqual(list(self.work.glob(".lsof.deb.*")), [])
 
     def test_relative_tmpdir_is_cleaned_after_build_changes_directory(self):
-        result = self.build(tmpdir="tmp")
+        result = self.build(tmpdir="tmp", cdpath=".:/nonexistent")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.output.read_bytes(), b"staged build\n")
         self.assert_clean()

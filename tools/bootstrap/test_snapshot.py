@@ -3,14 +3,16 @@
 import hashlib
 import io
 import json
+import os
+import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
-import bootstrap as b
 import snapshot as s
 
 
@@ -29,22 +31,18 @@ class SnapshotTransportTests(unittest.TestCase):
         self.source_hash = hashlib.sha256(self.source).hexdigest()
         self.package_hash = hashlib.sha256(self.package).hexdigest()
         self.base_hash = hashlib.sha256(self.base).hexdigest()
-        profile = mock.patch.dict(
-            b.PROFILE,
-            base_packages=["lsof"],
-            supplemental_packages=[],
-            additional_packages=[],
-        )
-        profile.start()
-        self.addCleanup(profile.stop)
-        pins = mock.patch.dict(
-            b.LSOF_BACKPORT,
-            base_sha256=self.base_hash,
-            sha256=self.package_hash,
-            size=str(len(self.package)),
-        )
-        pins.start()
-        self.addCleanup(pins.stop)
+        self.backport = {
+            "base_version": "4.99.7",
+            "base_sha256": self.base_hash,
+            "version": "4.99.7-0fold1",
+            "filename": "pool/lsof_4.99.7-0fold1_aarch64.deb",
+            "sha256": self.package_hash,
+            "size": str(len(self.package)),
+            "url": f"{s.RELEASE}/lsof_4.99.7-0fold1_aarch64.deb",
+        }
+        self.backport_path = self.root / "lsof/backport.json"
+        self.backport_path.parent.mkdir()
+        self.backport_path.write_text(json.dumps(self.backport))
         release = b"fixture signed-index envelope\n"
         packages = b"fixture Packages index\n"
         self.profile.write_text(
@@ -58,7 +56,7 @@ class SnapshotTransportTests(unittest.TestCase):
                     "packages": [
                         {
                             "Package": "lsof",
-                            "Version": b.LSOF_BACKPORT["base_version"],
+                            "Version": self.backport["base_version"],
                             "Architecture": "aarch64",
                             "SHA256": self.base_hash,
                             "Size": str(len(self.base)),
@@ -84,6 +82,7 @@ class SnapshotTransportTests(unittest.TestCase):
         here.start()
         self.addCleanup(here.stop)
         # An omitted or newly introduced subprocess path must not make a live request.
+        self.run_process = subprocess.run
         run = mock.patch.object(
             s.subprocess,
             "run",
@@ -356,7 +355,7 @@ class SnapshotTransportTests(unittest.TestCase):
 
         def curl(command, *, check):
             self.assertTrue(check)
-            self.assertEqual(command[-1], b.LSOF_BACKPORT["url"])
+            self.assertEqual(command[-1], self.backport["url"])
             Path(command[command.index("--output") + 1]).write_bytes(self.package)
 
         self.run_mock.side_effect = curl
@@ -364,6 +363,52 @@ class SnapshotTransportTests(unittest.TestCase):
         self.assert_restored()
         self.assertFalse((self.cache / self.base_hash).exists())
         self.run_mock.assert_called_once()
+
+    def test_copied_release_helper_runs_without_bootstrap_on_pythonpath(self):
+        helper = self.root / "snapshot-helper"
+        helper.mkdir()
+        script = helper / "snapshot.py"
+        shutil.copyfile(s.__file__, script)
+        shutil.copyfile(self.root / "snapshots.json", helper / "snapshots.json")
+        self.archives.mkdir()
+        (self.archives / self.archive_name).write_bytes(self.payload)
+        result = self.run_process(
+            [
+                sys.executable,
+                script,
+                "restore",
+                "--lock",
+                self.lock,
+                "--profile",
+                self.profile,
+                "--cache",
+                self.cache,
+                "--archives",
+                self.archives,
+            ],
+            cwd=helper,
+            env={**os.environ, "PYTHONPATH": "", "PYTHONDONTWRITEBYTECODE": "1"},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Restored 2 verified bootstrap inputs", result.stdout)
+        self.assert_restored()
+        self.assertFalse((self.cache / self.base_hash).exists())
+
+    def test_profile_without_backport_restores_its_official_package(self):
+        self.backport_path.unlink()
+        old = dict(self.members)
+        del old["inputs/" + self.package_hash]
+        old["inputs/" + self.base_hash] = self.base
+        self.set_archive(old)
+        self.archives.mkdir()
+        (self.archives / self.archive_name).write_bytes(self.payload)
+        self.assertTrue(self.restore())
+        self.assertEqual((self.cache / self.base_hash).read_bytes(), self.base)
+        self.assertFalse((self.cache / self.package_hash).exists())
+        self.run_mock.assert_not_called()
 
     def test_write_archive_publishes_only_after_verification(self):
         source = self.root / "input"

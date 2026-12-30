@@ -11,6 +11,7 @@ import tarfile
 import tempfile
 import unittest
 import zipfile
+from compression.zstd import ZstdError
 from pathlib import Path
 from typing import ClassVar
 from unittest import mock
@@ -530,3 +531,35 @@ class ArchiveValidationTests(WorkspaceTest):
         with self.assertRaisesRegex(ValueError, "Missing offline input"):
             b.build(args)
         self.assertEqual(output.read_bytes(), bytes(data))
+
+    def test_corrupt_zstd_member_rebuilds_or_fails_cleanly(self):
+        output = self.work / "corrupt-zstd.zip"
+        name = "EXECUTABLES.txt"
+        with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_ZSTANDARD) as archive:
+            archive.writestr(name, b"bin/lsof\n")
+        data = bytearray(output.read_bytes())
+        name_length, extra_length = struct.unpack_from("<HH", data, 26)
+        data[30 + name_length + extra_length] ^= 1  # Corrupt the Zstandard frame magic.
+        output.write_bytes(data)
+        lock = self.pinned_lock(output)
+        with self.assertRaises(ZstdError):
+            b.verify(output, b.load_lock(lock))
+        args = argparse.Namespace(
+            lock=lock,
+            output=output,
+            cache=self.work / "empty-cache",
+            offline=True,
+            reuse_verified=True,
+        )
+        with self.assertRaisesRegex(ValueError, "Missing offline input"):
+            b.build(args)
+        self.assertEqual(output.read_bytes(), bytes(data))
+        result = subprocess.run(
+            [sys.executable, b.__file__, "verify", "--output", output, "--lock", lock],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertTrue(result.stderr.startswith("bootstrap: "), result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
