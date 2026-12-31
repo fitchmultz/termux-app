@@ -225,7 +225,7 @@ fi
 (cd "$ROOT/tools/ci" && npm run check)
 sh tools/check-size.sh --root .
 node tools/ci/check-waivers.mjs --root . --probe
-python3 -I -B tools/ci/check_action_pins.py
+node tools/ci/check-action-pins.mjs
 
 echo "==> Static profile and bootstrap runner checks"
 PROFILE_ENV="$(bash tools/ci/check-static-profile.sh --print-env)"

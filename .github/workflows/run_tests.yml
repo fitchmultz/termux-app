@@ -153,7 +153,7 @@ jobs:
           (cd tools/ci && npm ci --ignore-scripts && npm run check && npm run audit)
           sh tools/check-size.sh --root .
           node tools/ci/check-waivers.mjs --root . --probe
-          python3 -I -B tools/ci/check_action_pins.py
+          node tools/ci/check-action-pins.mjs
 
       - name: Static profile and bootstrap runner checks
         run: |
