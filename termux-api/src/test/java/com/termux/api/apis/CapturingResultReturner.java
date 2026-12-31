@@ -51,7 +51,7 @@ public class CapturingResultReturner {
 
     @Implementation
     protected static void returnData(BroadcastReceiver receiver, Context context, Intent intent,
-                                     ResultReturner.ResultWriter writer, Runnable onFinished) {
+                                     ResultReturner.ResultWriter writer, Runnable onFinished) throws Exception {
         lastOwner = receiver != null ? receiver : context;
         try {
             if (writer instanceof ResultReturner.WithInput input) {
@@ -75,13 +75,7 @@ public class CapturingResultReturner {
         } catch (Throwable t) {
             lastException = t;
             if (!captureExceptions) {
-                if (t instanceof Error error) {
-                    throw error;
-                }
-                if (t instanceof RuntimeException runtime) {
-                    throw runtime;
-                }
-                throw new AssertionError("Unexpected ResultWriter failure", t);
+                throw t;
             }
         } finally {
             if (onFinished != null) {

@@ -212,6 +212,7 @@ public class KeyHandlerTest extends TestCase {
     }
 
     public void testModifiedDeckpamKeypadOmitsSemicolon() {
+        assertKeysEquals("\033OM", KeyHandler.getCode(KeyEvent.KEYCODE_NUMPAD_ENTER, 0, false, true));
         assertKeysEquals("\033O2M", KeyHandler.getCode(KeyEvent.KEYCODE_NUMPAD_ENTER, KeyHandler.KEYMOD_SHIFT, false, true));
         assertKeysEquals("\033O3k", KeyHandler.getCode(KeyEvent.KEYCODE_NUMPAD_ADD, KeyHandler.KEYMOD_ALT, false, true));
         assertKeysEquals("\033O5p", KeyHandler.getCode(KeyEvent.KEYCODE_NUMPAD_0,

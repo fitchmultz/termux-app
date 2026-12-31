@@ -30,7 +30,14 @@ public class SynchronizedOutputTest extends TestCase {
             mClient
         );
         mSession.mEmulator = mEmulator;
-        mClient.resetCounts();
+        mClient.textChanged = 0;
+        mClient.colorsChanged = 0;
+        mClient.cursorStateChanged = 0;
+    }
+
+    @Override
+    protected void tearDown() {
+        Looper.clearTestLooper();
     }
 
     public void testScreenNotificationsAreDeferredUntilFrameEnds() {
@@ -239,13 +246,6 @@ public class SynchronizedOutputTest extends TestCase {
         int colorsChanged;
         int cursorStateChanged;
         boolean lastCursorState;
-
-        void resetCounts() {
-            textChanged = 0;
-            colorsChanged = 0;
-            cursorStateChanged = 0;
-            lastCursorState = true;
-        }
 
         @Override
         public void onTextChanged(TerminalSession changedSession) {

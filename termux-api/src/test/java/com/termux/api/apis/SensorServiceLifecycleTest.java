@@ -1,13 +1,9 @@
 package com.termux.api.apis;
 
 import android.app.Application;
-import android.content.BroadcastReceiver;
-import android.content.Context;
 import android.content.Intent;
 import android.hardware.Sensor;
 import android.hardware.SensorManager;
-
-import com.termux.api.util.ResultReturner;
 
 import org.junit.After;
 import org.junit.Test;
@@ -16,8 +12,6 @@ import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
-import org.robolectric.annotation.Implementation;
-import org.robolectric.annotation.Implements;
 import org.robolectric.shadows.SensorBuilder;
 import org.robolectric.shadows.ShadowSensorManager;
 
@@ -38,39 +32,17 @@ import static org.junit.Assert.*;
 import static org.robolectric.Shadows.shadowOf;
 
 @RunWith(RobolectricTestRunner.class)
-@Config(sdk = 37, application = Application.class, shadows = TermuxApiLifecycleTest.SyncResultReturner.class)
-public class TermuxApiLifecycleTest {
-
-    @Implements(value = ResultReturner.class, isInAndroidSdk = false)
-    public static class SyncResultReturner {
-        static final List<String> outputs = Collections.synchronizedList(new ArrayList<>());
-
-        static void reset() {
-            outputs.clear();
-        }
-
-        @Implementation
-        protected static void returnData(BroadcastReceiver receiver, Context context, Intent intent,
-                ResultReturner.ResultWriter writer, Runnable onFinished) throws Exception {
-            try {
-                StringWriter output = new StringWriter();
-                if (writer != null) {
-                    writer.writeResult(new PrintWriter(output));
-                }
-                outputs.add(output.toString());
-            } finally {
-                if (onFinished != null) {
-                    onFinished.run();
-                }
-            }
-        }
-    }
+@Config(sdk = 37, application = Application.class, shadows = CapturingResultReturner.class)
+public class SensorServiceLifecycleTest {
 
     @After
     public void tearDown() {
-        SyncResultReturner.reset();
-        SensorAPI.SensorReaderService.writerFactory = SensorAPI.SensorReaderService.SensorOutputWriter::new;
-        SensorAPI.SensorReaderService.cleanup();
+        try {
+            SensorAPI.SensorReaderService.writerFactory = SensorAPI.SensorReaderService.SensorOutputWriter::new;
+            SensorAPI.SensorReaderService.cleanup();
+        } finally {
+            CapturingResultReturner.reset();
+        }
     }
 
     @Test
@@ -81,7 +53,6 @@ public class TermuxApiLifecycleTest {
         Sensor accel = SensorBuilder.newBuilder().setType(Sensor.TYPE_ACCELEROMETER).build();
         shadowSensorManager.addSensor(accel);
 
-        SyncResultReturner.reset();
         SensorAPI.SensorReaderService service = Robolectric.buildService(SensorAPI.SensorReaderService.class)
             .create().get();
         Intent intent = new Intent("sensors")
@@ -89,8 +60,7 @@ public class TermuxApiLifecycleTest {
             .putExtra("delay", -5);
         service.onStartCommand(intent, 0, 1);
 
-        assertFalse("Negative delay should return an error", SyncResultReturner.outputs.isEmpty());
-        assertTrue(SyncResultReturner.outputs.get(0).contains("Invalid delay"));
+        assertTrue(CapturingResultReturner.singleOutput().contains("Invalid delay"));
         assertFalse("Must not register sensor listener on negative delay",
             shadowSensorManager.hasListener(SensorAPI.SensorReaderService.sensorEventListener));
         assertTrue("Idle service must stop after rejecting negative delay",

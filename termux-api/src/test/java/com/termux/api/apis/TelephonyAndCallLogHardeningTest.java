@@ -312,9 +312,15 @@ public class TelephonyAndCallLogHardeningTest {
     public void toastFromThreadWithoutLooperPostsToTheMainThread() throws Exception {
         CapturingCommandIO.stdin = "Worker toast";
         var post = new FutureTask<>(() -> ToastAPI.onReceive(app, new Intent()), null);
-        var caller = Thread.ofPlatform().start(post);
-        post.get(2, TimeUnit.SECONDS);
-        assertTrue(caller.join(java.time.Duration.ofSeconds(2)));
+        Thread caller = new Thread(post);
+        caller.start();
+        try {
+            post.get(2, TimeUnit.SECONDS);
+        } finally {
+            post.cancel(true);
+            caller.join(2000);
+            assertFalse(caller.isAlive());
+        }
         shadowOf(Looper.getMainLooper()).idle();
 
         assertEquals("Worker toast", ShadowToast.getTextOfLatestToast());

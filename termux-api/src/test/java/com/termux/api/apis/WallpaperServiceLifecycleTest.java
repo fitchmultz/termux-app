@@ -4,8 +4,6 @@ import android.app.Application;
 import android.content.Context;
 import android.content.Intent;
 
-import com.termux.api.apis.TermuxApiLifecycleTest.SyncResultReturner;
-
 import org.junit.After;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -35,12 +33,12 @@ import static org.junit.Assert.*;
 import static org.robolectric.Shadows.shadowOf;
 
 @RunWith(RobolectricTestRunner.class)
-@Config(sdk = 37, application = Application.class, shadows = SyncResultReturner.class)
+@Config(sdk = 37, application = Application.class, shadows = CapturingResultReturner.class)
 public class WallpaperServiceLifecycleTest {
 
     @After
     public void tearDown() {
-        SyncResultReturner.reset();
+        CapturingResultReturner.reset();
     }
 
     public static class TestWallpaperService extends WallpaperAPI.WallpaperService {
@@ -226,8 +224,8 @@ public class WallpaperServiceLifecycleTest {
                 service.ioExecutors.get(0).isShutdown());
             assertTrue("Per-download I/O executor must terminate promptly after disconnect",
                 service.ioExecutors.get(0).awaitTermination(3, TimeUnit.SECONDS));
-            assertFalse(SyncResultReturner.outputs.isEmpty());
-            assertTrue(SyncResultReturner.outputs.get(0).contains("Connection timed out!"));
+            assertFalse(CapturingResultReturner.outputs.isEmpty());
+            assertTrue(CapturingResultReturner.outputs.get(0).contains("Connection timed out!"));
             assertTrue("WallpaperService must stopSelfResult after coordinator handles timeout",
                 shadowOf(service).isStoppedBySelf());
         } finally {
@@ -252,9 +250,9 @@ public class WallpaperServiceLifecycleTest {
 
             assertTrue(service.resultLatch.await(3, TimeUnit.SECONDS));
             assertTrue("Service must stop after handling the result", service.stopped.await(3, TimeUnit.SECONDS));
-            assertEquals(1, SyncResultReturner.outputs.size());
-            assertTrue("Local file handler should produce wallpaper result, got: " + SyncResultReturner.outputs.get(0),
-                SyncResultReturner.outputs.get(0).contains("Invalid image file"));
+            assertEquals(1, CapturingResultReturner.outputs.size());
+            assertTrue("Local file handler should produce wallpaper result, got: " + CapturingResultReturner.outputs.get(0),
+                CapturingResultReturner.outputs.get(0).contains("Invalid image file"));
             assertTrue(shadowOf(service).isStoppedBySelf());
         } finally {
             service.onDestroy();
@@ -316,7 +314,7 @@ public class WallpaperServiceLifecycleTest {
         try {
             // Request A is wedged in uninterruptible fetch; Request B (local file) must wait in FIFO queue behind A.
             assertTrue(fetchEntered.await(3, TimeUnit.SECONDS));
-            assertEquals("Request B must not overtake active Request A", 0, SyncResultReturner.outputs.size());
+            assertEquals("Request B must not overtake active Request A", 0, CapturingResultReturner.outputs.size());
             assertEquals("Request B must not have started while A is active", 1, fileBStarted.getCount());
             assertFalse(shadowOf(service).isStoppedBySelf());
 
@@ -328,9 +326,9 @@ public class WallpaperServiceLifecycleTest {
                 fileBStarted.await(3, TimeUnit.SECONDS));
             assertTrue("Async disconnect thread must have been invoked", disconnectEntered.await(2, TimeUnit.SECONDS));
             assertEquals("Request A must have settled and posted its timeout result before B completes",
-                1, SyncResultReturner.outputs.size());
+                1, CapturingResultReturner.outputs.size());
             assertTrue("Request A timeout result must be posted first (FIFO)",
-                SyncResultReturner.outputs.get(0).contains("Connection timed out!"));
+                CapturingResultReturner.outputs.get(0).contains("Connection timed out!"));
             assertFalse("Service must NOT stop after A settles while Request B is still running",
                 shadowOf(service).isStoppedBySelf());
 
@@ -341,9 +339,9 @@ public class WallpaperServiceLifecycleTest {
 
             assertTrue("Service must stop after both results", service.stopped.await(3, TimeUnit.SECONDS));
             assertTrue("Service must stop once both queued requests settle", shadowOf(service).isStoppedBySelf());
-            assertEquals(2, SyncResultReturner.outputs.size());
-            assertTrue("Queued local-file Request B must be posted second (FIFO), got: " + SyncResultReturner.outputs.get(1),
-                SyncResultReturner.outputs.get(1).contains("Invalid image file"));
+            assertEquals(2, CapturingResultReturner.outputs.size());
+            assertTrue("Queued local-file Request B must be posted second (FIFO), got: " + CapturingResultReturner.outputs.get(1),
+                CapturingResultReturner.outputs.get(1).contains("Invalid image file"));
         } finally {
             fileBRelease.countDown();
             releaseStalledFetch.countDown();

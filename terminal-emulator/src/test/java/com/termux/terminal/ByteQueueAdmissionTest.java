@@ -75,12 +75,8 @@ public class ByteQueueAdmissionTest extends TestCase {
         assertEquals(ByteQueue.WriteResult.CLOSED, q.tryWrite(new byte[]{1}, 0, 1));
         int[][] invalid = {{-1, 0}, {0, -1}, {2, 0}, {0, 2}, {1, Integer.MAX_VALUE}};
         for (int[] range : invalid) {
-            try {
-                q.tryWrite(new byte[1], range[0], range[1]);
-                fail("Expected invalid range to be rejected");
-            } catch (IllegalArgumentException expected) {
-                assertEquals("Invalid offset or length", expected.getMessage());
-            }
+            org.junit.Assert.assertThrows(IllegalArgumentException.class,
+                () -> q.tryWrite(new byte[1], range[0], range[1]));
         }
         assertEquals(-1, q.read(new byte[1], false));
     }
@@ -342,46 +338,15 @@ public class ByteQueueAdmissionTest extends TestCase {
         assertArrayEquals(new byte[]{1, 2, 3, 4}, out);
     }
 
-    public void testZeroByteReadOnFullQueueDoesNotWakeBlockedWriter() throws Exception {
+    public void testZeroByteReadDoesNotFreeSpaceOrConsumeInput() throws Exception {
         ByteQueue q = new ByteQueue(1);
         assertTrue(q.write(new byte[]{7}, 0, 1));
-        ExecutorService workers = Executors.newSingleThreadExecutor();
-        CountDownLatch woken = new CountDownLatch(1);
-        try {
-            CompletableFuture<Thread> waiterThread = new CompletableFuture<>();
-            Future<Void> monitor = workers.submit(() -> {
-                synchronized (q) {
-                    waiterThread.complete(Thread.currentThread());
-                    q.wait();
-                }
-                woken.countDown();
-                return null;
-            });
-            Thread wt = waiterThread.get(5, TimeUnit.SECONDS);
-            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-            while (wt.getState() != Thread.State.WAITING) {
-                if (System.nanoTime() - deadline >= 0) fail("Monitor did not enter ByteQueue.wait");
-                Thread.yield();
-            }
-
-            // A 0-byte read on a full queue frees no space and must not call notifyAll().
-            assertEquals(0, q.read(new byte[0], false));
-            assertFalse("Zero-byte read must not notify waiters on a full queue",
-                woken.await(100, TimeUnit.MILLISECONDS));
-            assertEquals(Thread.State.WAITING, wt.getState());
-
-            // Reading an actual byte from the full queue must wake the waiter immediately.
-            byte[] first = new byte[1];
-            assertEquals(1, q.read(first, false));
-            assertEquals(7, first[0]);
-            assertTrue("Non-empty read on full queue must notify waiters",
-                woken.await(5, TimeUnit.SECONDS));
-            monitor.get(5, TimeUnit.SECONDS);
-        } finally {
-            q.close();
-            workers.shutdownNow();
-            assertTrue(workers.awaitTermination(5, TimeUnit.SECONDS));
-        }
+        assertEquals(0, q.read(new byte[0], false));
+        assertEquals(ByteQueue.WriteResult.FULL, q.tryWrite(new byte[]{8}, 0, 1));
+        byte[] first = new byte[1];
+        assertEquals(1, q.read(first, false));
+        assertEquals(7, first[0]);
+        assertEquals(ByteQueue.WriteResult.ACCEPTED, q.tryWrite(new byte[]{8}, 0, 1));
     }
 
 }

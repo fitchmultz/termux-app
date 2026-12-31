@@ -35,9 +35,6 @@ public class TerminalTest extends TerminalTestCase {
 		assertForegroundColorAt(2, 0, 115);
 	}
 
-	/** DECSET 1003 (any-event tracking). Touch has no hover, so it behaves as 1002. */
-	/** On "\e[18t" xterm replies with "\e[8;${HEIGHT};${WIDTH}t" */
-	/** Device Status Report (DSR). */
 	/** Test the cursor shape changes using DECSCUSR. */
 	public void testSetCursorStyle() throws Exception {
 		withTerminalSized(5, 5);

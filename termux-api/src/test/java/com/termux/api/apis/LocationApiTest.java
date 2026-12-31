@@ -13,7 +13,6 @@ import android.os.Looper;
 import android.util.Log;
 
 import com.termux.api.apis.LocationServiceTransportTest.BlockingLocalSocketShadow;
-import com.termux.api.apis.TermuxApiLifecycleTest.SyncResultReturner;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -56,7 +55,7 @@ public class LocationApiTest {
     @After
     public void resetSockets() {
         BlockingLocalSocketShadow.reset();
-        SyncResultReturner.reset();
+        CapturingResultReturner.reset();
     }
 
     @Test public void locationUpdatesKeepBothFixesWhenHardwareReportsNonFiniteValues() throws Exception {
@@ -183,7 +182,7 @@ public class LocationApiTest {
     }
 
     @Test
-    @Config(shadows = SyncResultReturner.class)
+    @Config(shadows = CapturingResultReturner.class)
     public void locationServiceQuitsHandlerThreadOnRequestFailureAndStopsSelf() throws Exception {
         TestLocationService service = Robolectric.buildService(TestLocationService.class).create().get();
         LocationHal hal = Shadow.extract(service.getSystemService(Context.LOCATION_SERVICE));
@@ -197,13 +196,13 @@ public class LocationApiTest {
             service.quitSafelyCalled.get());
         thread.join(3000);
         assertFalse("Location HandlerThread must exit after quitSafely()", thread.isAlive());
-        assertFalse(SyncResultReturner.outputs.isEmpty());
-        assertTrue(SyncResultReturner.outputs.get(0).contains("Failed to request location"));
+        assertFalse(CapturingResultReturner.outputs.isEmpty());
+        assertTrue(CapturingResultReturner.outputs.get(0).contains("Failed to request location"));
         assertTrue("LocationService must call stopSelfResult when done", shadowOf(service).isStoppedBySelf());
     }
 
     @Test
-    @Config(shadows = SyncResultReturner.class)
+    @Config(shadows = CapturingResultReturner.class)
     public void locationServiceOverlappingFastRequestDoesNotStopInFlightRequest() throws Exception {
         TestLocationService service = Robolectric.buildService(TestLocationService.class).create().get();
         LocationHal hal = Shadow.extract(service.getSystemService(Context.LOCATION_SERVICE));
@@ -224,7 +223,7 @@ public class LocationApiTest {
 
             // Fast Request 2 ("last", startId=2) finishes immediately while Request 1 (startId=1) is still running.
             service.onStartCommand(new Intent().putExtra("request", "last"), 0, 2);
-            assertEquals("Fast Request 2 should have posted its result", 1, SyncResultReturner.outputs.size());
+            assertEquals("Fast Request 2 should have posted its result", 1, CapturingResultReturner.outputs.size());
             assertFalse("Fast Request 2 finishing must NOT stop service while Request 1 is still active",
                 shadowOf(service).isStoppedBySelf());
 
@@ -232,7 +231,7 @@ public class LocationApiTest {
             req1Release.countDown();
             req1Thread.join(3000);
             assertFalse(req1Thread.isAlive());
-            assertEquals(2, SyncResultReturner.outputs.size());
+            assertEquals(2, CapturingResultReturner.outputs.size());
             assertTrue("Service must stop once all active location requests complete",
                 shadowOf(service).isStoppedBySelf());
         } finally {

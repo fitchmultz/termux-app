@@ -6,7 +6,8 @@ import junit.framework.TestCase;
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
-import java.util.HashSet;
+import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
@@ -123,32 +124,14 @@ public abstract class TerminalTestCase extends TestCase {
 		}
 	}
 
-	private static final class LineWrapper {
-		final TerminalRow mLine;
-
-		public LineWrapper(TerminalRow line) {
-			mLine = line;
-		}
-
-		@Override
-		public int hashCode() {
-			return System.identityHashCode(mLine);
-		}
-
-		@Override
-		public boolean equals(Object o) {
-			return o instanceof LineWrapper && ((LineWrapper) o).mLine == mLine;
-		}
-	}
-
 	protected TerminalTestCase assertInvariants() {
 		TerminalBuffer screen = mTerminal.getScreen();
 		TerminalRow[] lines = screen.mLines;
 
-		Set<LineWrapper> linesSet = new HashSet<>();
+		Set<TerminalRow> linesSet = Collections.newSetFromMap(new IdentityHashMap<>());
 		for (int i = 0; i < lines.length; i++) {
 			if (lines[i] == null) continue;
-			assertTrue("Line exists at multiple places: " + i, linesSet.add(new LineWrapper(lines[i])));
+			assertTrue("Line exists at multiple places: " + i, linesSet.add(lines[i]));
 			char[] text = lines[i].mText;
 			int usedChars = lines[i].getSpaceUsed();
 			int currentColumn = 0;
@@ -157,6 +140,7 @@ public abstract class TerminalTestCase extends TestCase {
 				char c = text[j];
 				int codePoint;
 				if (Character.isHighSurrogate(c)) {
+					assertTrue("High surrogate at end of row", j + 1 < usedChars);
 					char lowSurrogate = text[++j];
 					assertTrue("High surrogate without following low surrogate", Character.isLowSurrogate(lowSurrogate));
 					codePoint = Character.toCodePoint(c, lowSurrogate);
@@ -166,8 +150,7 @@ public abstract class TerminalTestCase extends TestCase {
 				}
 				assertFalse("Screen should never contain unassigned characters", Character.getType(codePoint) == Character.UNASSIGNED);
 				int width = WcWidth.width(text, startOfCodePointIndex, usedChars);
-				assertFalse("The first column should not start with combining character", currentColumn == 0 && width < 0);
-				if (width > 0) currentColumn += width;
+				currentColumn += width;
 			}
 			assertEquals("Line whose width does not match screens. line=" + new String(lines[i].mText, 0, lines[i].getSpaceUsed()),
 					screen.mColumns, currentColumn);
@@ -268,7 +251,7 @@ public abstract class TerminalTestCase extends TestCase {
 			for (int j = 0; j < line.length; j++) {
 				int effectsAtCell = TextStyle.decodeEffect(getStyleAt(i, j));
 				int attributes = line[j];
-				if ((effectsAtCell & attributes) != attributes) fail("Line=" + i + ", column=" + j + ", expected "
+				if (effectsAtCell != attributes) fail("Line=" + i + ", column=" + j + ", expected "
 						+ describeStyle(attributes) + " set, was " + describeStyle(effectsAtCell));
 			}
 		}

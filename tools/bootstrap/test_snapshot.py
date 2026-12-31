@@ -85,6 +85,8 @@ class SnapshotRecoveryTests(SnapshotWorkspace):
         result = self.run_process(
             [
                 sys.executable,
+                "-I",
+                "-B",
                 script,
                 "restore",
                 "--lock",
@@ -97,7 +99,6 @@ class SnapshotRecoveryTests(SnapshotWorkspace):
                 self.archives,
             ],
             cwd=helper,
-            env={"PATH": str(helper), "PYTHONDONTWRITEBYTECODE": "1"},
             capture_output=True,
             text=True,
             check=False,

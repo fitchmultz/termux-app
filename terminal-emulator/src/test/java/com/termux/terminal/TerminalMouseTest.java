@@ -32,6 +32,7 @@ public class TerminalMouseTest extends TerminalTestCase {
         assertEquals("\033[<0;10;10m", mOutput.getOutputAndClear());
     }
 
+    /** DECSET 1003 (any-event tracking). Touch has no hover, so it behaves as 1002. */
     public void testMouseAnyEventTracking() throws Exception {
         withTerminalSized(10, 10);
         assertFalse(mTerminal.isMouseTrackingActive());
