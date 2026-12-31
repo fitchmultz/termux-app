@@ -184,6 +184,10 @@ class ActionPinTest(GitTest):
 
         for source in (workflow, *actions, script, launcher):
             source.unlink()
+        # Links are not worktree scripts, even when their targets contain shell text.
+        target = self.write("fixture.txt", "\n".join(heredoc) + "\n")
+        launcher.symlink_to(target)
+        script.symlink_to(target)
         self.succeeds(self.run_checker())
 
 

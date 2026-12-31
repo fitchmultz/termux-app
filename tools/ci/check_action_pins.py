@@ -254,8 +254,13 @@ def source_errors(root: Path, path: Path) -> Iterator[tuple[int, str]]:
     is_shell = path.suffix in {".sh", ".bash"}
     if not (is_yaml or is_shell) and path.suffix:
         return
+    source = root / path
+    if not source.is_file(follow_symlinks=False) or any(
+        (root / parent).is_symlink() for parent in path.parents
+    ):
+        return
     try:
-        with (root / path).open("rb") as stream:
+        with source.open("rb") as stream:
             if not (is_yaml or is_shell):
                 if stream.read(2) != b"#!" or not SHELL_SHEBANG.match(
                     stream.readline()

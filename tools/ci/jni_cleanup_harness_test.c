@@ -620,7 +620,7 @@ static void run_utf16_conversion_tests(void) {
         } else {
             CHECK(!encoded && error && state.active_chars == 0);
         }
-        checked_free(encoded);
+        free_utf8(encoded);
     }
     command = UTF16_OBJECT(emoji);
     arg0 = UTF16_OBJECT(lone);
