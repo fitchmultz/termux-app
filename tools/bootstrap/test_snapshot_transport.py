@@ -31,7 +31,7 @@ class SnapshotTransportTests(SnapshotWorkspace):
         asset = self.payload if asset is None else asset
 
         def run(command, **kwargs):
-            assert_public_curl(self, command, check=kwargs["check"])
+            assert_public_curl(self, command, **kwargs)
             url = command[-1]
             if url == f"{s.RELEASE}/{self.archive_name}":
                 response = browser

@@ -45,12 +45,10 @@ public class SensorServiceTransportTest {
     }
 
     public static class InstrumentedSensorService extends SensorAPI.SensorReaderService {
-        final AtomicInteger transportFinishCalls = new AtomicInteger(0);
-        final CountDownLatch transportFinishedLatch = new CountDownLatch(1);
+        CountDownLatch transportFinishedLatch = new CountDownLatch(1);
 
         @Override
         protected void onCommandTransportFinished() {
-            transportFinishCalls.incrementAndGet();
             super.onCommandTransportFinished();
             transportFinishedLatch.countDown();
         }
@@ -347,6 +345,9 @@ public class SensorServiceTransportTest {
             var controller = Robolectric.buildService(InstrumentedSensorService.class).create();
             try {
                 InstrumentedSensorService service = controller.get();
+                // The stream command finishes at startup, independently of its live writer.
+                // The list command finishes only after its socket transport completes.
+                service.transportFinishedLatch = new CountDownLatch(2);
                 service.onStartCommand(new Intent("sensors").putExtra("sensors", "Goldfish")
                     .putExtra("limit", 1).putExtra("delay", 1).putExtra("socket_output", "stream-" + listFirst), 0, 1);
                 assertTrue(streamEntered.await(3, TimeUnit.SECONDS));

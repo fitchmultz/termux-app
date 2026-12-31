@@ -221,6 +221,7 @@ public class ResultReturnerLifecycleTest extends ResultReturnerTestSupport {
     @Test
     public void defaultResultQueueIsBoundedAndWorkersAreDaemons() {
         ThreadPoolExecutor pool = (ThreadPoolExecutor) ResultReturner.getDefaultExecutor();
+        assertTrue("Workers must be bounded", pool.getMaximumPoolSize() < Integer.MAX_VALUE);
         assertTrue("Queue must be bounded", pool.getQueue().remainingCapacity() < Integer.MAX_VALUE);
         assertTrue("Worker threads must be daemons", pool.getThreadFactory().newThread(() -> {}).isDaemon());
     }

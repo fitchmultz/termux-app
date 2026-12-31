@@ -6,7 +6,7 @@ import json
 from dataclasses import replace
 
 import bootstrap_metadata as bm
-from bootstrap_test_support import WorkspaceTest, read_lock_fixture, write_lock
+from bootstrap_test_support import WorkspaceTest, write_lock
 
 
 class BootstrapMetadataTests(WorkspaceTest):
@@ -58,7 +58,7 @@ class BootstrapMetadataTests(WorkspaceTest):
                         bm.closure(records, profile)
 
     def test_load_lock_validates_provenance_package_fields_and_archive_digest(self):
-        lock = read_lock_fixture()
+        lock = bm.load_lock(bm.HERE / "bootstrap.lock.json")
         lock_path = write_lock(self.work, lock)
         cases = [
             (

@@ -19,16 +19,17 @@ ASSETS_API = "https://api.github.com/repos/fitchmultz/termux-app/releases/assets
 
 
 def assert_public_curl(
-    case: unittest.TestCase, command: Sequence[str], *, check: bool
+    case: unittest.TestCase, command: Sequence[str], *, check: bool, **kwargs: object
 ) -> None:
     case.assertEqual(list(command[:2]), ["curl", "--disable"])
     case.assertIn("--fail", command)
     case.assertIn("--location", command)
     for option in ("--proto", "--proto-redir"):
         case.assertEqual(command[command.index(option) + 1], "=https")
-    for option in ("--connect-timeout", "--max-time"):
-        case.assertGreater(float(command[command.index(option) + 1]), 0)
+    for option, seconds in (("--connect-timeout", 30), ("--max-time", 300)):
+        case.assertEqual(float(command[command.index(option) + 1]), seconds)
     case.assertTrue(check)
+    case.assertNotIn("env", kwargs)
     case.assertFalse(any("authorization" in part.lower() for part in command))
 
 

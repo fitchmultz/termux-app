@@ -65,7 +65,7 @@ class FetchTransportTests(WorkspaceTest):
         url = self.url if url is None else url
 
         def run(command, **kwargs):
-            assert_public_curl(self, command, check=kwargs["check"])
+            assert_public_curl(self, command, **kwargs)
             request = command[-1]
             if request == url:
                 response = browser

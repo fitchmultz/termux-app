@@ -10,7 +10,7 @@ import android.content.pm.PackageManager;
 
 import com.termux.shared.android.AndroidUtils;
 import com.termux.shared.crash.CrashHandler;
-import com.termux.shared.file.FilePublicationTest;
+import com.termux.shared.file.HostFileStat;
 import com.termux.shared.termux.TermuxConstants;
 
 import org.junit.Rule;
@@ -37,7 +37,7 @@ import static org.junit.Assert.assertTrue;
 
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 37, application = Application.class, shadows = {
-    FilePublicationTest.HostStat.class,
+    HostFileStat.class,
     TermuxCrashUtilsTest.StubDeviceInfoShadow.class
 })
 public class TermuxCrashUtilsTest {

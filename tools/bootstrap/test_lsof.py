@@ -16,12 +16,9 @@ class LsofBuildTests(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
-        self.work = Path(directory.name)
+        self.work = Path(directory.name).resolve()
         self.bin = self.work / "bin"
         self.bin.mkdir()
-        self.tmp = self.work / "tmp"
-        self.tmp.mkdir()
-        self.output = self.work / "output.deb"
         self.source = self.work / "source.tgz"
         self.official = self.work / "official.deb"
         self.source.touch()
@@ -31,7 +28,15 @@ class LsofBuildTests(unittest.TestCase):
             self.assertIsNotNone(binary, f"Missing GNU {tool}")
             (self.bin / tool).symlink_to(str(binary))
         self.stub("uname", "echo aarch64")
-        for tool in ("sha256sum", "patch", "sed", "llvm-strip"):
+        self.stub(
+            "sha256sum",
+            """
+if [ "$#" -eq 2 ] && [ "$1" = -c ] && [ "$2" = - ]; then
+    cat >/dev/null
+fi
+""",
+        )
+        for tool in ("patch", "sed", "llvm-strip"):
             self.stub(tool, ":")
         self.stub(
             "tar",
@@ -77,53 +82,60 @@ esac
         script.write_text("#!/bin/sh\nset -eu\n" + body + "\n", encoding="utf-8")
         script.chmod(0o700)
 
-    def build(self, *, tmpdir, race="none", cdpath=""):
+    def build(self, work, *, tmpdir, race="none", cdpath=""):
+        (work / "tmp").mkdir()
+        output = work / "output.deb"
         return subprocess.run(  # noqa: S603 -- runs local lsof/build.sh with disposable test fixtures
             [
                 "bash",
                 bm.HERE / "lsof/build.sh",
                 self.source,
                 self.official,
-                self.output,
+                output,
             ],
-            cwd=self.work,
+            cwd=work,
             env={
                 **os.environ,
                 "PREFIX": bm.PREFIX_ROOT,
                 "PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}",
                 "TMPDIR": tmpdir,
                 "CDPATH": cdpath,
+                "LC_ALL": "C",
                 "RACE": race,
-                "OUTPUT": str(self.output),
+                "OUTPUT": str(output),
             },
             capture_output=True,
             text=True,
             check=False,
         )
 
-    def assert_clean(self):
-        self.assertEqual(list(self.tmp.iterdir()), [])
-        self.assertEqual(list(self.work.glob(".lsof.deb.*")), [])
+    def assert_clean(self, work):
+        self.assertEqual(list((work / "tmp").iterdir()), [])
+        self.assertEqual(list(work.glob(".lsof.deb.*")), [])
 
     def test_relative_tmpdir_is_cleaned_after_build_changes_directory(self):
-        result = self.build(tmpdir="tmp", cdpath=".:/nonexistent")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.output.read_bytes(), b"staged build\n")
-        self.assert_clean()
+        result = self.build(self.work, tmpdir="tmp", cdpath=".:/nonexistent")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual((self.work / "output.deb").read_bytes(), b"staged build\n")
+        self.assert_clean(self.work)
 
     def test_concurrent_publish_entries_are_never_replaced_or_written_into(self):
         for race in ("file", "directory", "symlink"):
             with self.subTest(race=race):
-                result = self.build(tmpdir=str(self.tmp), race=race)
-                self.assertNotEqual(result.returncode, 0, result.stdout)
+                work = self.work / race
+                work.mkdir()
+                output = work / "output.deb"
+                result = self.build(work, tmpdir=str(work / "tmp"), race=race)
+                diagnostic = f"exit={result.returncode}\n{result.stdout}{result.stderr}"
+                self.assertNotEqual(result.returncode, 0, diagnostic)
+                self.assertIn("failed to create hard link", result.stderr, diagnostic)
+                self.assertIn(str(output), result.stderr, diagnostic)
+                self.assertIn("File exists", result.stderr, diagnostic)
                 if race == "file":
-                    self.assertEqual(self.output.read_bytes(), b"concurrent build\n")
-                    self.output.unlink()
+                    self.assertEqual(output.read_bytes(), b"concurrent build\n")
                 elif race == "directory":
-                    self.assertEqual(list(self.output.iterdir()), [])
-                    self.output.rmdir()
+                    self.assertEqual(list(output.iterdir()), [])
                 else:
-                    self.assertEqual(self.output.readlink(), Path("missing.deb"))
-                    self.assertFalse((self.work / "missing.deb").exists())
-                    self.output.unlink()
-                self.assert_clean()
+                    self.assertEqual(output.readlink(), Path("missing.deb"))
+                    self.assertFalse((work / "missing.deb").exists())
+                self.assert_clean(work)

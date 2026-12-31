@@ -13,7 +13,7 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import com.termux.shared.errors.Error;
-import com.termux.shared.file.FilePublicationTest;
+import com.termux.shared.file.HostFileStat;
 import com.termux.shared.file.FileUtils;
 import com.termux.shared.file.FileUtilsErrno;
 import com.termux.shared.shell.command.ExecutionCommand;
@@ -54,7 +54,7 @@ import static org.junit.Assert.assertTrue;
 @Config(sdk = 37, application = Application.class, shadows = {
     TermuxFileAndUtilsHardeningTest.ShadowAppShell.class,
     TermuxFileAndUtilsHardeningTest.ShadowTermuxFilesAccessibility.class,
-    FilePublicationTest.HostStat.class
+    HostFileStat.class
 })
 public class TermuxFileAndUtilsHardeningTest {
 

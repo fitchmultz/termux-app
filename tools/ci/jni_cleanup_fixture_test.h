@@ -429,8 +429,9 @@ static inline pid_t fake_waitpid(pid_t pid, int *status, int options) {
 static inline int fake_execve(const char *path, char *const argv[], char *const[]) {
     ++exec_mock.calls;
     if (exec_mock.shell_fallback && exec_mock.shell && strcmp(path, exec_mock.shell) == 0) {
-        CHECK(strcmp(argv[0], exec_mock.shell) == 0 && strcmp(argv[1], exec_mock.target) == 0 &&
-              strcmp(argv[2], "--flag") == 0 && argv[3] == nullptr);
+        CHECK(argv[0] && strcmp(argv[0], exec_mock.shell) == 0);
+        CHECK(argv[1] && exec_mock.target && strcmp(argv[1], exec_mock.target) == 0);
+        CHECK(argv[2] && strcmp(argv[2], "--flag") == 0 && argv[3] == nullptr);
         errno = ENOENT; // A successful exec does not return; the stub must.
         return -1;
     }
@@ -451,8 +452,8 @@ static inline int fake_execve(const char *path, char *const argv[], char *const[
         return -1;
     }
     if (exec_mock.target && strcmp(path, exec_mock.target) == 0) {
-        CHECK(strcmp(argv[0], exec_mock.command) == 0 && strcmp(argv[1], "--flag") == 0 &&
-              argv[2] == nullptr);
+        CHECK(argv[0] && exec_mock.command && strcmp(argv[0], exec_mock.command) == 0);
+        CHECK(argv[1] && strcmp(argv[1], "--flag") == 0 && argv[2] == nullptr);
         if (exec_mock.shell_fallback) {
             errno = ENOEXEC;
             return -1;
