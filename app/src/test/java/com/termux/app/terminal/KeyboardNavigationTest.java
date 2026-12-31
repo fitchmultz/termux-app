@@ -163,13 +163,6 @@ public class KeyboardNavigationTest extends KeyboardNavigationFixture {
         assertFalse(cleared.extras.getCharSequence(Notification.EXTRA_TEXT).toString().contains("exited"));
     }
 
-    static void openPairedPanes(TermuxActivity activity, TerminalSession first) {
-        View root = activity.findViewById(com.termux.R.id.activity_termux_root_view);
-        TestActivities.size(root, 900, 650);
-        activity.getTerminalPanes().openBeside(first);
-        TestActivities.size(root, 900, 650);
-    }
-
     @Test public void nextPreservesKeyboardVisibilityAcrossExistingPanes() {
         TerminalSession first = session("one"), second = session("two");
         TermuxActivity activity = start().get();
@@ -235,7 +228,7 @@ public class KeyboardNavigationTest extends KeyboardNavigationFixture {
     @Test public void legacyPagerPageOnePaneSwitchKeepsHiddenKeyboardHidden() {
         TerminalSession first = session("one"), second = session("two");
         TermuxActivity activity = start().get();
-        KeyboardLifecycleTest.withProperty(activity, TermuxPropertyConstants.KEY_SHOW_TERMINAL_TOOLBAR_TEXT_INPUT, false, () -> {
+        withProperty(activity, TermuxPropertyConstants.KEY_SHOW_TERMINAL_TOOLBAR_TEXT_INPUT, false, () -> {
             androidx.viewpager.widget.ViewPager pager = activity.getTerminalToolbarViewPager();
             pager.clearOnPageChangeListeners();
             TermuxActivityTestBridge.initializeToolbar(activity);

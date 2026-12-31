@@ -27,7 +27,6 @@ import org.robolectric.shadows.ShadowDialog;
 import org.robolectric.util.ReflectionHelpers;
 
 import java.util.List;
-import java.util.Map;
 import java.util.function.Consumer;
 
 import static org.junit.Assert.*;
@@ -37,17 +36,6 @@ public class TermuxTerminalViewClientInputTest extends KeyboardNavigationFixture
     private void attachServiceRemovalClient(TermuxActivity activity, TerminalSession session) {
         var service = activity.getTermuxService();
         ReflectionHelpers.setField(service.getTermuxSessionForTerminalSession(session), "mTermuxSessionClient", service);
-    }
-
-    private static void withSharedProperty(TermuxActivity activity, String key, Object value, Runnable action) {
-        Object properties = ReflectionHelpers.getField(activity.getProperties(), "mSharedProperties");
-        Map<String, Object> values = ReflectionHelpers.getField(properties, "mMap");
-        Object previous = values.put(key, value);
-        try {
-            action.run();
-        } finally {
-            if (previous == null) values.remove(key); else values.put(key, previous);
-        }
     }
 
     @Test public void ctrlAltShortcutRepeatsAreConsumedWithoutRefiringWhileUnknownRepeatsPassThrough() {
@@ -199,7 +187,7 @@ public class TermuxTerminalViewClientInputTest extends KeyboardNavigationFixture
             new Event("onStop", TermuxTerminalViewClient::onStop),
             new Event("onDestroy", TermuxTerminalViewClient::onDestroy));
 
-        withSharedProperty(activity, TermuxPropertyConstants.KEY_SHOW_SOFT_KEYBOARD_ON_NAVIGATION, true, () -> {
+        withProperty(activity, TermuxPropertyConstants.KEY_SHOW_SOFT_KEYBOARD_ON_NAVIGATION, true, () -> {
             TermuxTerminalViewClient client = activity.getTermuxTerminalViewClient();
             idle();
             activity.getWindow().getInsetsController().hide(WindowInsets.Type.ime());
@@ -217,7 +205,7 @@ public class TermuxTerminalViewClientInputTest extends KeyboardNavigationFixture
         session("one");
         ActivityController<TermuxActivity> controller = start();
         TermuxActivity activity = controller.visible().get();
-        withSharedProperty(activity, TermuxPropertyConstants.KEY_HIDE_SOFT_KEYBOARD_ON_STARTUP, true, () -> {
+        withProperty(activity, TermuxPropertyConstants.KEY_HIDE_SOFT_KEYBOARD_ON_STARTUP, true, () -> {
             idle();
             // Warm return while terminal is ALREADY focused: requestFocus() emits no focus-change event.
             controller.pause().stop().restart().start().resume().visible().windowFocusChanged(true);

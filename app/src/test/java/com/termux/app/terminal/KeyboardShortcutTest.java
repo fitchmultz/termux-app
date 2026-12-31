@@ -38,7 +38,7 @@ public class KeyboardShortcutTest extends KeyboardNavigationFixture {
         TerminalSession first = session("one"), second = session("two");
         TermuxActivity activity = start().get();
         String key = TermuxPropertyConstants.KEY_TERMINAL_ONCLICK_URL_OPEN;
-        KeyboardLifecycleTest.withProperty(activity, key, true, () -> {
+        withProperty(activity, key, true, () -> {
             activity.getTermuxTerminalSessionClient().setCurrentSession(first);
             TestActivities.size(activity.getWindow().getDecorView(), 900, 1000);
             byte[] output = "first".getBytes(StandardCharsets.UTF_8);
@@ -61,7 +61,7 @@ public class KeyboardShortcutTest extends KeyboardNavigationFixture {
             tapFirstCell(activity.getTerminalView());
             assertEquals("https://second.example", Shadows.shadowOf(activity).getNextStartedActivity().getDataString());
 
-            KeyboardLifecycleTest.withProperty(activity, key, false, () -> {
+            withProperty(activity, key, false, () -> {
                 tapFirstCell(activity.getTerminalView());
                 assertNull(Shadows.shadowOf(activity).getNextStartedActivity());
             });
@@ -88,7 +88,7 @@ public class KeyboardShortcutTest extends KeyboardNavigationFixture {
     @Test public void unmatchedCtrlAltReachesActivePaneAndRecognizedShortcutStillSwitches() {
         TerminalSession first = session("one"), second = session("two");
         TermuxActivity activity = start().get();
-        KeyboardNavigationTest.openPairedPanes(activity, first);
+        openPairedPanes(activity, first);
         idle();
         assertSame(first, activity.getCurrentSession());
         int modifiers = KeyEvent.META_CTRL_ON | KeyEvent.META_ALT_ON | KeyEvent.META_ALT_LEFT_ON;
@@ -117,7 +117,7 @@ public class KeyboardShortcutTest extends KeyboardNavigationFixture {
             terminal.getEmulator().append(negotiate, negotiate.length);
         }
         TermuxActivity activity = start().get();
-        KeyboardNavigationTest.openPairedPanes(activity, first);
+        openPairedPanes(activity, first);
         idle();
         assertSame(first, activity.getCurrentSession());
         int modifiers = KeyEvent.META_CTRL_ON | KeyEvent.META_ALT_ON | KeyEvent.META_ALT_LEFT_ON;

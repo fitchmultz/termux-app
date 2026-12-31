@@ -19,7 +19,6 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
-import java.util.concurrent.TimeUnit;
 
 import static com.termux.app.terminal.PiSelectionResolver.exchange;
 import static com.termux.app.terminal.PiSelectionResolver.validInbox;
@@ -93,20 +92,20 @@ public class PiSelectionInboxTest {
         PiSelectionResolver resolver = new PiSelectionResolver();
         var lookup = resolver.new Lookup(TerminalSelectionSnapshot.Action.COPY, result -> {}, "");
         Path pidFile = temp.newFile("listing.pid").toPath();
-        ProcessHandle child = null;
         try {
             assertEquals("client\n", PiSelectionResolver.runTmux(lookup, new ProcessBuilder("/bin/sh", "-c",
                 "printf 'client\\n'; printf 'tmux warning\\n' >&2")));
             String oversized = PiSelectionResolver.runTmux(lookup, new ProcessBuilder("/bin/sh", "-c",
                 "printf '%s' \"$$\" > \"$1\"; head -c 262145 /dev/zero; exec sleep 4",
                 "tmux-fixture", pidFile.toString()));
-            long pid = Long.parseLong(Files.readString(pidFile));
-            child = ProcessHandle.of(pid).orElse(null);
             assertNull(oversized);
-            if (child != null) child.onExit().get(500, TimeUnit.MILLISECONDS);
+            String pid = Long.toString(Long.parseLong(Files.readString(pidFile)));
+            Process check = new ProcessBuilder("/bin/sh", "-c",
+                "for i in 1 2 3 4 5 6 7 8 9 10; do kill -0 \"$1\" 2>/dev/null || exit 0; sleep 0.05; done; exit 1",
+                "tmux-fixture", pid).start();
+            assertEquals("The oversized tmux process must be reaped", 0, check.waitFor());
         } finally {
             resolver.shutdown();
-            if (child != null && child.isAlive()) child.destroyForcibly();
         }
     }
 }

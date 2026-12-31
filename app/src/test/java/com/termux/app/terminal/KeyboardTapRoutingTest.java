@@ -82,7 +82,7 @@ public class KeyboardTapRoutingTest extends KeyboardNavigationFixture {
         TerminalSession session = session("Pi");
         TermuxActivity activity = start().get();
         idle();
-        KeyboardLifecycleTest.withProperty(activity, TermuxPropertyConstants.KEY_TERMINAL_ONCLICK_URL_OPEN, true, () -> {
+        withProperty(activity, TermuxPropertyConstants.KEY_TERMINAL_ONCLICK_URL_OPEN, true, () -> {
             byte[] frame = ("\033[?1000h\033[?1006h\033[Hhttps://ordinary.example"
                 + "\033[2;1H\033]8;;https://linked.example\033\\label\033]8;;\033\\").getBytes(StandardCharsets.UTF_8);
             session.getEmulator().append(frame, frame.length);
@@ -115,7 +115,7 @@ public class KeyboardTapRoutingTest extends KeyboardNavigationFixture {
         TerminalSession session = session("shell");
         TermuxActivity activity = start().get();
         idle();
-        KeyboardLifecycleTest.withProperty(activity, TermuxPropertyConstants.KEY_TERMINAL_ONCLICK_URL_OPEN, true, () -> {
+        withProperty(activity, TermuxPropertyConstants.KEY_TERMINAL_ONCLICK_URL_OPEN, true, () -> {
             byte[] frame = ("\033[Hhttps://ordinary.example"
                 + "\033[2;1H\033]8;;https://linked.example\033\\label\033]8;;\033\\").getBytes(StandardCharsets.UTF_8);
             session.getEmulator().append(frame, frame.length);

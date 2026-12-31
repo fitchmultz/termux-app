@@ -31,7 +31,6 @@ import org.robolectric.annotation.Implementation;
 import org.robolectric.annotation.Implements;
 import org.robolectric.shadow.api.Shadow;
 import org.robolectric.shadows.ShadowView;
-import org.robolectric.util.ReflectionHelpers;
 
 import java.lang.reflect.Proxy;
 import java.util.HashSet;
@@ -150,25 +149,29 @@ public class TerminalViewInputTest {
         Shadows.shadowOf(Looper.getMainLooper()).idle();
         imm.clear();
 
+        assertTrue(view.hasFocus());
         InputConnection old = view.onCreateInputConnection(new EditorInfo());
         assertTrue(old.setComposingText("draft", 1));
         InputConnection current = view.onCreateInputConnection(new EditorInfo());
         assertTrue(current.setComposingText("漢字", 1));
-        Object ime = ReflectionHelpers.getField(view, "mIme");
-        char[] chars = ReflectionHelpers.getField(ime, "previewChars");
-        assertArrayEquals("漢字".toCharArray(), chars);
+        assertArrayEquals("漢字".toCharArray(), view.mIme.getActivePreviewChars());
         assertTrue(current.setSelection(1, 1));
-        Canvas canvas = new Canvas(Bitmap.createBitmap(320, 160, Bitmap.Config.ARGB_8888));
-        view.onDraw(canvas);
-        view.onDraw(canvas);
-        assertSame(chars, ReflectionHelpers.getField(ime, "previewChars"));
+        Bitmap bitmap = Bitmap.createBitmap(320, 160, Bitmap.Config.ARGB_8888);
+        try {
+            Canvas canvas = new Canvas(bitmap);
+            view.onDraw(canvas);
+            view.onDraw(canvas);
+        } finally {
+            bitmap.recycle();
+        }
+        assertArrayEquals("漢字".toCharArray(), view.mIme.getActivePreviewChars());
         Shadows.shadowOf(Looper.getMainLooper()).idle();
         assertEquals(1, imm.selectionUpdates);
         assertEquals(1, imm.selectionCursor);
         assertTrue(current.setComposingText("語", 1));
-        assertArrayEquals("語".toCharArray(), (char[]) ReflectionHelpers.getField(ime, "previewChars"));
+        assertArrayEquals("語".toCharArray(), view.mIme.getActivePreviewChars());
         current.closeConnection();
-        assertNull(ReflectionHelpers.getField(ime, "previewChars"));
+        assertNull(view.mIme.getActivePreviewChars());
     }
 
     @Test
@@ -293,14 +296,16 @@ public class TerminalViewInputTest {
     public void languageSwitchPassesBothKeyEventsToTheSystem() {
         composing = true;
         attachSized(view);
+        assertTrue(view.hasFocus());
         InputConnection editor = view.onCreateInputConnection(new EditorInfo());
         assertTrue(editor.setComposingText("한글", 1));
+        assertArrayEquals("한글".toCharArray(), view.mIme.getActivePreviewChars());
         int keyCode = KeyEvent.KEYCODE_LANGUAGE_SWITCH;
         assertFalse(view.onKeyDown(keyCode, new KeyEvent(KeyEvent.ACTION_DOWN, keyCode)));
-        Object ime = ReflectionHelpers.getField(view, "mIme");
-        assertEquals("한글", ReflectionHelpers.getField(ime, "previewText"));
+        assertArrayEquals("한글".toCharArray(), view.mIme.getActivePreviewChars());
         KeyEvent release = new KeyEvent(KeyEvent.ACTION_UP, keyCode);
         assertFalse(view.onKeyUp(keyCode, release));
+        assertArrayEquals("한글".toCharArray(), view.mIme.getActivePreviewChars());
         RecordingKeyUp shadow = Shadow.extract(view);
         assertSame(release, shadow.languageSwitch);
     }

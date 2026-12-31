@@ -93,7 +93,7 @@ public class KeyboardInsetsAndBackTest extends KeyboardNavigationFixture {
         TerminalSession terminal = session("one");
         TermuxActivity activity = start().get();
         idle();
-        KeyboardLifecycleTest.withProperty(activity, TermuxPropertyConstants.KEY_BACK_KEY_BEHAVIOUR,
+        withProperty(activity, TermuxPropertyConstants.KEY_BACK_KEY_BEHAVIOUR,
             TermuxPropertyConstants.IVALUE_BACK_KEY_BEHAVIOUR_ESCAPE, () -> {
             activity.updateBackCallback();
             assertTrue(activity.getOnBackPressedDispatcher().hasEnabledCallbacks());

@@ -85,9 +85,9 @@ public class KittyKeyboardInputTest extends KittyKeyboardFixture {
         for (boolean kitty : new boolean[]{false, true}) {
             if (kitty) enter("\033[>1u");
             press(KeyEvent.KEYCODE_PAGE_UP, KeyEvent.META_SHIFT_ON, "");
-            assertEquals(-mView.mEmulator.mRows, (int) ReflectionHelpers.getField(mView, "mTopRow"));
+            assertEquals(-mView.mEmulator.mRows, mView.getTopRow());
             press(KeyEvent.KEYCODE_PAGE_DOWN, KeyEvent.META_SHIFT_ON, "");
-            assertEquals(0, (int) ReflectionHelpers.getField(mView, "mTopRow"));
+            assertEquals(0, mView.getTopRow());
             if (kitty) {
                 press(KeyEvent.KEYCODE_PAGE_UP, KeyEvent.META_CTRL_ON, "\033[5;5~");
                 press(KeyEvent.KEYCODE_PAGE_DOWN, 0, "\033[6~");

@@ -10,24 +10,10 @@ import com.termux.terminal.TerminalSession;
 
 import org.junit.Test;
 import org.robolectric.android.controller.ActivityController;
-import org.robolectric.util.ReflectionHelpers;
-
-import java.util.Map;
 
 import static org.junit.Assert.*;
 
 public class KeyboardLifecycleTest extends KeyboardNavigationFixture {
-    static void withProperty(TermuxActivity activity, String key, Object value, Runnable body) {
-        Object properties = ReflectionHelpers.getField(activity.getProperties(), "mSharedProperties");
-        Map<String, Object> values = ReflectionHelpers.getField(properties, "mMap");
-        Object previous = values.put(key, value);
-        try {
-            body.run();
-        } finally {
-            if (previous == null) values.remove(key); else values.put(key, previous);
-        }
-    }
-
     @Test public void toggleFollowsObservedInsetsEvenWhenTheImeIgnoredTheLastRequest() {
         session("one");
         TermuxActivity activity = start().get();
