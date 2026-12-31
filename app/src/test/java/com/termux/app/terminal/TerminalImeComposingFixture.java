@@ -45,6 +45,8 @@ public abstract class TerminalImeComposingFixture {
     @Implements(InputMethodManager.class)
     public static class RecordingImm extends ShadowInputMethodManager {
         static final List<View> restarts = new ArrayList<>();
+        static final List<View> selections = new ArrayList<>();
+        static final List<Integer> extractedTokens = new ArrayList<>();
         static int selectionStart, selectionEnd, composingStart, composingEnd;
         static ExtractedText extracted;
         @Implementation protected void restartInput(View view) { restarts.add(view); }
@@ -59,14 +61,20 @@ public abstract class TerminalImeComposingFixture {
         }
 
         @Implementation protected void updateSelection(View view, int start, int end, int candidateStart, int candidateEnd) {
+            selections.add(view);
             selectionStart = start;
             selectionEnd = end;
             composingStart = candidateStart;
             composingEnd = candidateEnd;
         }
-        @Implementation protected void updateExtractedText(View view, int token, ExtractedText text) { extracted = text; }
+        @Implementation protected void updateExtractedText(View view, int token, ExtractedText text) {
+            extractedTokens.add(token);
+            extracted = text;
+        }
         static void clear() {
             restarts.clear();
+            selections.clear();
+            extractedTokens.clear();
             extracted = null;
             selectionStart = selectionEnd = composingStart = composingEnd = Integer.MIN_VALUE;
         }
@@ -118,6 +126,10 @@ public abstract class TerminalImeComposingFixture {
         return view;
     }
 
+    void setDefaultIme(String id) {
+        Settings.Secure.putString(activity.getContentResolver(), Settings.Secure.DEFAULT_INPUT_METHOD, id);
+    }
+
     String received(TerminalSession target) {
         return TestSessions.input(target);
     }
@@ -131,6 +143,15 @@ public abstract class TerminalImeComposingFixture {
     Object imeConnection() { return ReflectionHelpers.getField(terminal, "mIme"); }
 
     String preview() { return ReflectionHelpers.getField(imeConnection(), "previewText"); }
+
+    void assertSingleRestart() {
+        assertSingleRestart(terminal);
+    }
+
+    void assertSingleRestart(TerminalView expected) {
+        assertEquals(1, RecordingImm.restarts.size());
+        assertSame(expected, RecordingImm.restarts.get(0));
+    }
 
     void assertTerminalBackspace(InputConnection input, boolean codePoints) {
         assertTrue(codePoints ? input.deleteSurroundingTextInCodePoints(1, 0) : input.deleteSurroundingText(1, 0));

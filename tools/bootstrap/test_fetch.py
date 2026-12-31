@@ -5,22 +5,24 @@ from __future__ import annotations
 import hashlib
 import json
 import subprocess
-import tempfile
-import unittest
 from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 
 import bootstrap as b
 import bootstrap_metadata as bm
-import snapshot
+from bootstrap_test_support import (
+    ASSETS_API,
+    RELEASE_API,
+    WorkspaceTest,
+    assert_public_curl,
+)
 
 
-class FetchTransportTests(unittest.TestCase):
+class FetchTransportTests(WorkspaceTest):
     def setUp(self):
-        self.directory = tempfile.TemporaryDirectory()
-        self.addCleanup(self.directory.cleanup)
-        self.cache = Path(self.directory.name) / "cache"
+        super().setUp()
+        self.cache = self.work / "cache"
         self.payload = b"pinned lsof package fixture\n"
         self.digest = hashlib.sha256(self.payload).hexdigest()
         base_backport = bm.default_lsof_backport()
@@ -28,17 +30,17 @@ class FetchTransportTests(unittest.TestCase):
         self.filename = Path(base_backport.filename).name
         self.backport = replace(base_backport, sha256=self.digest)
         # Use a tiny fixture pin, not a downloaded package; SHA-256 validation stays real.
-        pin = mock.patch.object(bm, "default_lsof_backport", return_value=self.backport)
-        pin.start()
-        self.addCleanup(pin.stop)
-        # bootstrap and snapshot share subprocess: any unhandled request fails this test.
-        run = mock.patch.object(
-            subprocess,
-            "run",
-            side_effect=AssertionError("Unexpected curl invocation"),
+        self.enterContext(
+            mock.patch.object(bm, "default_lsof_backport", return_value=self.backport)
         )
-        self.run_mock = run.start()
-        self.addCleanup(run.stop)
+        # bootstrap and snapshot share subprocess: any unhandled request fails this test.
+        self.run_mock = self.enterContext(
+            mock.patch.object(
+                subprocess,
+                "run",
+                side_effect=AssertionError("Unexpected curl invocation"),
+            )
+        )
         self.recover = mock.Mock(
             side_effect=AssertionError("Unexpected snapshot recovery")
         )
@@ -63,20 +65,11 @@ class FetchTransportTests(unittest.TestCase):
         url = self.url if url is None else url
 
         def run(command, **kwargs):
-            self.assertEqual(command[:2], ["curl", "--disable"])
-            for option in ("--fail", "--location", "--silent", "--show-error"):
-                self.assertIn(option, command)
-            for option in ("--proto", "--proto-redir"):
-                self.assertEqual(command[command.index(option) + 1], "=https")
-            for option, seconds in (("--connect-timeout", "30"), ("--max-time", "300")):
-                self.assertEqual(command[command.index(option) + 1], seconds)
-            self.assertTrue(kwargs["check"])
-            self.assertNotIn("env", kwargs)
-            self.assertFalse(any("authorization" in part.lower() for part in command))
+            assert_public_curl(self, command, check=kwargs["check"])
             request = command[-1]
             if request == url:
                 response = browser
-            elif request == snapshot.RELEASE_API:
+            elif request == RELEASE_API:
                 self.assertIn("Accept: application/vnd.github+json", command)
                 self.assertTrue(kwargs["capture_output"])
                 self.assertTrue(kwargs["text"])
@@ -85,7 +78,7 @@ class FetchTransportTests(unittest.TestCase):
                 return subprocess.CompletedProcess(
                     command, 0, stdout=json.dumps(metadata)
                 )
-            elif request == f"{snapshot.ASSETS_API}/694379798":
+            elif request == f"{ASSETS_API}/694379798":
                 self.assertIn("Accept: application/octet-stream", command)
                 response = asset
             else:
@@ -122,7 +115,7 @@ class FetchTransportTests(unittest.TestCase):
         self.assertEqual(self.fetch().read_bytes(), self.payload)
         self.assertEqual(
             [call.args[0][-1] for call in self.run_mock.call_args_list],
-            [self.url, snapshot.RELEASE_API, f"{snapshot.ASSETS_API}/694379798"],
+            [self.url, RELEASE_API, f"{ASSETS_API}/694379798"],
         )
         self.recover.assert_not_called()
         self.assertFalse(list(self.cache.glob("download-*")))
@@ -147,22 +140,18 @@ class FetchTransportTests(unittest.TestCase):
                 self.assertFalse((self.cache / digest).exists())
                 self.assert_unpublished()
 
-    def test_successful_browser_bad_hash_never_tries_api_or_recovery(self):
-        self.curl(browser=b"untrusted package")
-        with self.assertRaisesRegex(ValueError, "Checksum mismatch:"):
-            self.fetch()
-        self.assertEqual(self.run_mock.call_count, 1)
-        self.assert_unpublished()
-
-    def test_api_bad_hash_never_retries_or_publishes(self):
-        self.curl(
-            browser=subprocess.CalledProcessError(22, ["curl"]),
-            asset=b"untrusted package",
-        )
-        with self.assertRaisesRegex(ValueError, "Checksum mismatch:"):
-            self.fetch()
-        self.assertEqual(self.run_mock.call_count, 3)
-        self.assert_unpublished()
+    def test_downloaded_package_with_bad_hash_is_not_retried_or_published(self):
+        for browser, requests in (
+            (b"untrusted package", 1),
+            (subprocess.CalledProcessError(22, ["curl"]), 3),
+        ):
+            with self.subTest(requests=requests):
+                self.run_mock.reset_mock()
+                self.curl(browser=browser, asset=b"untrusted package")
+                with self.assertRaisesRegex(ValueError, "Checksum mismatch:"):
+                    self.fetch()
+                self.assertEqual(self.run_mock.call_count, requests)
+                self.assert_unpublished()
 
     def test_lsof_fallback_rejects_repository_path_instead_of_basename(self):
         metadata = {"assets": [{"name": self.backport.filename, "id": 694379798}]}
@@ -276,7 +265,3 @@ class FetchTransportTests(unittest.TestCase):
                     b.fetch(url, digest, self.cache, recover=self.recover)
                 self.run_mock.assert_not_called()
                 self.assert_unpublished()
-
-
-if __name__ == "__main__":
-    unittest.main()

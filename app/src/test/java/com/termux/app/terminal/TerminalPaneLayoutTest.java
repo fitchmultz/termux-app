@@ -16,6 +16,7 @@ import com.termux.terminal.TerminalSession;
 import com.termux.view.TerminalView;
 
 import org.junit.Test;
+import org.robolectric.Robolectric;
 import org.robolectric.Shadows;
 import org.robolectric.shadows.ShadowAlertDialog;
 import org.robolectric.shadows.ShadowPopupMenu;
@@ -126,14 +127,16 @@ public class TerminalPaneLayoutTest extends TerminalPaneLayoutFixture {
             panes -> TestActivities.size(panes, 400, 1000),
             panes -> ((Activity) panes.getContext()).setContentView(new View(panes.getContext())));
         for (int i = 0; i < changes.size(); i++) {
-            TerminalPaneLayout panes = layout(activities.build(Activity.class).setup().visible().get());
-            panes.showSession(session("Agent"));
-            panes.openBeside(session("Tests"));
-            TestActivities.size(panes, 900, 1000);
-            drag(panes, MotionEvent.ACTION_MOVE, 0.3f);
-            changes.get(i).accept(panes);
-            Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(32));
-            assertEquals("Change " + i + " must discard the previous drag", 0.5f, panes.getFraction(), 0);
+            try (var controller = Robolectric.buildActivity(Activity.class).setup().visible()) {
+                TerminalPaneLayout panes = layout(controller.get());
+                panes.showSession(session("Agent"));
+                panes.openBeside(session("Tests"));
+                TestActivities.size(panes, 900, 1000);
+                drag(panes, MotionEvent.ACTION_MOVE, 0.3f);
+                changes.get(i).accept(panes);
+                Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(32));
+                assertEquals("Change " + i + " must discard the previous drag", 0.5f, panes.getFraction(), 0);
+            }
         }
     }
 

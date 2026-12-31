@@ -6,6 +6,7 @@ import android.view.KeyEvent;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
 
+import com.termux.app.terminal.KittyKeyboardCharacterMap.Layout;
 import com.termux.shared.termux.terminal.TermuxTerminalSessionClientBase;
 import com.termux.shared.termux.terminal.TermuxTerminalViewClientBase;
 import com.termux.terminal.TerminalEmulator;
@@ -34,7 +35,7 @@ import static org.junit.Assert.*;
 /** Real TerminalView key-event paths and FIFO receipts, without native PTY or a physical keyboard. */
 @RunWith(RobolectricTestRunner.class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
-@Config(application = Application.class)
+@Config(application = Application.class, shadows = KittyKeyboardCharacterMap.class)
 public class KittyKeyboardAdmissionTest {
     private TerminalView view;
     private TerminalSession session;
@@ -45,6 +46,7 @@ public class KittyKeyboardAdmissionTest {
     private boolean consumeUp;
 
     @Before public void setUp() {
+        KittyKeyboardCharacterMap.reset();
         TermuxTerminalSessionClientBase client = new TermuxTerminalSessionClientBase() {
             @Override public void onInputRejected(TerminalSession s, TerminalSession.InputRejectionReason reason) {
                 assertSame(session, s);
@@ -69,7 +71,11 @@ public class KittyKeyboardAdmissionTest {
     }
 
     @After public void tearDown() {
-        ReflectionHelpers.callInstanceMethod(queue, "close");
+        try {
+            ReflectionHelpers.callInstanceMethod(queue, "close");
+        } finally {
+            KittyKeyboardCharacterMap.reset();
+        }
     }
 
     private void flags(int value) {
@@ -171,24 +177,19 @@ public class KittyKeyboardAdmissionTest {
     }
 
     @Test
-    @Config(shadows = KittyKeyboardInputTest.AlternateCharacterMap.class)
     public void rejectedTextRepeatRetainsOriginalLayoutIdentity() {
         flags(7);
         int modifiers = KeyEvent.META_CTRL_ON | KeyEvent.META_SHIFT_ON;
-        try {
-            KittyKeyboardInputTest.AlternateCharacterMap.greek = false;
-            key(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_C, 0, modifiers);
-            expect("\033[1089:1057:99;6u");
-            byte[] pending = fill();
-            KittyKeyboardInputTest.AlternateCharacterMap.greek = true;
-            key(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_C, 1, modifiers);
-            assertArrayEquals(pending, drain());
-            key(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_C, 0, KeyEvent.META_CTRL_ON);
-            expect("\033[1089::99;5:3u");
-            assertEquals(Arrays.asList(TerminalSession.InputRejectionReason.FULL), rejections);
-        } finally {
-            KittyKeyboardInputTest.AlternateCharacterMap.greek = false;
-        }
+        KittyKeyboardCharacterMap.use(Layout.ALTERNATE_CYRILLIC);
+        key(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_C, 0, modifiers);
+        expect("\033[1089:1057:99;6u");
+        byte[] pending = fill();
+        KittyKeyboardCharacterMap.use(Layout.ALTERNATE_GREEK);
+        key(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_C, 1, modifiers);
+        assertArrayEquals(pending, drain());
+        key(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_C, 0, KeyEvent.META_CTRL_ON);
+        expect("\033[1089::99;5:3u");
+        assertEquals(Arrays.asList(TerminalSession.InputRejectionReason.FULL), rejections);
     }
 
     @Test public void clientCodePointActionsPrecedeAdmissionAndAreNotRetriedOnFull() {
@@ -282,20 +283,16 @@ public class KittyKeyboardAdmissionTest {
         expectPendingThen(pending, "\033[1;208:3A");
     }
 
-    @Test @Config(shadows = KittyKeyboardInputTest.AlternateCharacterMap.class)
+    @Test
     public void liveTextUpModifiersAndCapturedShiftAlternateFitTheHeldEncoderBound() {
         flags(7);
-        try {
-            KittyKeyboardInputTest.AlternateCharacterMap.greek = false;
-            key(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_C, 0, KeyEvent.META_CTRL_ON | KeyEvent.META_SHIFT_ON);
-            expect("\033[1089:1057:99;6u");
-            byte[] pending = fillUntilOrdinaryFull();
-            KittyKeyboardInputTest.AlternateCharacterMap.greek = true;
-            key(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_C, 0, allEventModifiers());
-            expectPendingThen(pending, "\033[1089:1057:99;16:3u");
-        } finally {
-            KittyKeyboardInputTest.AlternateCharacterMap.greek = false;
-        }
+        KittyKeyboardCharacterMap.use(Layout.ALTERNATE_CYRILLIC);
+        key(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_C, 0, KeyEvent.META_CTRL_ON | KeyEvent.META_SHIFT_ON);
+        expect("\033[1089:1057:99;6u");
+        byte[] pending = fillUntilOrdinaryFull();
+        KittyKeyboardCharacterMap.use(Layout.ALTERNATE_GREEK);
+        key(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_C, 0, allEventModifiers());
+        expectPendingThen(pending, "\033[1089:1057:99;16:3u");
     }
 
     @Test public void twoHeldKeysSpendOnlyTheirOwnCapacityAndRefundUnusedBytesOnce() {

@@ -10,7 +10,6 @@ import android.content.ContextWrapper;
 import android.content.Intent;
 import android.database.Cursor;
 import android.database.MatrixCursor;
-import android.graphics.Color;
 import android.net.Uri;
 import android.os.Looper;
 import android.provider.CallLog;
@@ -165,14 +164,12 @@ public class TelephonyAndCallLogHardeningTest {
 
     // S23-13: CallLogAPI handles null cursor cleanly with empty JSON array
     @Test
-    public void callLogHandlesNullCursorByEmittingEmptyJsonArray() throws Exception {
-        FakeCallLogProvider.cursorSupplier = () -> null;
+    public void absentCallLogReturnsAnEmptyArrayToTheReceiver() throws Exception {
+        var receiver = new TermuxApiReceiver();
+        CallLogAPI.onReceive(receiver, app, new Intent());
 
-        CallLogAPI.onReceive(app, new Intent());
-
-        assertNotNull(CapturingCommandIO.stdout);
-        JSONArray arr = new JSONArray(CapturingCommandIO.stdout);
-        assertEquals(0, arr.length());
+        assertSame(receiver, CapturingCommandIO.lastContext);
+        assertEquals(0, new JSONArray(CapturingCommandIO.stdout).length());
     }
 
     @Test
@@ -312,22 +309,19 @@ public class TelephonyAndCallLogHardeningTest {
     }
 
     @Test
-    public void toastFromThreadWithoutLooperFallsBackForMalformedColors() throws Exception {
+    public void toastFromThreadWithoutLooperPostsToTheMainThread() throws Exception {
         CapturingCommandIO.stdin = "Worker toast";
-        Intent intent = new Intent().putExtra("background", 12).putExtra("text_color", (String) null);
-        assertEquals(Color.GRAY, ToastAPI.getColorExtra(intent, "background", Color.GRAY));
-        assertEquals(Color.WHITE, ToastAPI.getColorExtra(intent, "text_color", Color.WHITE));
-        var post = new FutureTask<>(() -> ToastAPI.onReceive(app, intent), null);
-        new Thread(post).start();
+        var post = new FutureTask<>(() -> ToastAPI.onReceive(app, new Intent()), null);
+        var caller = Thread.ofPlatform().start(post);
         post.get(2, TimeUnit.SECONDS);
+        assertTrue(caller.join(java.time.Duration.ofSeconds(2)));
         shadowOf(Looper.getMainLooper()).idle();
 
         assertEquals("Worker toast", ShadowToast.getTextOfLatestToast());
     }
 
-    // S23-18: ToastAPI and CallLogAPI TermuxApiReceiver overloads pass apiReceiver to ResultReturner.returnData
     @Test
-    public void toastApiReceiverOverloadPassesApiReceiverAndLegacyOverloadDelegates() {
+    public void toastReturnsUsingTheReceiver() {
         TermuxApiReceiver receiver = new TermuxApiReceiver();
         CapturingCommandIO.stdin = "Receiver toast";
         ToastAPI.onReceive(receiver, app, new Intent());
@@ -336,33 +330,5 @@ public class TelephonyAndCallLogHardeningTest {
         assertSame("ToastAPI receiver overload must pass apiReceiver to ResultReturner",
             receiver, CapturingCommandIO.lastContext);
         assertEquals("Receiver toast", ShadowToast.getTextOfLatestToast());
-
-        CapturingCommandIO.reset();
-        CapturingCommandIO.stdin = "Legacy toast";
-        ToastAPI.onReceive(app, new Intent());
-        shadowOf(Looper.getMainLooper()).idle();
-
-        assertSame("ToastAPI legacy overload must delegate with context",
-            app, CapturingCommandIO.lastContext);
-        assertEquals("Legacy toast", ShadowToast.getTextOfLatestToast());
-    }
-
-    @Test
-    public void callLogApiReceiverOverloadPassesApiReceiverAndLegacyOverloadDelegates() throws Exception {
-        TermuxApiReceiver receiver = new TermuxApiReceiver();
-        FakeCallLogProvider.cursorSupplier = () -> null;
-
-        CallLogAPI.onReceive(receiver, app, new Intent());
-
-        assertSame("CallLogAPI receiver overload must pass apiReceiver to ResultReturner",
-            receiver, CapturingCommandIO.lastContext);
-        assertEquals(0, new JSONArray(CapturingCommandIO.stdout).length());
-
-        CapturingCommandIO.reset();
-        CallLogAPI.onReceive(app, new Intent());
-
-        assertSame("CallLogAPI legacy overload must delegate with context",
-            app, CapturingCommandIO.lastContext);
-        assertEquals(0, new JSONArray(CapturingCommandIO.stdout).length());
     }
 }

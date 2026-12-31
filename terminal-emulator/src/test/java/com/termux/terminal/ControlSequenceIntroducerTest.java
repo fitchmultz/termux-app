@@ -4,6 +4,9 @@ import java.util.List;
 
 /** "\033[" is the Control Sequence Introducer char sequence (CSI). */
 public class ControlSequenceIntroducerTest extends TerminalTestCase {
+    private static final String ESC = "\033";
+    private static final String CSI = "\033[";
+    private static final String OSC = "\033]";
 
 	/** CSI Ps P Scroll down Ps lines (default = 1) (SD). */
 	public void testCsiT() {
@@ -140,4 +143,24 @@ public class ControlSequenceIntroducerTest extends TerminalTestCase {
         assertForegroundColorAt(0, 4, 1);
     }
 
+
+    public void testIgnoresSosAndPmUntilTerminatorOrCancellation() {
+        for (String start : new String[]{ESC + "X", ESC + "^"}) {
+            withTerminalSized(4, 2).enterString("A" + start + "ignored\u0007\r\n" + CSI + "2J" + OSC + "2;hidden" + ESC);
+            enterString("\\B" + start + "discarded\u0018C" + start + ESC + "\u001aD")
+                .assertLinesAre("ABCD", "    ");
+            assertNull(mTerminal.getTitle());
+            assertEquals(0, mOutput.bellsRung);
+        }
+    }
+
+    public void testDrainsUnsupportedCsiBytesWithoutActingOnTheFinal() {
+        withTerminalSized(6, 2).enterString("A");
+        for (String sequence : new String[]{"1%z", "?1%z", ">1%z", "?1=2z", ">1=2z", "1!%2p",
+            "?1$%p", "1?25l"}) {
+            enterString(CSI + sequence).assertLinesAre("A     ", "      ").assertCursorAt(0, 1);
+            assertTrue(mTerminal.isCursorEnabled());
+        }
+        enterString("B").assertLinesAre("AB    ", "      ");
+    }
 }

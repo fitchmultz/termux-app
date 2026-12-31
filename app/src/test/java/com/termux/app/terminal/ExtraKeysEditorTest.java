@@ -94,91 +94,92 @@ public class ExtraKeysEditorTest {
 
     @Test
     public void editsSurviveRecreationAndSaveWithoutLosingPopupActions() throws Exception {
-        ActivityController<ExtraKeysActivity> controller = Robolectric.buildActivity(ExtraKeysActivity.class).setup();
-        ExtraKeysActivity activity = controller.get();
-        tap(activity, "CTRL");
-        choose("Move right");
-        tap(activity, "New session");
-        choose("Remove key");
-        text(root(activity), "Add key").get(1).performClick();
-        choose("HOME");
-        tap(activity, "Add key");
-        choose("Focus paired pane");
-        assertNull("Drafts are not saved implicitly", ExtraKeysLayout.saved(activity));
-        controller.recreate();
-        activity = controller.get();
-        saveAndAwait(activity);
-        ExtraKeyButton[][] keys = new ExtraKeysInfo(ExtraKeysLayout.saved(activity), "default",
-            ExtraKeysConstants.CONTROL_CHARS_ALIASES).getMatrix();
-        assertEquals("ALT", keys[0][0].getKey());
-        assertEquals("CTRL", keys[0][1].getKey());
-        assertEquals("CTRL ALT UP", keys[0][1].getPopup().getKey());
-        assertEquals("FOCUS_PAIRED", keys[0][keys[0].length - 1].getKey());
-        assertEquals("HOME", keys[1][keys[1].length - 1].getKey());
-        for (ExtraKeyButton key : keys[1]) assertNotEquals(ExtraKeysConstants.ACTION_NEW_SESSION, key.getKey());
-        controller.pause().stop().destroy();
+        try (ActivityController<ExtraKeysActivity> controller = Robolectric.buildActivity(ExtraKeysActivity.class).setup()) {
+            ExtraKeysActivity activity = controller.get();
+            tap(activity, "CTRL");
+            choose("Move right");
+            tap(activity, "New session");
+            choose("Remove key");
+            text(root(activity), "Add key").get(1).performClick();
+            choose("HOME");
+            tap(activity, "Add key");
+            choose("Focus paired pane");
+            assertNull("Drafts are not saved implicitly", ExtraKeysLayout.saved(activity));
+            controller.recreate();
+            activity = controller.get();
+            saveAndAwait(activity);
+            ExtraKeyButton[][] keys = new ExtraKeysInfo(ExtraKeysLayout.saved(activity), "default",
+                ExtraKeysConstants.CONTROL_CHARS_ALIASES).getMatrix();
+            assertEquals("ALT", keys[0][0].getKey());
+            assertEquals("CTRL", keys[0][1].getKey());
+            assertEquals("CTRL ALT UP", keys[0][1].getPopup().getKey());
+            assertEquals("FOCUS_PAIRED", keys[0][keys[0].length - 1].getKey());
+            assertEquals("HOME", keys[1][keys[1].length - 1].getKey());
+            for (ExtraKeyButton key : keys[1]) assertNotEquals(ExtraKeysConstants.ACTION_NEW_SESSION, key.getKey());
+        }
 
-        controller = Robolectric.buildActivity(ExtraKeysActivity.class).setup();
-        activity = controller.get();
-        assertEquals("HOME", text(root(activity), "HOME").get(0).getText().toString());
-        tap(activity, "Reset…");
-        choose("Use termux.properties layout");
-        tap(activity, "Cancel");
-        assertNotNull("Cancel does not clear the saved layout", ExtraKeysLayout.saved(activity));
-        controller.pause().stop().destroy();
-        controller = Robolectric.buildActivity(ExtraKeysActivity.class).setup();
-        activity = controller.get();
-        tap(activity, "Reset…");
-        choose("Use termux.properties layout");
-        saveAndAwait(activity);
-        assertNull(ExtraKeysLayout.saved(activity));
-        controller.pause().stop().destroy();
+        try (ActivityController<ExtraKeysActivity> controller = Robolectric.buildActivity(ExtraKeysActivity.class).setup()) {
+            ExtraKeysActivity activity = controller.get();
+            assertEquals("HOME", text(root(activity), "HOME").get(0).getText().toString());
+            tap(activity, "Reset…");
+            choose("Use termux.properties layout");
+            tap(activity, "Cancel");
+            assertNotNull("Cancel does not clear the saved layout", ExtraKeysLayout.saved(activity));
+        }
+
+        try (ActivityController<ExtraKeysActivity> controller = Robolectric.buildActivity(ExtraKeysActivity.class).setup()) {
+            ExtraKeysActivity activity = controller.get();
+            tap(activity, "Reset…");
+            choose("Use termux.properties layout");
+            saveAndAwait(activity);
+            assertNull(ExtraKeysLayout.saved(activity));
+        }
     }
 
     @Test
     public void saveStripsEmptyRowsAndScrollsHelpAndActionsAboveStickyBar() throws Exception {
-        ActivityController<ExtraKeysActivity> controller = Robolectric.buildActivity(ExtraKeysActivity.class).setup();
-        ExtraKeysActivity activity = controller.get();
-        tap(activity, "Add row");
-        saveAndAwait(activity);
-        ExtraKeyButton[][] keys = new ExtraKeysInfo(ExtraKeysLayout.saved(activity), "default",
-            ExtraKeysConstants.CONTROL_CHARS_ALIASES).getMatrix();
-        assertEquals("Empty trailing row must be pruned on Save", 2, keys.length);
-        controller.pause().stop().destroy();
-
-        controller = Robolectric.buildActivity(ExtraKeysActivity.class).setup();
-        activity = controller.get();
-        android.widget.ScrollView scroll = null;
-        ViewGroup screen = (ViewGroup) ((ViewGroup) root(activity)).getChildAt(0);
-        for (int i = 0; i < screen.getChildCount(); i++) {
-            if (screen.getChildAt(i) instanceof android.widget.ScrollView) scroll = (android.widget.ScrollView) screen.getChildAt(i);
+        try (ActivityController<ExtraKeysActivity> controller = Robolectric.buildActivity(ExtraKeysActivity.class).setup()) {
+            ExtraKeysActivity activity = controller.get();
+            tap(activity, "Add row");
+            saveAndAwait(activity);
+            ExtraKeyButton[][] keys = new ExtraKeysInfo(ExtraKeysLayout.saved(activity), "default",
+                ExtraKeysConstants.CONTROL_CHARS_ALIASES).getMatrix();
+            assertEquals("Empty trailing row must be pruned on Save", 2, keys.length);
         }
-        assertNotNull(scroll);
-        assertFalse("Add row should scroll inside ScrollView", text(scroll, "Add row").isEmpty());
-        assertTrue("Save stays outside ScrollView in sticky footer", text(scroll, "Save").isEmpty());
-        assertFalse("Save stays visible in root screen", text(screen, "Save").isEmpty());
-        controller.pause().stop().destroy();
+
+        try (ActivityController<ExtraKeysActivity> controller = Robolectric.buildActivity(ExtraKeysActivity.class).setup()) {
+            ExtraKeysActivity activity = controller.get();
+            android.widget.ScrollView scroll = null;
+            ViewGroup screen = (ViewGroup) ((ViewGroup) root(activity)).getChildAt(0);
+            for (int i = 0; i < screen.getChildCount(); i++) {
+                if (screen.getChildAt(i) instanceof android.widget.ScrollView) scroll = (android.widget.ScrollView) screen.getChildAt(i);
+            }
+            assertNotNull(scroll);
+            assertFalse("Add row should scroll inside ScrollView", text(scroll, "Add row").isEmpty());
+            assertTrue("Save stays outside ScrollView in sticky footer", text(scroll, "Save").isEmpty());
+            assertFalse("Save stays visible in root screen", text(screen, "Save").isEmpty());
+        }
     }
 
     @Test
     @Config(qualifiers = "w400dp-h800dp-night-mdpi")
     public void customKeyTextSurvivesRotationAndCancelDoesNotSave() {
-        ActivityController<ExtraKeysActivity> controller = Robolectric.buildActivity(ExtraKeysActivity.class).setup();
-        ExtraKeysActivity activity = controller.get();
-        tap(activity, "Add key");
-        choose("Custom key or macro…");
-        List<EditText> fields = fields(dialog().getWindow().getDecorView());
-        fields.get(0).setText("git status");
-        fields.get(1).setText("Status");
-        controller.recreate();
-        activity = controller.get();
-        fields = fields(dialog().getWindow().getDecorView());
-        assertEquals("git status", fields.get(0).getText().toString());
-        assertEquals("Status", fields.get(1).getText().toString());
-        dialog().getButton(AlertDialog.BUTTON_POSITIVE).performClick();
-        assertFalse(text(root(activity), "Status").isEmpty());
-        tap(activity, "Cancel");
-        assertNull(ExtraKeysLayout.saved(activity));
-        controller.pause().stop().destroy();
+        try (ActivityController<ExtraKeysActivity> controller = Robolectric.buildActivity(ExtraKeysActivity.class).setup()) {
+            ExtraKeysActivity activity = controller.get();
+            tap(activity, "Add key");
+            choose("Custom key or macro…");
+            List<EditText> fields = fields(dialog().getWindow().getDecorView());
+            fields.get(0).setText("git status");
+            fields.get(1).setText("Status");
+            controller.recreate();
+            activity = controller.get();
+            fields = fields(dialog().getWindow().getDecorView());
+            assertEquals("git status", fields.get(0).getText().toString());
+            assertEquals("Status", fields.get(1).getText().toString());
+            dialog().getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+            assertFalse(text(root(activity), "Status").isEmpty());
+            tap(activity, "Cancel");
+            assertNull(ExtraKeysLayout.saved(activity));
+        }
     }
 }

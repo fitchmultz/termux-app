@@ -4,7 +4,6 @@ import android.content.Intent;
 import android.os.Looper;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
-import android.view.View;
 
 import com.termux.app.TermuxActivity;
 import com.termux.shared.termux.settings.properties.TermuxPropertyConstants;
@@ -13,12 +12,9 @@ import com.termux.view.TerminalView;
 
 import org.junit.Test;
 import org.robolectric.Shadows;
-import org.robolectric.android.controller.ActivityController;
-import org.robolectric.util.ReflectionHelpers;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
-import java.util.Map;
 
 import static org.junit.Assert.*;
 
@@ -40,13 +36,9 @@ public class KeyboardShortcutTest extends KeyboardNavigationFixture {
 
     @Test public void labeledLinksUseActivePaneCompletedFrameAndExistingClickPreference() {
         TerminalSession first = session("one"), second = session("two");
-        ActivityController<TermuxActivity> controller = start();
-        TermuxActivity activity = controller.get();
-        Object properties = ReflectionHelpers.getField(activity.getProperties(), "mSharedProperties");
-        Map<String, Object> values = ReflectionHelpers.getField(properties, "mMap");
+        TermuxActivity activity = start().get();
         String key = TermuxPropertyConstants.KEY_TERMINAL_ONCLICK_URL_OPEN;
-        Object previous = values.put(key, true);
-        try {
+        KeyboardLifecycleTest.withProperty(activity, key, true, () -> {
             activity.getTermuxTerminalSessionClient().setCurrentSession(first);
             TestActivities.size(activity.getWindow().getDecorView(), 900, 1000);
             byte[] output = "first".getBytes(StandardCharsets.UTF_8);
@@ -69,18 +61,16 @@ public class KeyboardShortcutTest extends KeyboardNavigationFixture {
             tapFirstCell(activity.getTerminalView());
             assertEquals("https://second.example", Shadows.shadowOf(activity).getNextStartedActivity().getDataString());
 
-            values.put(key, false);
-            tapFirstCell(activity.getTerminalView());
-            assertNull(Shadows.shadowOf(activity).getNextStartedActivity());
-            values.put(key, true);
+            KeyboardLifecycleTest.withProperty(activity, key, false, () -> {
+                tapFirstCell(activity.getTerminalView());
+                assertNull(Shadows.shadowOf(activity).getNextStartedActivity());
+            });
             output = "\033[?2026l\033[2J\033[Hhttps://ordinary.example\033[?2026h\033[Hpending".getBytes(StandardCharsets.UTF_8);
             second.getEmulator().append(output, output.length);
             activity.getTerminalView().setTopRow(-1);
             tapFirstCell(activity.getTerminalView());
             assertEquals("https://ordinary.example", Shadows.shadowOf(activity).getNextStartedActivity().getDataString());
-        } finally {
-            if (previous == null) values.remove(key); else values.put(key, previous);
-        }
+        });
     }
 
     private void settleDrawer(TermuxActivity activity) {
@@ -97,12 +87,8 @@ public class KeyboardShortcutTest extends KeyboardNavigationFixture {
 
     @Test public void unmatchedCtrlAltReachesActivePaneAndRecognizedShortcutStillSwitches() {
         TerminalSession first = session("one"), second = session("two");
-        ActivityController<TermuxActivity> controller = start();
-        TermuxActivity activity = controller.get();
-        View root = activity.findViewById(com.termux.R.id.activity_termux_root_view);
-        TestActivities.size(root, 900, 650);
-        activity.getTerminalPanes().openBeside(first);
-        TestActivities.size(root, 900, 650);
+        TermuxActivity activity = start().get();
+        KeyboardNavigationTest.openPairedPanes(activity, first);
         idle();
         assertSame(first, activity.getCurrentSession());
         int modifiers = KeyEvent.META_CTRL_ON | KeyEvent.META_ALT_ON | KeyEvent.META_ALT_LEFT_ON;
@@ -130,12 +116,8 @@ public class KeyboardShortcutTest extends KeyboardNavigationFixture {
             byte[] negotiate = "\033[>7u".getBytes(StandardCharsets.UTF_8);
             terminal.getEmulator().append(negotiate, negotiate.length);
         }
-        ActivityController<TermuxActivity> controller = start();
-        TermuxActivity activity = controller.get();
-        View root = activity.findViewById(com.termux.R.id.activity_termux_root_view);
-        TestActivities.size(root, 900, 650);
-        activity.getTerminalPanes().openBeside(first);
-        TestActivities.size(root, 900, 650);
+        TermuxActivity activity = start().get();
+        KeyboardNavigationTest.openPairedPanes(activity, first);
         idle();
         assertSame(first, activity.getCurrentSession());
         int modifiers = KeyEvent.META_CTRL_ON | KeyEvent.META_ALT_ON | KeyEvent.META_ALT_LEFT_ON;

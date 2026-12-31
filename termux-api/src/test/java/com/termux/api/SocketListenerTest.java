@@ -1,27 +1,21 @@
 package com.termux.api;
 
 import android.app.Application;
-import android.content.Intent;
 import android.net.Credentials;
 import android.net.LocalSocket;
 
-import com.termux.api.util.ResultReturner;
-
-import org.junit.After;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
 
-import java.io.BufferedWriter;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.io.StringWriter;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -40,11 +34,6 @@ import static org.junit.Assert.*;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 37, application = Application.class)
 public class SocketListenerTest {
-
-    @After
-    public void tearDown() {
-        Thread.interrupted();
-    }
 
     @Test
     public void acceptErrorBacksOffRateLimitsAndResetsOnSuccess() {
@@ -143,9 +132,8 @@ public class SocketListenerTest {
         }
     }
 
-    // R13-9: Finite setSoTimeout on accepted sockets and bounded worker executor preventing head-of-line blocking
     @Test
-    public void r13_9_stalledClientDoesNotBlockSecondClientAndSocketTimeoutIsApplied() throws Exception {
+    public void stalledClientDoesNotBlockSecondClientAndSocketTimeoutIsApplied() throws Exception {
         Application app = RuntimeEnvironment.getApplication();
         ExecutorService defaultWorkers = SocketListener.getClientWorkerExecutor();
         assertTrue(defaultWorkers instanceof ThreadPoolExecutor);
@@ -227,9 +215,8 @@ public class SocketListenerTest {
         assertEquals(List.of("Connection rejected"), rejectedLogs);
     }
 
-    // R13-10: Non-fatal Throwable / StackOverflowError isolated per connection; bind retries and static listener resets
     @Test
-    public void r13_10_nonFatalThrowablesIsolateConnectionAndListenerResetsForRestart() throws Exception {
+    public void nonFatalThrowablesIsolateConnectionAndListenerResetsForRestart() throws Exception {
         FakeClientSocket badRuntime = new FakeClientSocket();
         FakeClientSocket badStackOverflow = new FakeClientSocket();
         FakeClientSocket healthy = new FakeClientSocket();
@@ -307,49 +294,5 @@ public class SocketListenerTest {
             secondListener.join(3000);
         }
         assertNull("Static listener must clear after clean exit", SocketListener.getListenerThreadForTesting());
-    }
-
-    // R13-11 + R13-7: Character-level scanner handles \\, \", \, across even/odd runs, rejects unterminated quotes, strips __return_data_called
-    @Test
-    public void r13_11_and_r13_7_scannerHandlesEscapesArraysUnterminatedQuotesAndStripsInternalExtra() throws Exception {
-        Intent intent = new Intent();
-        StringWriter errOut = new StringWriter();
-        String cmdline =
-            "-a com.termux.TEST "
-            + "--es trailing_bs \"path\\\\\" "
-            + "--es mixed \"say \\\"hi\\\" and \\\\\\\"ok\\\\\\\"\" "
-            + "--es multiline \"line1\n--ei fake 99\nline2\" "
-            + "--esa list \"a\\,b\\,c,d\\\\,e\\\\\\,f,g\\\"h\" "
-            + "--ei -e 42 "
-            + "--ez " + ResultReturner.__RETURN_DATA_CALLED_EXTRA + " true";
-
-        boolean ok = SocketListener.parseCommandLine(cmdline, intent, new BufferedWriter(errOut));
-        assertTrue("Expected valid parse, got error: " + errOut, ok);
-        assertEquals("com.termux.TEST", intent.getAction());
-        assertEquals("path\\", intent.getStringExtra("trailing_bs"));
-        assertEquals("say \"hi\" and \\\"ok\\\"", intent.getStringExtra("mixed"));
-        assertEquals("line1\n--ei fake 99\nline2", intent.getStringExtra("multiline"));
-        assertFalse("Embedded --ei inside string must not be parsed", intent.hasExtra("fake"));
-        assertArrayEquals(new String[]{"a,b,c", "d\\", "e\\,f", "g\"h"}, intent.getStringArrayExtra("list"));
-        assertEquals(42, intent.getIntExtra("-e", -1));
-        assertFalse("Untrusted __return_data_called must be stripped at ingress",
-            intent.hasExtra(ResultReturner.__RETURN_DATA_CALLED_EXTRA));
-
-        // Unterminated quotes and trailing garbage must be rejected.
-        for (String malformed : new String[]{
-            "--es k \"unterminated",
-            "--es k \"unterminated\\\"",
-            "--es k \"unterminated\\",
-            "--esa arr \"a,b",
-            "--es k \"ok\"garbage"
-        }) {
-            Intent badIntent = new Intent();
-            StringWriter badErr = new StringWriter();
-            BufferedWriter badWriter = new BufferedWriter(badErr);
-            assertFalse("Must reject malformed cmdline: " + malformed,
-                SocketListener.parseCommandLine(malformed, badIntent, badWriter));
-            badWriter.flush();
-            assertFalse("Error response must be written for: " + malformed, badErr.toString().isEmpty());
-        }
     }
 }

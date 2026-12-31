@@ -9,6 +9,10 @@ import java.util.Random;
 
 /** "ESC ]" is the Operating System Command. */
 public class OperatingSystemControlTest extends TerminalTestCase {
+    private static final String OSC = "\033]";
+    private static final String ST = "\033\\";
+    private static final String BEL = "\007";
+    private static final int OSC_52_LIMIT = 512 * 1024;
 
 	public void testSetTitle() throws Exception {
 		List<ChangedTitle> expectedTitleChanges = new ArrayList<>();
@@ -285,4 +289,103 @@ public class OperatingSystemControlTest extends TerminalTestCase {
 		assertEquals(orig12, mTerminal.mColors.mCurrentColors[12]);
 	}
 
+
+    private void appendBytes(int... values) {
+        byte[] bytes = new byte[values.length];
+        for (int i = 0; i < values.length; i++) bytes[i] = (byte) values[i];
+        mTerminal.append(bytes, bytes.length);
+    }
+
+    private Object emulatorField(String... path) throws ReflectiveOperationException {
+        Object value = mTerminal;
+        for (String name : path) {
+            var field = value.getClass().getDeclaredField(name);
+            field.setAccessible(true);
+            value = field.get(value);
+        }
+        return value;
+    }
+
+    public void testOscColorListsStopOnInvalidSpecWithoutNotifyingForNoops() {
+        withTerminalSized(4, 2).enterString(OSC + "4;5;#010203" + ST + OSC + "10;#123456;#234567;#345678" + ST);
+        int changes = mOutput.colorsChanged;
+        long version = mTerminal.getPaletteVersion();
+        assertEnteringStringGivesResponse(OSC + "4;5;?;5;#010203;6;invalid;5;?" + ST, OSC + "4;5;rgb:0101/0202/0303" + ST);
+        enterString(OSC + "4;5;#010203;6;invalid;5;#FFFFFF" + ST + OSC + "10;#123456;invalid;#FFFFFF" + ST
+            + OSC + "11;invalid;#FFFFFF" + ST + OSC + "12;invalid" + ST)
+            .assertColor(5, 0xFF010203).assertColor(TextStyle.COLOR_INDEX_CURSOR, 0xFF345678);
+        assertEquals(changes, mOutput.colorsChanged);
+        assertEquals(version, mTerminal.getPaletteVersion());
+        enterString(OSC + "10;;#234567;#FFFFFF" + ST).assertColor(TextStyle.COLOR_INDEX_CURSOR, 0xFFFFFFFF);
+        assertEquals(changes + 1, mOutput.colorsChanged);
+    }
+
+    public void testOverflowingOscCommandCannotAliasRealCommands() {
+        withTerminalSized(8, 3).enterString(OSC + "2;good" + BEL);
+        enterString(OSC + "4294967298;bad" + BEL + OSC + "4294967348;c;SGVsbG8=" + ST
+            + OSC + "4294967300;1;?" + ST);
+        assertEquals("good", mTerminal.getTitle());
+        assertTrue(mOutput.clipboardPuts.isEmpty());
+        assertEquals("", mOutput.getOutputAndClear());
+    }
+
+    public void testOverflowingOscPrefixCannotSelectLargerImageLimit() throws Exception {
+        withTerminalSized(8, 3).enterString(OSC + "4294968633;");
+        assertEquals(8192, emulatorField("mEscapeParser", "mTerminalControlArgsMaxLength"));
+    }
+
+    public void testOverflowingOscPaletteIndexDoesNotAliasValidColor() {
+        withTerminalSized(8, 3);
+        int original = mTerminal.mColors.mCurrentColors[1];
+        enterString(OSC + "4;4294967297;#123456" + BEL).assertColor(1, original);
+        enterString(OSC + "4;1;#123456" + BEL).assertColor(1, 0xFF123456);
+    }
+
+    public void testOverflowingClipboardPayloadIsDrainedUntilBelOrSt() {
+        for (String terminator : List.of(BEL, ST)) {
+            withTerminalSized(8, 2).enterString(OSC + "52;c;" + "A".repeat(OSC_52_LIMIT));
+            appendBytes(0xE2, 0x82); // The replacement must also stay in the discard state.
+            enterString("discard" + terminator + "OK").assertLinesAre("OK      ", "        ");
+            assertTrue(mOutput.clipboardPuts.isEmpty());
+        }
+    }
+
+    public void testOverflowDuringOscEscapeDoesNotTreatLaterBackslashAsSt() {
+        withTerminalSized(8, 2).enterString(OSC + "52;c;" + "A".repeat(OSC_52_LIMIT - 5) + "\033");
+        enterString("X\\discard" + ST + "OK").assertLinesAre("OK      ", "        ");
+        assertTrue(mOutput.clipboardPuts.isEmpty());
+    }
+
+    public void testClipboardRequiresSeparatorBeforeData() {
+        withTerminalSized(8, 2).enterString(OSC + "52;SGVsbG8=" + BEL);
+        assertEquals(List.of(), mOutput.clipboardPuts);
+        enterString(OSC + "52;;SGVsbG8=" + ST);
+        assertEquals(List.of("Hello"), mOutput.clipboardPuts);
+    }
+
+    public void testSpecialColorParametersKeepEmptySlotsAndReportTheirOwnCodes() {
+        withTerminalSized(8, 3);
+        int oldBackground = mTerminal.mColors.mCurrentColors[TextStyle.COLOR_INDEX_BACKGROUND];
+        enterString(OSC + "10;#112233;;#AABBCC" + ST)
+            .assertColor(TextStyle.COLOR_INDEX_FOREGROUND, 0xFF112233)
+            .assertColor(TextStyle.COLOR_INDEX_BACKGROUND, oldBackground)
+            .assertColor(TextStyle.COLOR_INDEX_CURSOR, 0xFFAABBCC);
+        assertEnteringStringGivesResponse(OSC + "10;?;;?" + ST,
+            OSC + "10;rgb:1111/2222/3333" + ST + OSC + "12;rgb:aaaa/bbbb/cccc" + ST);
+        assertEnteringStringGivesResponse(OSC + "11;#445566;?" + BEL, OSC + "12;rgb:aaaa/bbbb/cccc" + BEL);
+    }
+
+    public void testIndexedPaletteResetDoesNotResetDynamicColors() {
+        withTerminalSized(8, 2).enterString(OSC + "10;#112233;#445566;#778899" + BEL);
+        for (String reset : List.of("104;255;256;257;258", "104")) {
+            enterString(OSC + "4;255;#ABCDEF" + BEL).assertColor(255, 0xFFABCDEF);
+            int beforeReset = mOutput.colorsChanged;
+            enterString(OSC + reset + BEL)
+                .assertColor(255, TerminalColors.COLOR_SCHEME.mDefaultColors[255])
+                .assertColor(TextStyle.COLOR_INDEX_FOREGROUND, 0xFF112233)
+                .assertColor(TextStyle.COLOR_INDEX_BACKGROUND, 0xFF445566)
+                .assertColor(TextStyle.COLOR_INDEX_CURSOR, 0xFF778899);
+            assertEquals(beforeReset + 1, mOutput.colorsChanged);
+        }
+    }
 }

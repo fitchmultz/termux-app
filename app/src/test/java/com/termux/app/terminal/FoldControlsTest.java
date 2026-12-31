@@ -1,29 +1,26 @@
 package com.termux.app.terminal;
 
-import android.os.Looper;
-import android.os.SystemClock;
-import android.view.MotionEvent;
-import android.view.View;
-import android.view.ViewConfiguration;
-import android.view.ViewGroup;
-import android.view.accessibility.AccessibilityNodeInfo;
+import android.graphics.Color;
 import android.graphics.drawable.ColorDrawable;
+import android.os.Bundle;
+import android.os.Looper;
+import android.util.TypedValue;
+import android.view.LayoutInflater;
+import android.view.View;
+import android.widget.EditText;
+import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
-import android.widget.PopupWindow;
 import android.widget.TextView;
 
 import androidx.core.content.ContextCompat;
 import androidx.core.graphics.ColorUtils;
+import androidx.drawerlayout.widget.DrawerLayout;
 
-import com.google.android.material.button.MaterialButton;
 import com.termux.R;
 import com.termux.app.TermuxActivity;
 import com.termux.app.TermuxActivityTestBridge;
 import com.termux.app.TestApplication;
 import com.termux.shared.termux.extrakeys.ExtraKeysView;
-import com.termux.shared.termux.extrakeys.ExtraKeyButton;
-import com.termux.shared.termux.extrakeys.ExtraKeysInfo;
-import com.termux.shared.termux.extrakeys.ExtraKeysConstants;
 import com.termux.shared.termux.extrakeys.SpecialButton;
 import com.termux.shared.termux.settings.preferences.TermuxAppSharedPreferences;
 import com.termux.shared.termux.settings.properties.TermuxAppSharedProperties;
@@ -35,9 +32,9 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.Shadows;
+import org.robolectric.android.controller.ActivityController;
 import org.robolectric.annotation.Config;
 import org.robolectric.annotation.GraphicsMode;
-import org.robolectric.annotation.LooperMode;
 import org.robolectric.util.ReflectionHelpers;
 
 import java.time.Duration;
@@ -53,8 +50,8 @@ import static org.junit.Assert.*;
 public class FoldControlsTest {
     @Rule public final TestActivities activities = new TestActivities();
 
-    private TermuxActivity activity() {
-        org.robolectric.android.controller.ActivityController<TermuxActivity> controller = activities.build(TermuxActivity.class);
+    static TermuxActivity createActivity(TestActivities activities) {
+        ActivityController<TermuxActivity> controller = activities.build(TermuxActivity.class);
         TermuxActivity activity = controller.get();
         activity.setTheme(R.style.Theme_TermuxActivity_DayNight_NoActionBar);
         activity.setContentView(R.layout.activity_termux);
@@ -64,9 +61,13 @@ public class FoldControlsTest {
         TermuxActivityTestBridge.initializeToolbar(activity);
         activity.getTerminalToolbarContainer().setVisibility(View.VISIBLE);
         View drawer = activity.findViewById(R.id.terminal_sessions_drawer);
-        ((androidx.drawerlayout.widget.DrawerLayout.LayoutParams) drawer.getLayoutParams()).gravity = activity.getTerminalSessionDrawerGravity();
+        ((DrawerLayout.LayoutParams) drawer.getLayoutParams()).gravity = activity.getTerminalSessionDrawerGravity();
         controller.visible();
         return activity;
+    }
+
+    private TermuxActivity activity() {
+        return createActivity(activities);
     }
 
     private void checkTheme() {
@@ -95,21 +96,21 @@ public class FoldControlsTest {
         for (int i = 0; i < 2; i++) {
             int bg = ((ColorDrawable) paneHeaders[i].getBackground()).getColor();
             int fg = paneTitles[i].getCurrentTextColor();
-            assertTrue("Pane " + i + " header has opaque background", android.graphics.Color.alpha(bg) == 255);
+            assertEquals("Pane " + i + " header has opaque background", 255, Color.alpha(bg));
             assertTrue("Pane " + i + " header meets WCAG AA contrast", ColorUtils.calculateContrast(fg, bg) >= 4.5);
         }
         int surfaceBg = ContextCompat.getColor(activity, R.color.fold_chrome_surface);
         int accentText = ContextCompat.getColor(activity, R.color.fold_chrome_accent_text);
         assertTrue("Accent text on chrome surface meets WCAG AA contrast", ColorUtils.calculateContrast(accentText, surfaceBg) >= 4.5);
-        android.util.TypedValue activeTextTv = new android.util.TypedValue();
-        android.util.TypedValue activeBgTv = new android.util.TypedValue();
+        TypedValue activeTextTv = new TypedValue();
+        TypedValue activeBgTv = new TypedValue();
         activity.getTheme().resolveAttribute(com.termux.shared.R.attr.extraKeysButtonActiveTextColor, activeTextTv, true);
         activity.getTheme().resolveAttribute(com.termux.shared.R.attr.extraKeysButtonActiveBackgroundColor, activeBgTv, true);
         int activeKeyText = activeTextTv.resourceId != 0 ? ContextCompat.getColor(activity, activeTextTv.resourceId) : activeTextTv.data;
         int activeKeyBg = activeBgTv.resourceId != 0 ? ContextCompat.getColor(activity, activeBgTv.resourceId) : activeBgTv.data;
         assertTrue("Active extra-key text meets WCAG AA contrast on active button surface",
             ColorUtils.calculateContrast(activeKeyText, activeKeyBg) >= 4.5);
-        android.widget.EditText legacyInput = (android.widget.EditText) android.view.LayoutInflater.from(activity)
+        EditText legacyInput = (EditText) LayoutInflater.from(activity)
             .inflate(R.layout.view_terminal_toolbar_text_input, null);
         assertTrue("Legacy toolbar text input meets WCAG AA contrast on chrome surface",
             ColorUtils.calculateContrast(legacyInput.getCurrentTextColor(), surfaceBg) >= 4.5);
@@ -207,7 +208,7 @@ public class FoldControlsTest {
         TestActivities.size(root, 900, 650);
         assertTrue(panes.isShowingBoth());
         // Folding a split created on a wide screen to cover width collapses cleanly, even across restore.
-        android.os.Bundle savedPanes = panes.saveState();
+        Bundle savedPanes = panes.saveState();
         assertFalse("Wide split does not set compact-forced flag", savedPanes.getBoolean("allowCompact"));
         TestActivities.size(root, 400, 650);
         assertFalse("Wide split auto-collapses when folded to cover width", panes.isShowingBoth());
@@ -244,7 +245,8 @@ public class FoldControlsTest {
         assertTrue(panes.isShowingBoth());
     }
 
-    @Test public void wrappedComposeAndAttachmentsCompactControlsBeforeClampingTheSplit() {
+    @Test
+    public void wrappedComposeAndAttachmentsCompactControlsBeforeClampingTheSplit() {
         TermuxActivity activity = activity();
         View root = activity.findViewById(R.id.activity_termux_root_view);
         TestActivities.size(root, 900, 900);
@@ -278,7 +280,8 @@ public class FoldControlsTest {
         assertEquals(148, panes.getTerminals()[0].getHeight());
     }
 
-    @Test public void stackedHeightThresholdUsesTheFinalHeaderAndPaneGeometryInOnePass() {
+    @Test
+    public void stackedHeightThresholdUsesTheFinalHeaderAndPaneGeometryInOnePass() {
         TermuxActivity activity = activity();
         View root = activity.findViewById(R.id.activity_termux_root_view);
         View header = activity.findViewById(R.id.terminal_single_pane_header);
@@ -321,230 +324,10 @@ public class FoldControlsTest {
             assertTrue(key.getWidth() >= key.getPaint().measureText(key.getText().toString()) + 16);
         }
         TestActivities.size(root, 400, 650);
-        android.widget.HorizontalScrollView scroll = (android.widget.HorizontalScrollView) keys.getParent();
+        HorizontalScrollView scroll = (HorizontalScrollView) keys.getParent();
         assertTrue("Oversized rows scroll instead of shrinking targets", keys.getWidth() > scroll.getWidth());
         scroll.scrollTo(keys.getWidth(), 0);
         assertTrue(scroll.getScrollX() > 0);
         assertTrue(keys.getChildAt(keys.getChildCount() - 1).getRight() - scroll.getScrollX() <= scroll.getWidth());
-    }
-
-    @Test
-    @LooperMode(LooperMode.Mode.PAUSED)
-    public void customMatricesKeepTheirRowsLabelsAndFullWidth() throws Exception {
-        TermuxActivity activity = activity();
-        View root = activity.findViewById(R.id.activity_termux_root_view);
-        TestActivities.size(root, 900, 650);
-        ExtraKeysView keys = activity.getExtraKeysView();
-        keys.setAdaptiveRows(false);
-        keys.reload(new com.termux.shared.termux.extrakeys.ExtraKeysInfo(
-            "[[ESC, TAB], [LEFT, RIGHT]]", "default",
-            com.termux.shared.termux.extrakeys.ExtraKeysConstants.CONTROL_CHARS_ALIASES));
-        for (int width : new int[]{900, 400, 900}) {
-            TestActivities.size(root, width, 650);
-            assertEquals(2, keys.getRowCount());
-            assertEquals(0, keys.getPaddingLeft());
-            assertEquals("↹", ((TextView) keys.getChildAt(1)).getText().toString());
-            assertTrue(keys.getChildAt(0).getWidth() >= (keys.getWidth() - 1) / 2);
-        }
-
-        ExtraKeysInfo modifiers = new ExtraKeysInfo("[[CTRL, LEFT]]", "default",
-            ExtraKeysConstants.CONTROL_CHARS_ALIASES);
-        keys.reload(modifiers);
-        View ctrl = keys.getChildAt(0);
-        touch(ctrl, MotionEvent.ACTION_DOWN, 1);
-        Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(keys.getLongPressTimeout()));
-        touch(ctrl, MotionEvent.ACTION_UP, 1);
-        assertTrue(keys.readSpecialButton(SpecialButton.CTRL, true));
-        keys.reload(modifiers);
-        assertTrue("A modifier still in the layout keeps its lock", keys.readSpecialButton(SpecialButton.CTRL, true));
-        keys.reload(new ExtraKeysInfo("[[{key: LEFT, popup: CTRL}]]", "default",
-            ExtraKeysConstants.CONTROL_CHARS_ALIASES));
-        assertTrue("A modifier available through a popup keeps its lock", keys.readSpecialButton(SpecialButton.CTRL, true));
-        keys.reload(new ExtraKeysInfo("[[LEFT, RIGHT]]", "default",
-            ExtraKeysConstants.CONTROL_CHARS_ALIASES));
-        assertFalse("A removed modifier cannot affect terminal input", keys.readSpecialButton(SpecialButton.CTRL, true));
-        keys.reload(modifiers);
-        assertFalse("Re-adding a modifier cannot revive its old lock", keys.readSpecialButton(SpecialButton.CTRL, true));
-    }
-
-    private static void touch(View view, int action, float y) {
-        long now = SystemClock.uptimeMillis();
-        MotionEvent event = MotionEvent.obtain(now, now, action, 1, y, 0);
-        try {
-            assertTrue(view.dispatchTouchEvent(event));
-        } finally {
-            event.recycle();
-        }
-    }
-
-    @Test
-    @LooperMode(LooperMode.Mode.PAUSED)
-    public void heldKeysRepeatOnMainAndStopOnReleaseReloadOrDetach() throws Exception {
-        TermuxActivity activity = activity();
-        TerminalPaneLayout panes = activity.getTerminalPanes();
-        panes.setOnActiveChanged(null);
-        panes.showSession(TestSessions.create("Keys"));
-        View root = activity.findViewById(R.id.activity_termux_root_view);
-        ExtraKeysView keys = activity.getExtraKeysView();
-        ExtraKeysInfo layout = new ExtraKeysInfo("[[CTRL, LEFT]]", "default",
-            ExtraKeysConstants.CONTROL_CHARS_ALIASES);
-        keys.reload(layout);
-        TestActivities.size(root, 900, 650);
-        ExtraKeysView.IExtraKeysView client = keys.getExtraKeysViewClient();
-        List<String> delivered = new ArrayList<>();
-        keys.setExtraKeysViewClient(new ExtraKeysView.IExtraKeysView() {
-            @Override
-            public void onExtraKeyButtonClick(View view, ExtraKeyButton info, MaterialButton button) {
-                assertSame(Looper.getMainLooper(), Looper.myLooper());
-                delivered.add(info.getKey());
-                client.onExtraKeyButtonClick(view, info, button);
-            }
-
-            @Override
-            public boolean performExtraKeyButtonHapticFeedback(View view, ExtraKeyButton info, MaterialButton button) {
-                return true;
-            }
-        });
-        keys.getChildAt(0).performClick();
-        View left = keys.getChildAt(1);
-        touch(left, MotionEvent.ACTION_DOWN, 1);
-        Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(keys.getLongPressTimeout()));
-        assertEquals(1, delivered.size());
-        assertFalse("Repeated input consumes the one-shot modifier", keys.readSpecialButton(SpecialButton.CTRL, false));
-        Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(keys.getLongPressRepeatDelay()));
-        assertEquals(2, delivered.size());
-        touch(left, MotionEvent.ACTION_UP, 1);
-        Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(keys.getLongPressRepeatDelay()));
-        assertEquals("Release neither repeats nor clicks again", 2, delivered.size());
-
-        touch(left, MotionEvent.ACTION_DOWN, 1);
-        touch(left, MotionEvent.ACTION_CANCEL, 1);
-        Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(keys.getLongPressTimeout()));
-        assertEquals(2, delivered.size());
-        touch(left, MotionEvent.ACTION_DOWN, 1);
-        keys.reload(layout);
-        Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(keys.getLongPressTimeout()));
-        assertEquals(2, delivered.size());
-        touch(keys.getChildAt(1), MotionEvent.ACTION_DOWN, 1);
-        ((ViewGroup) keys.getParent()).removeView(keys);
-        Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(keys.getLongPressTimeout()));
-        assertEquals(2, delivered.size());
-    }
-
-    @Test
-    @LooperMode(LooperMode.Mode.PAUSED)
-    public void popupOwnershipEndsOnCancelDismissReloadOrDetach() throws Exception {
-        TermuxActivity activity = activity();
-        ExtraKeysView keys = activity.getExtraKeysView();
-        ExtraKeysInfo layout = new ExtraKeysInfo("[[{key: LEFT, popup: HOME}]]", "default",
-            ExtraKeysConstants.CONTROL_CHARS_ALIASES);
-        keys.reload(layout);
-        List<String> delivered = new ArrayList<>();
-        keys.setExtraKeysViewClient(new ExtraKeysView.IExtraKeysView() {
-            @Override
-            public void onExtraKeyButtonClick(View view, ExtraKeyButton info, MaterialButton button) {
-                delivered.add(info.getKey());
-            }
-
-            @Override
-            public boolean performExtraKeyButtonHapticFeedback(View view, ExtraKeyButton info, MaterialButton button) {
-                return true;
-            }
-        });
-        View root = activity.findViewById(R.id.activity_termux_root_view);
-        TestActivities.size(root, 900, 650);
-        View left = keys.getChildAt(0);
-        touch(left, MotionEvent.ACTION_DOWN, 24);
-        touch(left, MotionEvent.ACTION_MOVE, -16);
-        PopupWindow popup = ReflectionHelpers.getField(keys, "mPopupWindow");
-        assertTrue(popup.isShowing());
-        touch(left, MotionEvent.ACTION_CANCEL, -16);
-        assertFalse(popup.isShowing());
-        assertNull(ReflectionHelpers.getField(keys, "mPopupWindow"));
-
-        touch(left, MotionEvent.ACTION_DOWN, 24);
-        touch(left, MotionEvent.ACTION_MOVE, -16);
-        popup = ReflectionHelpers.getField(keys, "mPopupWindow");
-        popup.dismiss();
-        assertNull("Framework dismissal releases the reference", ReflectionHelpers.getField(keys, "mPopupWindow"));
-        touch(left, MotionEvent.ACTION_CANCEL, -16);
-
-        touch(left, MotionEvent.ACTION_DOWN, 24);
-        touch(left, MotionEvent.ACTION_MOVE, -16);
-        popup = ReflectionHelpers.getField(keys, "mPopupWindow");
-        keys.reload(layout);
-        assertFalse(popup.isShowing());
-        assertNull(ReflectionHelpers.getField(keys, "mPopupWindow"));
-        assertTrue("Cancelled or dismissed popups never send a key", delivered.isEmpty());
-        TestActivities.size(root, 900, 650);
-        left = keys.getChildAt(0);
-        touch(left, MotionEvent.ACTION_DOWN, 24);
-        touch(left, MotionEvent.ACTION_MOVE, -16);
-        touch(left, MotionEvent.ACTION_UP, -16);
-        assertEquals(java.util.Collections.singletonList("HOME"), delivered);
-        assertNull(ReflectionHelpers.getField(keys, "mPopupWindow"));
-        touch(left, MotionEvent.ACTION_DOWN, 24);
-        touch(left, MotionEvent.ACTION_MOVE, -16);
-        popup = ReflectionHelpers.getField(keys, "mPopupWindow");
-        ((ViewGroup) keys.getParent()).removeView(keys);
-        assertFalse(popup.isShowing());
-        assertNull(ReflectionHelpers.getField(keys, "mPopupWindow"));
-        assertEquals("Detach cannot deliver an alternate key", java.util.Collections.singletonList("HOME"), delivered);
-    }
-
-    @Test
-    public void extraKeysEnforceTouchSlopOffKeyCancelAccessibilityAndCustom48dpTargets() throws Exception {
-        TermuxActivity activity = activity();
-        ExtraKeysView keys = activity.getExtraKeysView();
-        List<String> clicks = new ArrayList<>();
-        keys.setExtraKeysViewClient(new ExtraKeysView.IExtraKeysView() {
-            @Override public void onExtraKeyButtonClick(View view, ExtraKeyButton buttonInfo, MaterialButton button) {
-                clicks.add(buttonInfo.getKey());
-            }
-            @Override public boolean performExtraKeyButtonHapticFeedback(View view, ExtraKeyButton buttonInfo, MaterialButton button) {
-                return true;
-            }
-        });
-        ExtraKeysInfo custom = new ExtraKeysInfo(
-            "[[ESC, TAB, {key: UP, popup: PGUP}, DOWN, LEFT, RIGHT, HOME, END, ENTER, BACKSPACE]]",
-            "default", ExtraKeysConstants.CONTROL_CHARS_ALIASES);
-        keys.setAdaptiveRows(false);
-        keys.reload(custom);
-        keys.fitRows(360);
-        assertTrue("Custom layouts keep >= 48dp minimum target width per key", keys.getMinimumWidth() >= 480);
-
-        View up = keys.getChildAt(2);
-        up.layout(0, 0, 48, 48);
-        int slop = ViewConfiguration.get(activity).getScaledTouchSlop();
-        // 2px brush above top border from near the top edge must not trigger popup (below touch slop).
-        long now = 1000L;
-        up.dispatchTouchEvent(MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, 24f, 1f, 0));
-        up.dispatchTouchEvent(MotionEvent.obtain(now, now + 10, MotionEvent.ACTION_MOVE, 24f, -1f, 0));
-        up.dispatchTouchEvent(MotionEvent.obtain(now, now + 20, MotionEvent.ACTION_UP, 24f, -1f, 0));
-        assertEquals(java.util.Collections.singletonList("UP"), clicks);
-
-        // Dragging sideways past slop cancels the tap instead of firing on release.
-        clicks.clear();
-        up.dispatchTouchEvent(MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, 24f, 24f, 0));
-        up.dispatchTouchEvent(MotionEvent.obtain(now, now + 10, MotionEvent.ACTION_MOVE, 48f + slop + 4f, 24f, 0));
-        up.dispatchTouchEvent(MotionEvent.obtain(now, now + 20, MotionEvent.ACTION_UP, 48f + slop + 4f, 24f, 0));
-        assertTrue("Off-key release must cancel tap", clicks.isEmpty());
-
-        // Intentional upward swipe past slop triggers the popup alternate.
-        up.dispatchTouchEvent(MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, 24f, 36f, 0));
-        up.dispatchTouchEvent(MotionEvent.obtain(now, now + 10, MotionEvent.ACTION_MOVE, 24f, -slop - 4f, 0));
-        up.dispatchTouchEvent(MotionEvent.obtain(now, now + 20, MotionEvent.ACTION_UP, 24f, -slop - 4f, 0));
-        assertEquals(java.util.Collections.singletonList("PGUP"), clicks);
-
-        // Popup alternate is also exposed as a TalkBack accessibility action.
-        clicks.clear();
-        AccessibilityNodeInfo node = up.createAccessibilityNodeInfo();
-        AccessibilityNodeInfo.AccessibilityAction popupAction = null;
-        for (AccessibilityNodeInfo.AccessibilityAction action : node.getActionList()) {
-            if ("PGUP".equals(String.valueOf(action.getLabel()))) { popupAction = action; break; }
-        }
-        assertNotNull("Swipe-up popup must expose an accessibility action", popupAction);
-        assertTrue(up.performAccessibilityAction(popupAction.getId(), null));
-        assertEquals(java.util.Collections.singletonList("PGUP"), clicks);
     }
 }

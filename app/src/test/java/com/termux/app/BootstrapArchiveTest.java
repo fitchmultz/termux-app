@@ -12,6 +12,7 @@ import android.view.View;
 
 import com.termux.app.terminal.TestActivities;
 import com.termux.shared.file.FileUtils;
+import com.termux.shared.termux.file.TermuxFileUtils;
 
 import org.junit.Rule;
 import org.junit.Test;
@@ -47,12 +48,22 @@ import static org.junit.Assert.*;
 @Config(application = TestApplication.class)
 public class BootstrapArchiveTest {
     @Rule public final TestActivities activities = new TestActivities();
-    @Rule public TemporaryFolder temporary = new TemporaryFolder();
+    @Rule public final TemporaryFolder temporary = new TemporaryFolder();
 
-    @Test @Config(shadows = {TermuxActivityTest.Prefix.class, TermuxActivityTest.StartupFiles.class})
+    @Implements(value = FileUtils.class, isInAndroidSdk = false)
+    public static class ExistingPrefix {
+        @Implementation protected static boolean directoryFileExists(String path, boolean followLinks) {
+            return com.termux.shared.termux.TermuxConstants.TERMUX_PREFIX_DIR_PATH.equals(path);
+        }
+    }
+
+    @Implements(value = TermuxFileUtils.class, isInAndroidSdk = false)
+    public static class PopulatedPrefix {
+        @Implementation protected static boolean isTermuxPrefixDirectoryEmpty() { return false; }
+    }
+
+    @Test @Config(shadows = {ExistingPrefix.class, PopulatedPrefix.class})
     public void populatedPrefixCompletesSynchronouslyWithoutAnArchive() {
-        TermuxActivityTest.Prefix.exists = true;
-        TermuxActivityTest.StartupFiles.empty = false;
         Activity activity = activities.build(Activity.class).setup().get();
         boolean[] complete = {false};
         TermuxInstaller.setupBootstrapIfNeeded(activity, () -> complete[0] = true);

@@ -60,17 +60,7 @@ android {
     }
 
     testOptions {
-        unitTests {
-            includeAndroidResources = true
-            all {
-                def defaultForks = Math.max(1, Math.min(2, Runtime.runtime.availableProcessors().intdiv(2)))
-                maxParallelForks = providers.gradleProperty("foldTestForks").map { it.toInteger() }.orElse(defaultForks).get()
-                maxHeapSize = "1536m"
-                // Silence JDK 25 restricted-method warnings from Robolectric native runtime loading.
-                jvmArgs("--enable-native-access=ALL-UNNAMED")
-                testLogging.exceptionFormat = "full"
-            }
-        }
+        unitTests.includeAndroidResources = true
     }
 }
 

@@ -4,6 +4,9 @@ package com.termux.terminal;
  * "\033P" is a device control string.
  */
 public class DeviceControlStringTest extends TerminalTestCase {
+    private static final String ESC = "\033";
+    private static final String DCS = "\033P";
+    private static final String ST = "\033\\";
 
 	private static String hexEncode(String s) {
 		StringBuilder result = new StringBuilder();
@@ -61,4 +64,19 @@ public class DeviceControlStringTest extends TerminalTestCase {
 		enterString("abcdef").assertLinesAre("abc", "def");
 	}
 
+
+    public void testEscInsideDcsIsNotSilentlyRemovedFromQuery() {
+        withTerminalSized(4, 2).enterString(DCS + "$q" + ESC);
+        assertEnteringStringGivesResponse("\"p" + ST, "");
+        assertEnteringStringGivesResponse(DCS + "$q\"p" + ESC + ST, "");
+        assertEnteringStringGivesResponse(DCS + "$q\"p" + ST + "OK", DCS + "1$r64;1\"p" + ST);
+        assertLinesAre("OK  ", "    ");
+    }
+
+    public void testResizePreservesPartialNonSixelStringTerminator() {
+        withTerminalSized(8, 3).enterString(DCS + "$q\"p\033");
+        mTerminal.resize(9, 3, 15, 16);
+        assertEnteringStringGivesResponse("\\OK", DCS + "1$r64;1\"p" + ST);
+        assertEquals("OK", mTerminal.getScreen().getTranscriptText());
+    }
 }

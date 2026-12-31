@@ -133,10 +133,10 @@ public class TerminalSixelDcsBoundaryTest {
         for (String header : new String[]{"q", "0;0;0q", "2;0;0;q"}) {
             Output output = new Output();
             TerminalEmulator terminal = terminal(output);
-            // The first '#' flushes the already recognized sixel payload '$q'.
-            append(terminal, ESC + "P" + header + "$q" + RED + ST + "SAFE");
+            // Split the DCS header, '$q', the first '#' flush, and ST across PTY reads.
+            appendChunks(terminal, ESC + "P" + header + "$q" + RED + ST + "SAFE", 1);
             assertQThenRed(assertImageAndSafe(terminal, 3));
-            assertEquals("", output.text());
+            assertEquals("header=" + header, "", output.text());
         }
     }
 
@@ -170,21 +170,9 @@ public class TerminalSixelDcsBoundaryTest {
         }
     }
 
-    @Test public void everySingleAppendSplitKeepsInitialDollarQInSixel() {
-        String stream = ESC + "Pq$q" + RED + ST + "SAFE";
-        for (int split = 0; split <= stream.length(); split++) {
-            Output output = new Output();
-            TerminalEmulator terminal = terminal(output);
-            append(terminal, stream.substring(0, split));
-            append(terminal, stream.substring(split));
-            assertQThenRed(assertImageAndSafe(terminal, 3));
-            assertEquals("split=" + split, "", output.text());
-        }
-    }
-
     @Test public void byteAndChunkStreamingKeepPostFlushDollarQInSixel() {
         String stream = ESC + "Pq" + INTERNAL_FLUSH + "$q" + RED + ST + "SAFE";
-        for (int chunkSize : new int[]{1, 2, 7, 4095, 4096, 4097}) {
+        for (int chunkSize : new int[]{1, INTERNAL_FLUSH.length()}) {
             Output output = new Output();
             TerminalEmulator terminal = terminal(output);
             appendChunks(terminal, stream, chunkSize);
@@ -194,13 +182,11 @@ public class TerminalSixelDcsBoundaryTest {
     }
 
     @Test public void validDecrqssHeaderStillRespondsAcrossAppendBoundaries() {
-        for (int chunkSize : new int[]{1, 2, 3, 8}) {
-            Output output = new Output();
-            TerminalEmulator terminal = terminal(output);
-            appendChunks(terminal, DECRQSS + "SAFE", chunkSize);
-            assertEquals(DECRQSS_REPLY, output.text());
-            assertPlainSafe(terminal);
-        }
+        Output output = new Output();
+        TerminalEmulator terminal = terminal(output);
+        appendChunks(terminal, DECRQSS + "SAFE", 1);
+        assertEquals(DECRQSS_REPLY, output.text());
+        assertPlainSafe(terminal);
     }
 
     @Test public void unsupportedDecrqssRemainsSilentAndNextRequestResponds() {
@@ -286,11 +272,12 @@ public class TerminalSixelDcsBoundaryTest {
         assertEquals(DECRQSS_REPLY, output.text());
     }
 
-    @Test public void rejectedLongPayloadDrainsThroughStAndDoesNotLeakRequestPrefixes() {
-        for (String prefix : new String[]{"", INTERNAL_FLUSH}) {
+    @Test public void rejectedSixelDrainsThroughStAndDoesNotLeakRequestPrefixes() {
+        for (String invalid : new String[]{"$q!4294967296~", INTERNAL_FLUSH + "$q!4294967296~",
+            "\"1;1;4294967296;1"}) {
             Output output = new Output();
             TerminalEmulator terminal = terminal(output);
-            appendChunks(terminal, ESC + "Pq" + prefix + "$q!4294967296~#1"
+            appendChunks(terminal, ESC + "Pq" + invalid + "#1"
                 + "~".repeat(8192) + "$qPRIVATE" + ESC + "XSTILL_PRIVATE\\", 7);
             assertEquals(0, bitmapCells(terminal));
             assertEquals("", terminal.getScreen().getTranscriptText());

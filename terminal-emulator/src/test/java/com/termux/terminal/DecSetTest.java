@@ -1,5 +1,9 @@
 package com.termux.terminal;
 
+import java.lang.reflect.Proxy;
+import java.util.ArrayList;
+import java.util.List;
+
 /**
  * <pre>
  * "CSI ? Pm h", DEC Private Mode Set (DECSET)
@@ -14,6 +18,8 @@ package com.termux.terminal;
  * controls various aspects of the terminal
  */
 public class DecSetTest extends TerminalTestCase {
+    private static final String ESC = "\033";
+    private static final String CSI = "\033[";
 
 	/** DECSET 25, DECTCEM, controls visibility of the cursor. */
 	public void testEnableDisableCursor() {
@@ -95,4 +101,36 @@ public class DecSetTest extends TerminalTestCase {
 		enterString("\033[?7hhij").assertLinesAre("abh", "ij ", "   ");
 	}
 
+
+    public void testAlternateScreenModesHaveDistinctSaveAndClearBehavior() {
+        withTerminalSized(4, 2).enterString("M" + ESC + "7" + CSI + "2;3H" + CSI + "?47h")
+            .assertCursorAt(1, 2);
+        enterString(CSI + "H" + "A" + CSI + "2;2H" + CSI + "?47l")
+            .assertCursorAt(1, 1).assertLinesAre("M   ", "    ");
+        enterString(ESC + "8").assertCursorAt(0, 1);
+        enterString(CSI + "2;2H");
+        enterString(CSI + "?1047h").assertLinesAre("A   ", "    ");
+        enterString(CSI + "2;3H" + CSI + "?1047l").assertCursorAt(1, 2);
+        enterString(ESC + "8").assertCursorAt(0, 1);
+        enterString(CSI + "?47h").assertLinesAre("    ", "    ");
+        enterString(CSI + "H" + "B" + CSI + "?47l" + CSI + "2;4H" + CSI + "?1049h")
+            .assertLinesAre("    ", "    ");
+        enterString(CSI + "H" + "C" + CSI + "?1049l").assertCursorAt(1, 3).assertLinesAre("M   ", "    ");
+        enterString(CSI + "?47h").assertLinesAre("C   ", "    ");
+    }
+
+    public void testOnlyCursorVisibilityModeNotifiesCursorState() {
+        List<Boolean> cursorStates = new ArrayList<>();
+        var client = (TerminalSessionClient) Proxy.newProxyInstance(TerminalSessionClient.class.getClassLoader(),
+            new Class<?>[]{TerminalSessionClient.class}, (proxy, method, args) -> {
+                if (method.getName().equals("onTerminalCursorStateChange")) cursorStates.add((Boolean) args[0]);
+                return null;
+            });
+        mTerminal = new TerminalEmulator(mOutput, 8, 3, 13, 15, 100, client);
+        enterString(CSI + "?7;8;9;12l" + CSI + "?7;8;9;12h");
+        enterString(CSI + "?2026h" + CSI + "?7l" + CSI + "?2026l");
+        assertEquals(List.of(), cursorStates);
+        enterString(CSI + "?25l" + CSI + "?25h");
+        assertEquals(List.of(false, true), cursorStates);
+    }
 }

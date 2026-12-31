@@ -1,17 +1,19 @@
 package com.termux.app.terminal;
 
-import android.provider.Settings;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
 
+import org.junit.Before;
 import org.junit.Test;
 
 import static org.junit.Assert.*;
 
 public class TerminalImePreferenceTest extends TerminalImeComposingFixture {
+    @Before public void useNonHoneyboardIme() {
+        setDefaultIme("com.example.ime/.Keyboard");
+    }
+
     @Test public void enablingPreferenceAfterLegacyWindowLossRequestsOnRebindOnReturn() {
-        Settings.Secure.putString(activity.getContentResolver(), Settings.Secure.DEFAULT_INPUT_METHOD,
-            "com.example.ime/.Keyboard");
         controller.windowFocusChanged(true);
         InputConnection old = terminal.onCreateInputConnection(new EditorInfo());
         old.setComposingText("legacy draft", 1);
@@ -21,8 +23,7 @@ public class TerminalImePreferenceTest extends TerminalImeComposingFixture {
         terminal.refreshImeComposingPreference();
         assertTrue(RecordingImm.restarts.isEmpty());
         controller.windowFocusChanged(true);
-        assertEquals(1, RecordingImm.restarts.size());
-        assertSame(terminal, RecordingImm.restarts.get(0));
+        assertSingleRestart();
         // Prove the restart request before supplying the framework's replacement callback.
         EditorInfo attrs = new EditorInfo();
         InputConnection current = terminal.onCreateInputConnection(attrs);
@@ -36,8 +37,6 @@ public class TerminalImePreferenceTest extends TerminalImeComposingFixture {
     }
 
     @Test public void naturalOnReplacementBeforeQueuedRecoveryCancelsOnlyTheOldLegacyDraft() {
-        Settings.Secure.putString(activity.getContentResolver(), Settings.Secure.DEFAULT_INPUT_METHOD,
-            "com.example.ime/.Keyboard");
         InputConnection old = terminal.onCreateInputConnection(new EditorInfo());
         old.setComposingText("old draft", 1);
         enabled = true;
@@ -54,8 +53,6 @@ public class TerminalImePreferenceTest extends TerminalImeComposingFixture {
     }
 
     @Test public void queuedPreferenceRefreshCoalescesAndRechecksAnOffRoundTrip() {
-        Settings.Secure.putString(activity.getContentResolver(), Settings.Secure.DEFAULT_INPUT_METHOD,
-            "com.example.ime/.Keyboard");
         InputConnection legacy = terminal.onCreateInputConnection(new EditorInfo());
         legacy.setComposingText("retained legacy", 1);
         enabled = true;
@@ -76,8 +73,6 @@ public class TerminalImePreferenceTest extends TerminalImeComposingFixture {
     }
 
     @Test public void preferenceRecoveryFollowsFinalSessionAndDoesNotStealANativeEditor() {
-        Settings.Secure.putString(activity.getContentResolver(), Settings.Secure.DEFAULT_INPUT_METHOD,
-            "com.example.ime/.Keyboard");
         InputConnection old = terminal.onCreateInputConnection(new EditorInfo());
         old.setComposingText("old draft", 1);
         enabled = true;
@@ -108,8 +103,6 @@ public class TerminalImePreferenceTest extends TerminalImeComposingFixture {
     }
 
     @Test public void enablingPreferenceWhileTheWindowHasNoSessionWaitsForARealTarget() {
-        Settings.Secure.putString(activity.getContentResolver(), Settings.Secure.DEFAULT_INPUT_METHOD,
-            "com.example.ime/.Keyboard");
         controller.windowFocusChanged(true);
         terminal.onCreateInputConnection(new EditorInfo());
         controller.windowFocusChanged(false);
@@ -140,8 +133,6 @@ public class TerminalImePreferenceTest extends TerminalImeComposingFixture {
     }
 
     @Test public void admittedOnRebindCancelsOldLegacyDraftEvenAfterPreferenceReturnsOff() {
-        Settings.Secure.putString(activity.getContentResolver(), Settings.Secure.DEFAULT_INPUT_METHOD,
-            "com.example.ime/.Keyboard");
         controller.windowFocusChanged(true);
         InputConnection old = terminal.onCreateInputConnection(new EditorInfo());
         old.setComposingText("old legacy draft", 1);

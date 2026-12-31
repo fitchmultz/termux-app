@@ -37,6 +37,7 @@ import org.robolectric.android.controller.ActivityController;
 import org.robolectric.annotation.Config;
 import org.robolectric.annotation.Implementation;
 import org.robolectric.annotation.Implements;
+import org.robolectric.annotation.Resetter;
 import org.robolectric.shadows.ShadowDialog;
 import org.robolectric.shadows.ShadowEnvironment;
 import org.robolectric.util.ReflectionHelpers;
@@ -50,16 +51,15 @@ public class TermuxActivityTest {
     @Rule public final TestActivities activities = new TestActivities();
 
     @Implements(value = FileUtils.class, isInAndroidSdk = false)
-    public static class Prefix {
-        static boolean exists;
-        @Implementation protected static boolean directoryFileExists(String path, boolean followLinks) { return exists; }
-        @Implementation protected static boolean fileExists(String path, boolean followLinks) { return exists; }
+    public static class EmptyPrefix {
+        @Implementation protected static boolean directoryFileExists(String path, boolean followLinks) {
+            return com.termux.shared.termux.TermuxConstants.TERMUX_PREFIX_DIR_PATH.equals(path);
+        }
     }
 
     @Implements(value = TermuxFileUtils.class, isInAndroidSdk = false)
     public static class StartupFiles {
-        static boolean empty;
-        @Implementation protected static boolean isTermuxPrefixDirectoryEmpty() { return empty; }
+        @Implementation protected static boolean isTermuxPrefixDirectoryEmpty() { return true; }
         @Implementation protected static com.termux.shared.errors.Error isTermuxFilesDirectoryAccessible(
             android.content.Context context, boolean create, boolean permissions) { return null; }
         @Implementation protected static com.termux.shared.errors.Error isAppsTermuxAppDirectoryAccessible(
@@ -75,21 +75,19 @@ public class TermuxActivityTest {
     public static class StartupEnvironment {
         static Boolean write;
         @Implementation protected static void prepareAsync(android.content.Context context, boolean writeFile) { write = writeFile; }
+        @Resetter public static void reset() { write = null; }
     }
 
     @Test @Config(application = TermuxApplication.class,
-        shadows = {Prefix.class, StartupFiles.class, NoSocket.class, StartupEnvironment.class})
+        shadows = {EmptyPrefix.class, StartupFiles.class, NoSocket.class, StartupEnvironment.class})
     public void startupLeavesUninstalledPrefixToTheInstaller() {
+        RuntimeEnvironment.getApplication();
         Assert.assertEquals(Boolean.FALSE, StartupEnvironment.write);
-        Prefix.exists = true;
-        StartupFiles.empty = true;
-        Assert.assertFalse(TermuxInstaller.isBootstrapInstalled());
-        StartupFiles.empty = false;
-        Assert.assertTrue(TermuxInstaller.isBootstrapInstalled());
     }
 
     @Implements(value = TermuxFileUtils.class, isInAndroidSdk = false)
     public static class InaccessibleSocketDirectory {
+        @Implementation protected static boolean isTermuxPrefixDirectoryEmpty() { return true; }
         @Implementation protected static com.termux.shared.errors.Error isTermuxFilesDirectoryAccessible(
             android.content.Context context, boolean create, boolean permissions) { return null; }
         @Implementation protected static com.termux.shared.errors.Error isAppsTermuxAppDirectoryAccessible(
@@ -104,11 +102,9 @@ public class TermuxActivityTest {
     }
 
     @Test @Config(application = TermuxApplication.class,
-        shadows = {Prefix.class, InaccessibleSocketDirectory.class, UnexpectedSocket.class, StartupEnvironment.class})
+        shadows = {EmptyPrefix.class, InaccessibleSocketDirectory.class, UnexpectedSocket.class, StartupEnvironment.class})
     public void anUnavailableSocketDirectoryDoesNotSkipShellEnvironmentPreparation() {
-        Prefix.exists = false;
-        StartupEnvironment.write = null;
-        RuntimeEnvironment.getApplication().onCreate();
+        RuntimeEnvironment.getApplication();
         Assert.assertEquals(Boolean.FALSE, StartupEnvironment.write);
     }
 
@@ -168,6 +164,8 @@ public class TermuxActivityTest {
             Assert.assertSame(pending, connection);
             pending = null;
         }
+
+        @Resetter public static void reset() { pending = null; }
     }
 
     @Test @Config(shadows = PendingBind.class)

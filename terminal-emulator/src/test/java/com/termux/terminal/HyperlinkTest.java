@@ -2,6 +2,9 @@ package com.termux.terminal;
 
 /** OSC 8 metadata follows terminal cells without opening or validating URLs. */
 public class HyperlinkTest extends TerminalTestCase {
+    private static final String CSI = "\033[";
+    private static final String OSC = "\033]";
+    private static final String ST = "\033\\";
     private static final String CLOSE = "\033]8;;\033\\";
 
     private String open(String params, String uri) {
@@ -172,5 +175,17 @@ public class HyperlinkTest extends TerminalTestCase {
         assertNull(mTerminal.getHyperlinkAt(-1, 0));
         assertNull(mTerminal.getHyperlinkAt(20, 0));
         assertNull(mTerminal.getHyperlinkAt(0, 3));
+    }
+
+    public void testRisReleasesObsoleteHyperlinksButKeepsOtherScreenLinks() {
+        withTerminalSized(8, 2).enterString(OSC + "8;;https://main.example" + ST + "M"
+            + CSI + "?1049h" + CSI + "H" + OSC + "8;;https://alt.example" + ST + "A");
+        TerminalRow row = mTerminal.getScreen().mLines[mTerminal.getScreen().externalToInternalRow(0)];
+        int altLink = row.getHyperlink(0);
+        assertEquals("https://alt.example", mTerminal.getHyperlinkUri(altLink));
+        enterString("\033c");
+        assertNull(mTerminal.getHyperlinkUri(altLink));
+        enterString(CSI + "?1049l");
+        assertEquals("https://main.example", mTerminal.getHyperlinkAt(0, 0));
     }
 }

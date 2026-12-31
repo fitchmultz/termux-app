@@ -32,13 +32,7 @@ android {
     }
 
     testOptions {
-        unitTests {
-            includeAndroidResources = true
-            all {
-                // Silence JDK 25 restricted-method warnings from Robolectric native runtime loading.
-                jvmArgs("--enable-native-access=ALL-UNNAMED")
-            }
-        }
+        unitTests.includeAndroidResources = true
     }
 }
 

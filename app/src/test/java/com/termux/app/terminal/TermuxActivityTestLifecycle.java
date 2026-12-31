@@ -1,8 +1,10 @@
 package com.termux.app.terminal;
 
+import android.app.AlertDialog;
 import android.app.Application;
 import android.content.ComponentName;
 import android.content.Context;
+import android.content.DialogInterface;
 import android.content.Intent;
 import android.os.Bundle;
 import android.os.Looper;
@@ -16,14 +18,19 @@ import com.termux.app.TermuxActivity;
 import com.termux.app.TermuxService;
 import com.termux.app.TestApplication;
 import com.termux.shared.settings.properties.SharedProperties;
+import com.termux.shared.termux.TermuxConstants;
 import com.termux.shared.termux.TermuxConstants.TERMUX_APP.TERMUX_ACTIVITY;
+import com.termux.shared.termux.settings.preferences.TermuxAppSharedPreferences;
+import com.termux.shared.termux.settings.preferences.TermuxPreferenceConstants;
 import com.termux.shared.termux.settings.properties.TermuxAppSharedProperties;
 import com.termux.shared.termux.shell.TermuxShellManager;
 import com.termux.view.TerminalView;
 import com.termux.view.textselection.TextSelectionCursorController;
 
 import org.junit.Before;
+import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
 import org.junit.runner.RunWith;
 import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
@@ -46,14 +53,20 @@ import java.util.List;
 import static org.junit.Assert.*;
 
 @RunWith(RobolectricTestRunner.class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(application = TestApplication.class, qualifiers = "w900dp-h1000dp-mdpi", shadows = TestSessions.NoPty.class)
 public class TermuxActivityTestLifecycle {
+    @Rule public final TestActivities activities = new TestActivities();
+    @Rule public final TemporaryFolder temp = new TemporaryFolder();
+
     private Application app;
     private TermuxShellManager manager;
 
-    @Before public void setUp() {
+    @Before public void setUp() throws Exception {
         app = RuntimeEnvironment.getApplication();
         TermuxAppSharedProperties.init(app);
+        ReflectionHelpers.setField(app, "mEvidenceStore",
+            new EvidenceStore(app, temp.newFolder("evidence"), Runnable::run, Runnable::run));
         manager = new TermuxShellManager(app);
         TestSessions.register("original", manager);
         var service = Robolectric.buildService(TermuxService.class).get();
@@ -95,9 +108,9 @@ public class TermuxActivityTestLifecycle {
         Intent first = share(Intent.ACTION_SEND, "first share");
         Bundle state = new Bundle();
         try (var original = start(first, null)) {
-            var picker = (android.app.AlertDialog) ShadowDialog.getLatestDialog();
+            var picker = (AlertDialog) ShadowDialog.getLatestDialog();
             assertTrue(picker.isShowing());
-            picker.getButton(android.content.DialogInterface.BUTTON_NEGATIVE).performClick();
+            picker.getButton(DialogInterface.BUTTON_NEGATIVE).performClick();
             idle();
             assertFalse(picker.isShowing());
             original.saveInstanceState(state);
@@ -113,7 +126,7 @@ public class TermuxActivityTestLifecycle {
         }
     }
 
-    @Test public void contextMenuResetStageAndCloseFollowTheOriginAcrossPaneSwitches() throws Exception {
+    @Test public void contextMenuResetStageAndCloseFollowTheOriginAcrossPaneSwitches() {
         try (var controller = start(new Intent(Intent.ACTION_MAIN), null)) {
             TermuxActivity activity = controller.get();
             TerminalView origin = activity.getTerminalView();
@@ -146,7 +159,7 @@ public class TermuxActivityTestLifecycle {
         }
     }
 
-    @Test @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Test
     public void resettingFromTheMenuRestartsOnlyTheOriginPanesBlinker() {
         try (var controller = Robolectric.buildActivity(TermuxActivity.class).setup()) {
             var activity = controller.get();
@@ -200,7 +213,7 @@ public class TermuxActivityTestLifecycle {
         }
     }
 
-    @Test public void repeatedAutofillRequestsReplaceTheObserverAndDestroyRemovesIt() throws Exception {
+    @Test public void repeatedAutofillRequestsReplaceTheObserverAndDestroyRemovesIt() {
         var controller = start(new Intent(Intent.ACTION_MAIN), null);
         TermuxActivity activity = controller.get();
         TerminalView terminal = activity.getTerminalView();
@@ -220,6 +233,28 @@ public class TermuxActivityTestLifecycle {
         assertTrue(preDrawListenerCount(observer) <= before);
     }
 
+    @Test
+    public void screenAwakeToggleAppliesToBothViews() {
+        TermuxActivity activity = activities.build(TermuxActivity.class).get();
+        assertTrue(activity.getSharedPreferences(
+            TermuxConstants.TERMUX_DEFAULT_PREFERENCES_FILE_BASENAME_WITHOUT_EXTENSION,
+            Context.MODE_PRIVATE).edit().putBoolean(
+                TermuxPreferenceConstants.TERMUX_APP.KEY_KEEP_SCREEN_ON, true).commit());
+        activity.setTheme(R.style.Theme_TermuxActivity_DayNight_NoActionBar);
+        activity.setContentView(R.layout.activity_termux);
+        TerminalPaneLayout panes = activity.findViewById(R.id.terminal_panes);
+        ReflectionHelpers.setField(activity, "mTerminalPanes", panes);
+        ReflectionHelpers.setField(activity, "mTerminalView", panes.getActiveTerminal());
+        TermuxAppSharedPreferences preferences = TermuxAppSharedPreferences.build(activity);
+        assertNotNull(preferences);
+        assertTrue(preferences.shouldKeepScreenOn());
+        ReflectionHelpers.setField(activity, "mPreferences", preferences);
+        for (TerminalView terminal : panes.getTerminals()) terminal.setKeepScreenOn(true);
+        ReflectionHelpers.callInstanceMethod(activity, "toggleKeepScreenOn");
+        for (TerminalView terminal : panes.getTerminals()) assertFalse(terminal.getKeepScreenOn());
+        assertFalse(preferences.shouldKeepScreenOn());
+    }
+
     @Implements(value = SharedProperties.class, isInAndroidSdk = false)
     public static class TemporaryProperties {
         static File file;
@@ -227,9 +262,8 @@ public class TermuxActivityTestLifecycle {
     }
 
     @Test @Config(shadows = TemporaryProperties.class)
-    @GraphicsMode(GraphicsMode.Mode.NATIVE)
     public void styleReloadRebuildsToolbarPagesWithoutLosingEitherDraft() throws Exception {
-        var file = Files.createTempFile(app.getCacheDir().toPath(), "termux-", ".properties");
+        var file = Files.createTempFile(temp.getRoot().toPath(), "termux-", ".properties");
         TemporaryProperties.file = file.toFile();
         Files.writeString(file, "show-terminal-toolbar-text-input=false\n");
         TermuxAppSharedProperties.getProperties().loadTermuxPropertiesFromDisk();
@@ -256,7 +290,8 @@ public class TermuxActivityTestLifecycle {
             assertEquals("session draft", dock.getText().toString());
         } finally {
             TemporaryProperties.file = null;
-            Files.delete(file);
+            Files.deleteIfExists(file);
+            TermuxAppSharedProperties.getProperties().loadTermuxPropertiesFromDisk();
         }
     }
 

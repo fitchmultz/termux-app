@@ -104,6 +104,7 @@ def main() -> int:
     source = args.source.resolve(strict=True)
     jni_dir = root / "terminal-emulator/src/main/jni"
     log_header = root / "termux-shared/src/test/cpp/android/log.h"
+    fixture_header = root / "tools/ci/jni_cleanup_fixture_test.h"
     harness = root / "tools/ci/jni_cleanup_harness_test.c"
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     env = sanitizer_env()
@@ -129,7 +130,12 @@ def main() -> int:
     check_native_sources(
         [compiler, *C23_FLAGS, *common_cppflags],
         (source, harness),
-        (jni_dir / "termux_jni.h", jni_dir / "compat_c23.h", log_header),
+        (
+            jni_dir / "termux_jni.h",
+            jni_dir / "compat_c23.h",
+            log_header,
+            fixture_header,
+        ),
         language="c",
         env=env,
         fallback=True,

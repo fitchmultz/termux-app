@@ -1,6 +1,9 @@
 package com.termux.terminal;
 
 public class UnicodeInputTest extends TerminalTestCase {
+    private static final String OSC = "\033]";
+    private static final String DCS = "\033P";
+    private static final String ST = "\033\\";
 
 	public void testIllFormedUtf8SuccessorByteNotConsumed() throws Exception {
 		// The Unicode Standard Version 6.2 – Core Specification (http://www.unicode.org/versions/Unicode6.2.0/ch03.pdf):
@@ -181,4 +184,46 @@ public class UnicodeInputTest extends TerminalTestCase {
 		assertEquals("漢🚀│", mTerminal.getTitle());
 	}
 
+
+    private void appendBytes(int... values) {
+        byte[] bytes = new byte[values.length];
+        for (int i = 0; i < values.length; i++) bytes[i] = (byte) values[i];
+        mTerminal.append(bytes, bytes.length);
+    }
+
+    public void testInvalidUtf8ScalarsAndOverlongBoundariesAreReplaced() {
+        withTerminalSized(8, 2);
+        appendBytes(0xC1, 0xBF, 0xE0, 0x9F);
+        appendBytes(0xBF, 0xF0, 0x8F, 0xBF, 0xBF, 0xED, 0xA0, 0x80, 0xF4, 0x90, 0x80, 0x80);
+        enterString("OK").assertLinesAre("\uFFFD\uFFFD\uFFFD\uFFFD\uFFFDOK ", "        ");
+    }
+
+    public void testTruncatedUtf8ReplacementStaysInControlString() {
+        withTerminalSized(8, 2).enterString(OSC + "2;A");
+        appendBytes(0xE2, 0x82);
+        enterString("B" + ST + DCS + "ignored");
+        appendBytes(0xE2, 0x82);
+        enterString(ST + "\033_ignored");
+        appendBytes(0xE2, 0x82);
+        enterString(ST + "OK").assertLinesAre("OK      ", "        ");
+        assertEquals("A\uFFFDB", mTerminal.getTitle());
+    }
+
+    public void testNonspacingFormatControlsDoNotAdvanceCursor() {
+        int[] controls = {0x61C, 0x13430, 0x1343F, 0x1BCA0, 0x1BCA3, 0x1D173, 0x1D17A, 0xE0001, 0xE0020, 0xE007F};
+        for (int codePoint : controls) {
+            String mark = Character.toString(codePoint);
+            withTerminalSized(4, 2).enterString("A" + mark + "B").assertLinesAre("A" + mark + "B  ", "    ");
+        }
+        for (int spacing : new int[]{0xAD, 0x600, 0x605, 0x6DD, 0x70F, 0x890, 0x891, 0x8E2, 0x110BD, 0x110CD})
+            assertEquals(Integer.toHexString(spacing), 1, WcWidth.width(spacing));
+    }
+
+    public void testHangulJamoMedialsAndFinalsJoinTheLeadingCell() {
+        assertEquals(2, WcWidth.width(0x115F));
+        assertEquals(0, WcWidth.width(0x11FF));
+        assertEquals(0, WcWidth.width(0xD7FF));
+        withTerminalSized(5, 2).enterString("\u115F\u1160\u11A8\uD7B0\uD7CBX")
+            .assertLinesAre("\u115F\u1160\u11A8\uD7B0\uD7CBX  ", "     ").assertCursorAt(0, 3);
+    }
 }

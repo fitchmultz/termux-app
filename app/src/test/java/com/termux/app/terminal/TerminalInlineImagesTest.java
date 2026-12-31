@@ -196,17 +196,14 @@ public class TerminalInlineImagesTest {
         assertEquals(style, terminal.getScreen().getStyleAt(0, 0));
     }
 
-    @Test public void sixelPublishesAndStreamsLongRasterDataWithoutLeakingIntoText() {
+    @Test public void sixelStreamsLongRasterDataWithoutLeakingIntoText() {
         TerminalEmulator terminal = terminal(new Output());
-        append(terminal, "\033Pq#1;2;100;0;0#1!16~" + ST + "OK");
+        append(terminal, "\033Pq#1;2;0;100;0#1" + "~".repeat(12000) + ST + "DONE");
         long style = firstImage(terminal.getScreen());
-        assertEquals(0xffff0000, terminal.getScreen().getSixelBitmap(style).getPixel(0, 0));
-        assertTrue(terminal.getScreen().getTranscriptText().contains("OK"));
-        TerminalEmulator wide = terminal(new Output());
-        append(wide, "\033Pq#1;2;0;100;0#1" + "~".repeat(12000) + ST + "DONE");
-        assertNotNull(wide.getScreen().getSixelBitmap(firstImage(wide.getScreen())));
-        assertTrue(wide.getScreen().getTranscriptText().contains("DONE"));
-        assertFalse(wide.getScreen().getTranscriptText().contains("~"));
+        Bitmap bitmap = terminal.getScreen().getSixelBitmap(style);
+        assertEquals(0xff00ff00, bitmap.getPixel(bitmap.getWidth() - 1, 5));
+        assertTrue(terminal.getScreen().getTranscriptText().contains("DONE"));
+        assertFalse(terminal.getScreen().getTranscriptText().contains("~"));
     }
 
     @Test public void imagePlacementReportsEveryScrollAndKeepsFinalColumnCursor() {
@@ -238,28 +235,24 @@ public class TerminalInlineImagesTest {
         assertEquals(30, terminal.getRendererState().getColumns());
     }
 
-    @Test public void rejectedSixelDrainsItsRemainingBytesThroughTerminator() {
-        for (String rejected : new String[]{
-            "\033Pq" + "~".repeat(4096) + "!4294967296~#1" + "~".repeat(8192) + ST + "SAFE",
-            "\033Pq\"1;1;4294967296;1#1~" + ST + "SAFE"
-        }) {
-            TerminalEmulator terminal = terminal(new Output());
-            append(terminal, rejected);
-            assertEquals("SAFE", terminal.getScreen().getTranscriptText());
-            for (int row = 0; row < terminal.getRows(); row++)
-                for (int col = 0; col < terminal.getColumns(); col++)
-                    assertFalse(TextStyle.isTerminalBitmap(terminal.getScreen().getStyleAt(row, col)));
-        }
-    }
-
     @Test public void imageCompletionOutsideHorizontalMarginsDoesNotScrollProtectedRegion() {
+        String tallIterm = "\033]1337;File=inline=1;width=2;height=2;preserveAspectRatio=0:"
+            + image(0xffff0000) + ST;
+        String tallSixel = "\033Pq#1;2;100;0;0#1!16~-!16~-!16~" + ST;
         for (boolean sixel : new boolean[]{true, false}) {
             TerminalEmulator terminal = terminal(new Output());
             append(terminal, "\033[2;5HREGION\033[3;5HREGION\033[4;5HREGION"
                 + "\033[?69h\033[5;20s\033[2;4r" + (sixel ? "\033[4;1H" : "\033[4;39H"));
-            append(terminal, sixel ? "\033Pq#1;2;100;0;0#1!16~" + ST : file(0xffff0000));
+            append(terminal, sixel ? tallSixel : tallIterm);
+            int column = sixel ? 0 : 38;
+            TerminalBuffer screen = terminal.getScreen();
+            Bitmap placed = screen.getSixelBitmap(screen.getStyleAt(3, column));
+            assertNotNull(placed);
+            assertEquals(16, placed.getHeight());
+            assertEquals(0xffff0000, placed.getPixel(0, 15));
+            assertFalse(TextStyle.isTerminalBitmap(screen.getStyleAt(4, column)));
             for (int row = 1; row < 4; row++)
-                assertEquals("REGION", terminal.getScreen().getSelectedText(4, row, 9, row));
+                assertEquals("REGION", screen.getSelectedText(4, row, 9, row));
             assertEquals(0, terminal.getScrollCounter());
             assertEquals(3, terminal.getCursorRow());
         }
@@ -290,6 +283,13 @@ public class TerminalInlineImagesTest {
         append(columns, tall);
         for (int row = 0; row < 4; row++)
             assertEquals("LEFT", columns.getScreen().getSelectedText(0, row, 3, row));
+        long firstRow = columns.getScreen().getStyleAt(2, 4);
+        long secondRow = columns.getScreen().getStyleAt(3, 4);
+        assertTrue(TextStyle.isTerminalBitmap(firstRow));
+        assertTrue(TextStyle.isTerminalBitmap(secondRow));
+        assertEquals(0, TextStyle.getTerminalBitmapY(firstRow));
+        assertEquals(1, TextStyle.getTerminalBitmapY(secondRow));
+        assertSame(columns.getScreen().getSixelBitmap(firstRow), columns.getScreen().getSixelBitmap(secondRow));
         assertEquals(0, columns.getScrollCounter()); // LR copying moves no transcript rows (#5356).
 
         TerminalEmulator fullWidth = terminal(new Output());

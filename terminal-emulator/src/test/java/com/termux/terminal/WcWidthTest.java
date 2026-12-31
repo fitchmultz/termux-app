@@ -85,4 +85,49 @@ public class WcWidthTest extends TestCase {
 		assertEquals(0, WcWidth.width(new char[]{'a', WcWidth.VARIATION_SELECTOR_16}, 1, 2));
 	}
 
+
+    public void testUnicode16And17WideRanges() {
+        int[] expectedWide = {
+            0x02630, 0x02637, 0x0268A, 0x0268F, 0x02FFC, 0x02FFF,
+            0x031E4, 0x031E5, 0x031EF, 0x04DC0, 0x04DFF,
+            0x16FF2, 0x16FF6, 0x187F8, 0x187FF, 0x18CFF, 0x18D09, 0x18D1E,
+            0x18D80, 0x18DF2, 0x1D300, 0x1D306, 0x1D356, 0x1D360, 0x1D376,
+            0x1F6D8, 0x1FA89, 0x1FA8A, 0x1FA8E, 0x1FA8F,
+            0x1FABE, 0x1FAC6, 0x1FAC8, 0x1FACD, 0x1FADC,
+            0x1FADF, 0x1FAE9, 0x1FAEA, 0x1FAEF
+        };
+        for (int cp : expectedWide) {
+            assertEquals("Expected width 2 for U+" + Integer.toHexString(cp), 2, WcWidth.width(cp));
+
+        }
+    }
+
+    public void testUnicode16And17CombiningMarks() {
+        int[] expectedZero = {
+            0x00897, 0x01ACF, 0x01ADD, 0x01AE0, 0x01AEB,
+            0x10D69, 0x10D6D, 0x10EFA, 0x10EFC,
+            0x113BB, 0x113C0, 0x113CE, 0x113D0, 0x113D2, 0x113E1, 0x113E2,
+            0x11B60, 0x11B62, 0x11B64, 0x11B66,
+            0x11F5A, 0x1611E, 0x16129, 0x1612D, 0x1612F,
+            0x1E5EE, 0x1E5EF, 0x1E6E3, 0x1E6E6, 0x1E6EE, 0x1E6EF, 0x1E6F5
+        };
+        for (int cp : expectedZero) {
+            assertEquals("Expected width 0 for U+" + Integer.toHexString(cp), 0, WcWidth.width(cp));
+        }
+    }
+
+    public void testZeroWidthFormatChars() {
+        assertEquals(0, WcWidth.width(0x180E));
+        for (int cp = 0x2064; cp <= 0x206F; cp++) {
+            assertEquals("U+" + Integer.toHexString(cp), 0, WcWidth.width(cp));
+        }
+        assertEquals(0, WcWidth.width(0xFEFF));
+    }
+
+    public void testZeroWidthCountHandlesBoundedAndMalformedSurrogates() {
+        assertEquals(1, WcWidth.zeroWidthCharsCount(new char[]{'a', '\u0301', '\uD83D'}, 0, 3));
+        assertEquals(0, WcWidth.zeroWidthCharsCount("\uD83D\uDE80".toCharArray(), 0, 1));
+        assertEquals(1, WcWidth.zeroWidthCharsCount(new char[]{'\uD83D', '\u0301'}, 0, 2));
+        assertEquals(1, WcWidth.zeroWidthCharsCount(Character.toChars(0x1D167), 0, 2));
+    }
 }

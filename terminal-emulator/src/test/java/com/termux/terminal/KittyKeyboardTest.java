@@ -4,6 +4,7 @@ import android.view.KeyEvent;
 
 /** Negotiation goes through the real terminal parser; key output is checked against protocol bytes. */
 public class KittyKeyboardTest extends TerminalTestCase {
+    private static final String CSI = "\033[";
     public void testNegotiationAndRestore() {
         withTerminalSized(20, 4);
         assertEnteringStringGivesResponse("\033[?u", "\033[?0u");
@@ -287,4 +288,25 @@ public class KittyKeyboardTest extends TerminalTestCase {
         assertEquals("\r", KeyHandler.getCode(KeyEvent.KEYCODE_ENTER, 0, false, false, 7, 2));
     }
 
+
+    public void testKittyPrivateMarkersCannotFollowParameters() {
+        withTerminalSized(6, 2).enterString(CSI + ">1u" + CSI + ">2u");
+        assertEnteringStringGivesResponse(CSI + "1<2u" + CSI + "?u", CSI + "?2u");
+        assertEnteringStringGivesResponse(CSI + "1=1u" + CSI + "?u", CSI + "?2u");
+    }
+
+    public void testKittyCodePointRejectsSurrogatesInBothOverloads() {
+        for (int surrogate : new int[]{0xD800, 0xDBFF, 0xDC00, 0xDFFF}) {
+            assertNull("Expected null for U+" + Integer.toHexString(surrogate),
+                KeyHandler.getKittyCodePoint(surrogate, KeyHandler.KEYMOD_CTRL));
+            assertNull("Expected null for press U+" + Integer.toHexString(surrogate),
+                KeyHandler.getKittyCodePoint(new KeyHandler.KittyKey(surrogate, 0, 0),
+                    KeyHandler.KEYMOD_CTRL, 7, KeyHandler.KEY_EVENT_PRESS));
+            assertNull("Expected null for release U+" + Integer.toHexString(surrogate),
+                KeyHandler.getKittyCodePoint(new KeyHandler.KittyKey(surrogate, 0, 0),
+                    0, 7, KeyHandler.KEY_EVENT_RELEASE));
+        }
+        assertEquals("\033[55295;5u", KeyHandler.getKittyCodePoint(0xD7FF, KeyHandler.KEYMOD_CTRL));
+        assertEquals("\033[57344;5u", KeyHandler.getKittyCodePoint(0xE000, KeyHandler.KEYMOD_CTRL));
+    }
 }

@@ -1,137 +1,18 @@
 package com.termux.app.terminal;
 
-import android.app.Activity;
-import android.app.Application;
-import android.os.Handler;
-import android.os.Looper;
-import android.provider.Settings;
-import android.view.KeyEvent;
-import android.view.View;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.ExtractedText;
 import android.view.inputmethod.ExtractedTextRequest;
 import android.view.inputmethod.InputConnection;
 import android.view.inputmethod.InputMethodManager;
-import android.widget.EditText;
-import android.widget.LinearLayout;
 
-import com.termux.shared.termux.terminal.TermuxTerminalViewClientBase;
-import com.termux.terminal.TerminalSession;
-import com.termux.view.TerminalView;
-
-import org.junit.After;
-import org.junit.Before;
 import org.junit.Test;
-import org.junit.runner.RunWith;
-import org.robolectric.Robolectric;
-import org.robolectric.RobolectricTestRunner;
 import org.robolectric.Shadows;
-import org.robolectric.android.controller.ActivityController;
-import org.robolectric.annotation.Config;
-import org.robolectric.annotation.GraphicsMode;
-import org.robolectric.annotation.Implementation;
-import org.robolectric.annotation.Implements;
-import org.robolectric.shadows.ShadowInputMethodManager;
-
-import java.util.ArrayList;
-import java.util.List;
 
 import static org.junit.Assert.*;
 
 /** Real terminal connections and an independent native EditText, without a child PTY. */
-@RunWith(RobolectricTestRunner.class)
-@GraphicsMode(GraphicsMode.Mode.NATIVE)
-@Config(application = Application.class,
-    shadows = {TestSessions.NoPty.class, TerminalHoneyboardInputTest.RecordingImm.class})
-public class TerminalHoneyboardInputTest {
-    @Implements(InputMethodManager.class)
-    public static class RecordingImm extends ShadowInputMethodManager {
-        static final List<View> selections = new ArrayList<>();
-        static final List<Integer> extractedTokens = new ArrayList<>();
-        static final List<View> restarts = new ArrayList<>();
-
-        @Implementation protected void restartInput(View view) { restarts.add(view); }
-
-        /**
-         * Provide a deterministic test-only bridge for this hidden IMM method. Keep the
-         * BaseInputConnection -> IMM boundary real, then model only the asynchronous dispatch to
-         * the supplied view. No PTY bytes are fabricated; the real TerminalView handles each key.
-         * This does not emulate Android's served-view fallback or ViewRootImpl routing.
-         */
-        @Implementation protected void dispatchKeyEventFromInputMethod(View target, KeyEvent event) {
-            new Handler(Looper.getMainLooper()).post(() -> target.dispatchKeyEvent(event));
-        }
-
-        @Implementation protected void updateSelection(View view, int start, int end, int composingStart, int composingEnd) {
-            selections.add(view);
-        }
-        @Implementation protected void updateExtractedText(View view, int token, ExtractedText text) {
-            extractedTokens.add(token);
-            assertEquals("xx", text.text.toString());
-            assertEquals(1, text.selectionStart);
-            assertEquals(1, text.selectionEnd);
-        }
-        static void clear() { selections.clear(); extractedTokens.clear(); restarts.clear(); }
-    }
-
-    private ActivityController<Activity> controller;
-    private Activity activity;
-    private TerminalView terminal, other;
-    private TerminalSession session, otherSession;
-    private EditText editor;
-
-    @Before public void setUp() {
-        RecordingImm.clear();
-        controller = Robolectric.buildActivity(Activity.class).setup();
-        activity = controller.get();
-        Settings.Secure.putString(activity.getContentResolver(), Settings.Secure.DEFAULT_INPUT_METHOD,
-            "com.samsung.android.honeyboard/.service.HoneyBoardService");
-        LinearLayout layout = new LinearLayout(activity);
-        layout.setOrientation(LinearLayout.VERTICAL);
-        editor = new EditText(activity);
-        terminal = terminal();
-        other = terminal();
-        session = TestSessions.create(null);
-        otherSession = TestSessions.create(null);
-        layout.addView(terminal, new LinearLayout.LayoutParams(900, 300));
-        layout.addView(other, new LinearLayout.LayoutParams(900, 300));
-        layout.addView(editor, new LinearLayout.LayoutParams(900, 100));
-        activity.setContentView(layout);
-        terminal.attachSession(session);
-        other.attachSession(otherSession);
-        layout.measure(View.MeasureSpec.makeMeasureSpec(900, View.MeasureSpec.EXACTLY),
-            View.MeasureSpec.makeMeasureSpec(700, View.MeasureSpec.EXACTLY));
-        layout.layout(0, 0, 900, 700);
-        assertTrue(terminal.requestFocus());
-        idle();
-        RecordingImm.clear();
-    }
-
-    @After public void tearDown() {
-        try {
-            if (controller != null) controller.close();
-        } finally {
-            RecordingImm.clear();
-        }
-    }
-
-    private TerminalView terminal() {
-        TerminalView view = new TerminalView(activity, null);
-        view.setFocusableInTouchMode(true);
-        view.setTextSize(16);
-        view.setTerminalViewClient(new TermuxTerminalViewClientBase() {
-            @Override public boolean shouldEnforceCharBasedInput() { return true; }
-            @Override public boolean isTerminalViewSelected() { return !editor.hasFocus(); }
-        });
-        return view;
-    }
-
-    private String received(TerminalSession target) {
-        return TestSessions.input(target);
-    }
-
-    private void idle() { Shadows.shadowOf(Looper.getMainLooper()).idle(); }
-
+public class TerminalHoneyboardInputTest extends TerminalImeComposingFixture {
     private void monitor(InputConnection input, int token) {
         ExtractedTextRequest request = new ExtractedTextRequest();
         request.token = token;
@@ -140,6 +21,14 @@ public class TerminalHoneyboardInputTest {
         assertEquals("xx", text.text.toString());
         assertEquals(1, text.selectionStart);
         assertEquals(1, text.selectionEnd);
+    }
+
+    private void assertVirtualExtracted(int token) {
+        assertTrue(RecordingImm.extractedTokens.contains(token));
+        assertNotNull(RecordingImm.extracted);
+        assertEquals("xx", RecordingImm.extracted.text.toString());
+        assertEquals(1, RecordingImm.extracted.selectionStart);
+        assertEquals(1, RecordingImm.extracted.selectionEnd);
     }
 
     @Test public void virtualBoundariesAreMetadataAndPreserveSamsungInputFlags() {
@@ -160,7 +49,7 @@ public class TerminalHoneyboardInputTest {
         assertEquals("hello", received(session));
         idle();
         assertTrue(RecordingImm.selections.contains(terminal));
-        assertTrue(RecordingImm.extractedTokens.contains(17));
+        assertVirtualExtracted(17);
         input.setComposingText("한", 1);
         input.finishComposingText();
         assertEquals("한", received(session));
@@ -181,8 +70,7 @@ public class TerminalHoneyboardInputTest {
         assertTrue(terminal.attachSession(otherSession));
         assertTrue(terminal.hasFocus());
         idle();
-        assertEquals(1, RecordingImm.restarts.size());
-        assertSame(terminal, RecordingImm.restarts.get(0));
+        assertSingleRestart();
         assertFalse(Shadows.shadowOf(imm).isSoftInputVisible());
         assertTrue(RecordingImm.selections.isEmpty());
         assertTrue(RecordingImm.extractedTokens.isEmpty());
@@ -200,7 +88,7 @@ public class TerminalHoneyboardInputTest {
         monitor(current, 42);
         current.commitText("new target", 1);
         idle();
-        assertTrue(RecordingImm.extractedTokens.contains(42));
+        assertVirtualExtracted(42);
         assertFalse(RecordingImm.extractedTokens.contains(41));
         assertEquals("", received(session));
         assertEquals("new target", received(otherSession));
@@ -214,8 +102,7 @@ public class TerminalHoneyboardInputTest {
         terminal.attachSession(otherSession);
         terminal.attachSession(session);
         idle();
-        assertEquals(1, RecordingImm.restarts.size());
-        assertSame(terminal, RecordingImm.restarts.get(0));
+        assertSingleRestart();
         assertSame(session, terminal.getCurrentSession());
         old.closeConnection();
         assertEquals("", received(session));
@@ -253,8 +140,7 @@ public class TerminalHoneyboardInputTest {
     }
 
     @Test public void nonHoneyboardSessionNavigationRebindsOffInputToTheNewSession() {
-        Settings.Secure.putString(activity.getContentResolver(), Settings.Secure.DEFAULT_INPUT_METHOD,
-            "com.example.keyboard/.Ime");
+        setDefaultIme("com.example.keyboard/.Ime");
         controller.windowFocusChanged(true);
         InputConnection input = terminal.onCreateInputConnection(new EditorInfo());
         input.setComposingText("normal close", 1);
@@ -266,8 +152,7 @@ public class TerminalHoneyboardInputTest {
         assertTrue(terminal.attachSession(otherSession));
         assertFalse(old.commitText("stale", 1));
         idle();
-        assertEquals(1, RecordingImm.restarts.size());
-        assertSame(terminal, RecordingImm.restarts.get(0));
+        assertSingleRestart();
 
         // Supply Android's replacement callback only for the view that requested a restart.
         EditorInfo attrs = new EditorInfo();
@@ -281,8 +166,7 @@ public class TerminalHoneyboardInputTest {
     }
 
     @Test public void otherInputMethodsRetainRealEditableSelectionAndComposition() {
-        Settings.Secure.putString(activity.getContentResolver(), Settings.Secure.DEFAULT_INPUT_METHOD,
-            "com.example.keyboard/.Ime");
+        setDefaultIme("com.example.keyboard/.Ime");
         EditorInfo attrs = new EditorInfo();
         InputConnection input = terminal.onCreateInputConnection(attrs);
         assertEquals(-1, attrs.initialSelStart);
