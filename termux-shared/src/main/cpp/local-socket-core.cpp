@@ -247,15 +247,19 @@ CmdlineStatus get_process_cmdline(pid_t pid, Cmdline &result) noexcept {
         return open_errno == ENOMEM ? CmdlineStatus::OutOfMemory : CmdlineStatus::Unavailable;
     }
     const auto close_file = [](FILE *stream) noexcept { std::fclose(stream); };
-    const std::unique_ptr<FILE, decltype(close_file)> fp(file, close_file);
+    std::unique_ptr<FILE, decltype(close_file)> fp(file, close_file);
 
     Cmdline cmdline;
     std::size_t capacity = 0;
     char chunk[4096];
     for (;;) {
         const std::size_t count = fread(chunk, 1, sizeof(chunk), fp.get());
-        if (count < sizeof(chunk) && ferror(fp.get()))
-            return errno == ENOMEM ? CmdlineStatus::OutOfMemory : CmdlineStatus::Unavailable;
+        if (count < sizeof(chunk)) {
+            const int read_errno = errno;
+            if (ferror(fp.get()))
+                return read_errno == ENOMEM ? CmdlineStatus::OutOfMemory
+                                            : CmdlineStatus::Unavailable;
+        }
         if (count > max_size - cmdline.size)
             return CmdlineStatus::Unavailable;
         const std::size_t needed = cmdline.size + count;

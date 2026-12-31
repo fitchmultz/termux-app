@@ -337,9 +337,9 @@ class NativeGateTest(HostTest):
     def test_runtime_probe_rejects_a_real_compiler_without_instrumentation(
         self,
     ) -> None:
-        compiler = find_executable(None, ("cc", *CLANG_CANDIDATES))
+        compiler = find_executable(None, CLANG_CANDIDATES)
         if compiler is None:
-            self.fail("a host C compiler is required")
+            self.fail("host Clang is required")
         with self.assertRaisesRegex(SystemExit, "expected fatal uaf"):
             check_sanitizer_runtime(
                 [compiler, "-std=c23", "-O1"],
