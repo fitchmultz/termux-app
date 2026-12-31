@@ -202,4 +202,42 @@ public class KeyHandlerTest extends TestCase {
         assertKeysEquals("\033[57361u", KeyHandler.getCode(KeyEvent.KEYCODE_SYSRQ, 0, false, false, true));
 	}
 
+    public void testLegacyAltPrefixesSpecialKeysIncludingBackTab() {
+        int alt = KeyHandler.KEYMOD_ALT;
+        assertKeysEquals("\033\033", KeyHandler.getCode(KeyEvent.KEYCODE_ESCAPE, alt, false, false));
+        assertKeysEquals("\033\033", KeyHandler.getCode(KeyEvent.KEYCODE_BACK, alt, false, false));
+        assertKeysEquals("\033\r", KeyHandler.getCode(KeyEvent.KEYCODE_DPAD_CENTER, alt, false, false));
+        assertKeysEquals("\033\t", KeyHandler.getCode(KeyEvent.KEYCODE_TAB, alt, false, false));
+        assertKeysEquals("\033\033[Z", KeyHandler.getCode(KeyEvent.KEYCODE_TAB, alt | KeyHandler.KEYMOD_SHIFT, false, false));
+    }
+
+    public void testModifiedDeckpamKeypadOmitsSemicolon() {
+        assertKeysEquals("\033OM", KeyHandler.getCode(KeyEvent.KEYCODE_NUMPAD_ENTER, 0, false, true));
+        assertKeysEquals("\033O2M", KeyHandler.getCode(KeyEvent.KEYCODE_NUMPAD_ENTER, KeyHandler.KEYMOD_SHIFT, false, true));
+        assertKeysEquals("\033O3k", KeyHandler.getCode(KeyEvent.KEYCODE_NUMPAD_ADD, KeyHandler.KEYMOD_ALT, false, true));
+        assertKeysEquals("\033O5p", KeyHandler.getCode(KeyEvent.KEYCODE_NUMPAD_0,
+            KeyHandler.KEYMOD_NUM_LOCK | KeyHandler.KEYMOD_CTRL, false, true));
+        assertKeysEquals("\033O6X", KeyHandler.getCode(KeyEvent.KEYCODE_NUMPAD_EQUALS,
+            KeyHandler.KEYMOD_SHIFT | KeyHandler.KEYMOD_CTRL, false, true));
+    }
+
+    public void testLegacyModifiersIgnoreCapsLockAndSuper() {
+        int caps = KeyHandler.KEYMOD_CAPS_LOCK, superKey = KeyHandler.KEYMOD_SUPER;
+        assertKeysEquals("\033[A", KeyHandler.getCode(KeyEvent.KEYCODE_DPAD_UP, caps, false, false));
+        assertKeysEquals("\033OA", KeyHandler.getCode(KeyEvent.KEYCODE_DPAD_UP, caps, true, false));
+        assertKeysEquals("\033[A", KeyHandler.getCode(KeyEvent.KEYCODE_DPAD_UP, superKey, false, false));
+        assertKeysEquals("\033[1;2A", KeyHandler.getCode(KeyEvent.KEYCODE_DPAD_UP, caps | KeyHandler.KEYMOD_SHIFT, false, false));
+        assertKeysEquals("\033OP", KeyHandler.getCode(KeyEvent.KEYCODE_F1, caps, false, false));
+        assertKeysEquals("\033[1;5P", KeyHandler.getCode(KeyEvent.KEYCODE_F1, superKey | KeyHandler.KEYMOD_CTRL, false, false));
+        assertKeysEquals("\033[5;3~", KeyHandler.getCode(KeyEvent.KEYCODE_PAGE_UP, caps | KeyHandler.KEYMOD_ALT, false, false));
+    }
+
+    public void testNumpadPageKeysPreserveModifiersWhenNumLockIsOff() {
+        for (int key : new int[]{KeyEvent.KEYCODE_NUMPAD_3, KeyEvent.KEYCODE_NUMPAD_9}) {
+            String page = key == KeyEvent.KEYCODE_NUMPAD_3 ? "6" : "5";
+            assertKeysEquals("\033[" + page + ";2~", KeyHandler.getCode(key, KeyHandler.KEYMOD_SHIFT, false, false));
+            assertKeysEquals("\033[" + page + ";3~", KeyHandler.getCode(key, KeyHandler.KEYMOD_ALT, false, false));
+            assertKeysEquals("\033[" + page + ";5~", KeyHandler.getCode(key, KeyHandler.KEYMOD_CTRL, false, false));
+        }
+    }
 }

@@ -130,7 +130,11 @@ def main() -> int:
     check_native_sources(
         [*base, *common_cppflags],
         (core, source, harness_source),
-        (core.with_suffix(".h"), harness / "android/log.h"),
+        (
+            core.with_suffix(".h"),
+            harness / "android/log.h",
+            harness / "local-socket-test-fixture.h",
+        ),
         language="c++",
         env=asan_env,
     )

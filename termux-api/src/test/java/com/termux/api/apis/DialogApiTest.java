@@ -21,7 +21,6 @@ import android.widget.CheckBox;
 
 import com.termux.api.R;
 import com.termux.api.apis.DialogAPI.DialogActivity;
-import com.termux.api.apis.TermuxApiLifecycleTest.SyncResultReturner;
 import com.termux.api.util.ResultReturner;
 
 import org.json.JSONObject;
@@ -48,10 +47,10 @@ import static org.junit.Assert.*;
 import static org.robolectric.Shadows.shadowOf;
 
 @RunWith(RobolectricTestRunner.class)
-@Config(sdk = 37, application = Application.class, shadows = SyncResultReturner.class)
+@Config(sdk = 37, application = Application.class, shadows = CapturingResultReturner.class)
 public class DialogApiTest {
     @After public void clearResults() {
-        SyncResultReturner.reset();
+        CapturingResultReturner.reset();
     }
 
     @Test public void radioSelectionDoesNotLeakIndexIntoNextDialog() throws Exception {
@@ -92,7 +91,7 @@ public class DialogApiTest {
             controller.configurationChange(folded);
             assertSame(activity, controller.get());
             assertEquals("in progress", method.widgetView.getText().toString());
-            assertTrue(SyncResultReturner.outputs.isEmpty());
+            assertTrue(CapturingResultReturner.outputs.isEmpty());
         }
     }
 
@@ -113,10 +112,10 @@ public class DialogApiTest {
             assertNotSame(original, replacement);
             assertTrue(replacement.isFinishing());
             assertNull(input(controller));
-            assertEquals(1, SyncResultReturner.outputs.size());
+            assertEquals(1, CapturingResultReturner.outputs.size());
             assertEquals(Dialog.BUTTON_NEGATIVE, result(0).getInt("code"));
         }
-        assertEquals(1, SyncResultReturner.outputs.size());
+        assertEquals(1, CapturingResultReturner.outputs.size());
     }
 
     @Test public void recreatedSheetFinishesWithoutRestoredFragmentCallback() throws Exception {
@@ -133,7 +132,7 @@ public class DialogApiTest {
             assertNotSame(original, replacement);
             assertTrue(replacement.isFinishing());
             assertNull(replacement.getSupportFragmentManager().findFragmentByTag("BOTTOM_SHEET"));
-            assertEquals(1, SyncResultReturner.outputs.size());
+            assertEquals(1, CapturingResultReturner.outputs.size());
             assertEquals(Dialog.BUTTON_NEGATIVE, result(0).getInt("code"));
         }
     }
@@ -145,7 +144,7 @@ public class DialogApiTest {
             assertNull(ShadowSpeechRecognizer.getLatestSpeechRecognizer());
             assertTrue(result(0).getString("error").contains(Manifest.permission.RECORD_AUDIO));
         }
-        assertEquals(1, SyncResultReturner.outputs.size());
+        assertEquals(1, CapturingResultReturner.outputs.size());
     }
 
     @Test public void speechWithoutRecognitionServiceReturnsError() throws Exception {
@@ -169,7 +168,7 @@ public class DialogApiTest {
             assertTrue(controller.get().isFinishing());
             assertEquals("hello", result(0).getString("text"));
         }
-        assertEquals(1, SyncResultReturner.outputs.size());
+        assertEquals(1, CapturingResultReturner.outputs.size());
     }
 
     @Test public void speechErrorDestroysRecognizer() throws Exception {
@@ -193,7 +192,7 @@ public class DialogApiTest {
             assertTrue(recognizer.isDestroyed());
             assertEquals(Dialog.BUTTON_NEGATIVE, result(0).getInt("code"));
         }
-        assertEquals(1, SyncResultReturner.outputs.size());
+        assertEquals(1, CapturingResultReturner.outputs.size());
     }
 
     @Test public void speechActivityDestructionClosesOpenDialogAndRecognizer() {
@@ -203,7 +202,7 @@ public class DialogApiTest {
         controller.close();
         idle();
         assertTrue(recognizer.isDestroyed());
-        assertEquals(1, SyncResultReturner.outputs.size());
+        assertEquals(1, CapturingResultReturner.outputs.size());
     }
 
     @Test public void malformedCounterRangeReturnsAnErrorWithoutShowingADialog() throws Exception {
@@ -213,8 +212,8 @@ public class DialogApiTest {
                 assertNull(input(controller).getDialog());
                 assertTrue(result(0).getString("error").contains("Invalid range"));
             }
-            assertEquals(1, SyncResultReturner.outputs.size());
-            SyncResultReturner.reset();
+            assertEquals(1, CapturingResultReturner.outputs.size());
+            CapturingResultReturner.reset();
         }
     }
 
@@ -289,7 +288,7 @@ public class DialogApiTest {
             assertTrue(controller.get().isFinishing());
             assertTrue(result(0).getString("error").contains("Unknown Input Method"));
         }
-        assertEquals(1, SyncResultReturner.outputs.size());
+        assertEquals(1, CapturingResultReturner.outputs.size());
     }
 
     private static void enableSpeech() {
@@ -328,7 +327,7 @@ public class DialogApiTest {
     }
 
     private static JSONObject result(int index) throws Exception {
-        return new JSONObject(SyncResultReturner.outputs.get(index));
+        return new JSONObject(CapturingResultReturner.outputs.get(index));
     }
 
     private static void idle() {

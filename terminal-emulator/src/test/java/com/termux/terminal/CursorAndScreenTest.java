@@ -3,6 +3,8 @@ package com.termux.terminal;
 import org.junit.Assert;
 
 public class CursorAndScreenTest extends TerminalTestCase {
+    private static final String ESC = "\033";
+    private static final String CSI = "\033[";
 
 	public void testDeleteLinesKeepsStyles() {
 		int cols = 5, rows = 5;
@@ -275,4 +277,46 @@ public class CursorAndScreenTest extends TerminalTestCase {
 			.assertLinesAre("     ", "     ", "     ", " Z   ");
 	}
 
+
+    public void testChaAndHpaUseTheSameColumnOriginAndLimit() {
+        withTerminalSized(8, 3).enterString(CSI + "?69h" + CSI + "3;6s" + CSI + "?6h" + CSI + "2;1H");
+        for (String command : new String[]{"G", "`"}) {
+            enterString(CSI + "2" + command).assertCursorAt(1, 3);
+            enterString(CSI + "99" + command).assertCursorAt(1, 5);
+            enterString(CSI + command).assertCursorAt(1, 2);
+        }
+        enterString(CSI + "?6l" + CSI + "8G").assertCursorAt(0, 7);
+    }
+
+    public void testSavedCursorRestoresPendingWrapAndCombiningPosition() {
+        withTerminalSized(3, 3).enterString("abc" + ESC + "7" + CSI + "3;2H" + ESC + "8\u0301d")
+            .assertLinesAre("abc\u0301", "d  ", "   ").assertCursorAt(1, 1);
+        withTerminalSized(3, 2).enterString(CSI + "?7l" + "abc" + ESC + "7\r" + ESC + "8\u0301")
+            .assertLinesAre("abc\u0301", "   ").assertCursorAt(0, 2);
+    }
+
+    public void testCarriageReturnFromLeftOfMarginDoesNotMoveRight() {
+        withTerminalSized(10, 4).enterString(CSI + "?69h" + CSI + "4;8s" + CSI + "2;2H\r")
+            .assertCursorAt(1, 0);
+        enterString(CSI + "2;5H\r").assertCursorAt(1, 3);
+        enterString(CSI + "?6h" + CSI + "2;2H" + CSI + "2G\r").assertCursorAt(1, 3);
+    }
+
+    public void testTabCannotLandPastRightMargin() {
+        withTerminalSized(20, 3).enterString(CSI + "?69h" + CSI + "2;8s" + CSI + "1;2H\t")
+            .assertCursorAt(0, 7);
+        enterString(CSI + "1;2H" + CSI + "2I").assertCursorAt(0, 7);
+    }
+
+    public void testForwardTabBeyondRightMarginUsesScreenWidth() {
+        withTerminalSized(20, 3).enterString(CSI + "?69h" + CSI + "2;8s");
+        enterString(CSI + "9G\t").assertCursorAt(0, 16);
+        enterString(CSI + "10G" + CSI + "I").assertCursorAt(0, 16);
+        enterString("\t").assertCursorAt(0, 19);
+        enterString(CSI + "10G" + CSI + "2I").assertCursorAt(0, 19);
+    }
+
+    public void testTab() {
+        withTerminalSized(11, 2).enterString("01234567890\r\tXX").assertLinesAre("01234567XX0", "           ");
+    }
 }

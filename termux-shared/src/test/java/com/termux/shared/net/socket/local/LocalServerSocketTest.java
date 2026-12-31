@@ -8,6 +8,7 @@ import com.termux.shared.jni.models.JniResult;
 import com.termux.shared.shell.am.AmSocketServer;
 
 import org.junit.Before;
+import org.junit.After;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
@@ -22,6 +23,7 @@ import java.nio.file.Path;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
@@ -37,7 +39,7 @@ public class LocalServerSocketTest {
     private Thread reporter;
 
     @Before public void setUp() {
-        NativeSocket.closeCalls = 0;
+        NativeSocket.closeCalls.set(0);
         config = new LocalSocketRunConfig("test", "\0test", new AmSocketServer.AmSocketServerClient() {
             @Override protected String getLogTag() { return "test"; }
 
@@ -54,6 +56,15 @@ public class LocalServerSocketTest {
             }
         });
         config.setFD(21);
+    }
+
+    @After public void resetNativeState() {
+        NativeSocket.accept = null;
+        NativeSocket.inFlight = null;
+        NativeSocket.releaseRead = null;
+        NativeSocket.releaseSend = null;
+        NativeSocket.shutdownFD = -1;
+        NativeSocket.closeCalls.set(0);
     }
 
     @Test public void rejects108ByteSocketPathBeforeCreatingParents() throws Exception {
@@ -87,18 +98,18 @@ public class LocalServerSocketTest {
             client.close();
             assertEquals(-1, client.getFD());
             assertEquals(42, NativeSocket.shutdownFD);
-            assertEquals(0, NativeSocket.closeCalls);
+            assertEquals(0, NativeSocket.closeCalls.get());
             NativeSocket.releaseRead.complete(null);
             assertNull(read.get(5, TimeUnit.SECONDS));
             client.close();
-            assertEquals(0, NativeSocket.closeCalls);
+            assertEquals(0, NativeSocket.closeCalls.get());
             assertNotNull(client.read(new byte[1], new LocalClientSocket.MutableInt(0)));
         } finally {
             NativeSocket.releaseRead.complete(null);
             NativeSocket.releaseSend.complete(null);
         }
         assertNull(send.get(5, TimeUnit.SECONDS));
-        assertEquals(1, NativeSocket.closeCalls);
+        assertEquals(1, NativeSocket.closeCalls.get());
     }
 
     @Test public void exhaustionBacksOffAndReportsOnceOnListenerUntilClosed() {
@@ -124,7 +135,7 @@ public class LocalServerSocketTest {
         };
         assertNull(manager.getServerSocket().accept());
         assertEquals(0, reports);
-        assertEquals(1, NativeSocket.closeCalls);
+        assertEquals(1, NativeSocket.closeCalls.get());
     }
 
     @Test public void failedDispatchClosesClientExactlyOnce() {
@@ -136,7 +147,7 @@ public class LocalServerSocketTest {
         LocalClientSocket client = new Client(manager);
         assertThrows(OutOfMemoryError.class, () -> manager.onClientAccepted(client));
         assertEquals(-1, client.getFD());
-        assertEquals(1, NativeSocket.closeCalls);
+        assertEquals(1, NativeSocket.closeCalls.get());
     }
 
     @Test public void throwingAmHandlerReleasesClientBeforeUncaughtCallback() throws Exception {
@@ -146,7 +157,7 @@ public class LocalServerSocketTest {
         assertTrue(failed.await(5, TimeUnit.SECONDS));
         assertEquals("read failed", uncaught.get().getMessage());
         assertEquals(-1, client.getFD());
-        assertEquals(1, NativeSocket.closeCalls);
+        assertEquals(1, NativeSocket.closeCalls.get());
     }
 
     private static class Client extends LocalClientSocket {
@@ -167,7 +178,7 @@ public class LocalServerSocketTest {
     @Implements(value = LocalSocketManager.class, isInAndroidSdk = false)
     public static class NativeSocket {
         static Supplier<JniResult> accept;
-        static volatile int closeCalls;
+        static final AtomicInteger closeCalls = new AtomicInteger();
         static int shutdownFD;
         static CountDownLatch inFlight;
         static CompletableFuture<Void> releaseRead, releaseSend;
@@ -196,7 +207,7 @@ public class LocalServerSocketTest {
         }
 
         @Implementation protected static JniResult closeSocketNative(String title, int fd) {
-            if (fd == 42) closeCalls++;
+            if (fd == 42) closeCalls.incrementAndGet();
             return new JniResult(0, 0, null);
         }
     }

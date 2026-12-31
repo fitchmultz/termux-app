@@ -35,13 +35,6 @@ android {
         targetCompatibility = JavaVersion.VERSION_25
     }
 
-    testOptions {
-        unitTests.all {
-            // Silence JDK 25 restricted-method warnings from Robolectric native runtime loading.
-            jvmArgs("--enable-native-access=ALL-UNNAMED")
-        }
-    }
-
     externalNativeBuild {
         ndkBuild {
             path = file('src/main/cpp/Android.mk')

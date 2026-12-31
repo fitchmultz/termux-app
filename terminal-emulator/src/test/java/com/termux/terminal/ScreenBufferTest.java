@@ -110,4 +110,55 @@ public class ScreenBufferTest extends TerminalTestCase {
 			assertEquals('E', screen.mLines[screen.externalToInternalRow(4)].mText[0]);
 		}
 	}
+
+    public void testSelectedTextPreservesWideGlyphWhenEndingOnBaseColumn() {
+        TerminalBuffer buffer = new TerminalBuffer(8, 2, 2);
+        buffer.setChar(0, 0, 'a', TextStyle.NORMAL);
+        buffer.setChar(1, 0, '漢', TextStyle.NORMAL);
+        buffer.setChar(3, 0, 'b', TextStyle.NORMAL);
+        assertEquals("a漢", buffer.getSelectedText(0, 0, 1, 0));
+        assertEquals("漢", buffer.getSelectedText(1, 0, 1, 0));
+        assertEquals("a漢", buffer.getSelectedText(0, 0, 2, 0));
+        assertEquals("a漢b", buffer.getSelectedText(0, 0, 3, 0));
+        assertEquals("", buffer.getSelectedText(2, 0, 1, 0));
+
+        TerminalBuffer emojiBuffer = new TerminalBuffer(8, 2, 2);
+        emojiBuffer.setChar(0, 0, 'a', TextStyle.NORMAL);
+        emojiBuffer.setChar(1, 0, 0x1F680, TextStyle.NORMAL);
+        emojiBuffer.setChar(3, 0, 'b', TextStyle.NORMAL);
+        assertEquals("a🚀", emojiBuffer.getSelectedText(0, 0, 1, 0));
+
+        TerminalBuffer combiningBuffer = new TerminalBuffer(8, 2, 2);
+        combiningBuffer.setChar(0, 0, 'a', TextStyle.NORMAL);
+        combiningBuffer.setChar(1, 0, '漢', TextStyle.NORMAL);
+        combiningBuffer.setChar(2, 0, 0x0301, TextStyle.NORMAL);
+        combiningBuffer.setChar(3, 0, 'b', TextStyle.NORMAL);
+        assertEquals("a漢\u0301", combiningBuffer.getSelectedText(0, 0, 1, 0));
+    }
+
+    public void testBlockSetAndFillTileWideCharsAndBlankOddTrailingCell() {
+        long style = TextStyle.encode(2, 4, TextStyle.CHARACTER_ATTRIBUTE_BOLD);
+        TerminalBuffer buffer = new TerminalBuffer(5, 2, 2);
+        for (int col = 0; col < 5; col++) {
+            buffer.setChar(col, 0, 'a' + col, TextStyle.NORMAL);
+            buffer.setChar(col, 1, 'f' + col, TextStyle.NORMAL);
+        }
+
+        buffer.blockSet(0, 0, 5, 1, '漢', style);
+        TerminalRow row0 = buffer.getRowIfAllocated(buffer.externalToInternalRow(0));
+        assertEquals("漢漢 ", new String(row0.mText, 0, row0.getSpaceUsed()));
+        for (int col = 0; col < 5; col++) assertEquals(style, row0.getStyle(col));
+
+        buffer.blockSet(1, 1, 3, 1, 0x1F680, style);
+        TerminalRow row1 = buffer.getRowIfAllocated(buffer.externalToInternalRow(1));
+        assertEquals("f🚀 j", new String(row1.mText, 0, row1.getSpaceUsed()));
+        assertEquals(TextStyle.NORMAL, row1.getStyle(0));
+        assertEquals(style, row1.getStyle(1));
+        assertEquals(style, row1.getStyle(2));
+        assertEquals(style, row1.getStyle(3));
+        assertEquals(TextStyle.NORMAL, row1.getStyle(4));
+
+        buffer.blockSet(2, 1, 1, 1, '漢', style);
+        assertEquals("f   j", new String(row1.mText, 0, row1.getSpaceUsed()));
+    }
 }

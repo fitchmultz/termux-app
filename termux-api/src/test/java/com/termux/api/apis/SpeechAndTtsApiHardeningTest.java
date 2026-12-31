@@ -19,6 +19,7 @@ import android.speech.tts.UtteranceProgressListener;
 import com.termux.api.apis.TextToSpeechAPI.TextToSpeechService.Utterances;
 import com.termux.api.util.ResultReturner;
 
+import org.json.JSONArray;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
@@ -56,7 +57,7 @@ public class SpeechAndTtsApiHardeningTest {
 
     @Before public void resetTransportAndEngine() {
         Output.stdout = null;
-        Output.writerCheckError = false;
+        Output.writerClosed = false;
         TtsEngine.shutdowns = 0;
     }
 
@@ -157,9 +158,11 @@ public class SpeechAndTtsApiHardeningTest {
         var controller = Robolectric.buildService(TextToSpeechAPI.TextToSpeechService.class).create();
         try {
             String out = speak(controller.get(), new Intent().putExtra("engine", "LIST_AVAILABLE"));
-            assertFalse("LIST_AVAILABLE must not close PrintWriter before out.println()", Output.writerCheckError);
-            assertTrue("Expected JSON array with trailing newline, got: " + out,
-                out.contains("\"name\": \"com.test.tts\"") && out.endsWith("\n"));
+            assertFalse("The result writer belongs to the transport", Output.writerClosed);
+            JSONArray engines = new JSONArray(out);
+            assertEquals(1, engines.length());
+            assertEquals("com.test.tts", engines.getJSONObject(0).getString("name"));
+            assertTrue(engines.getJSONObject(0).getBoolean("default"));
         } finally {
             controller.destroy();
         }
@@ -264,7 +267,7 @@ public class SpeechAndTtsApiHardeningTest {
     @Implements(value = ResultReturner.class, isInAndroidSdk = false)
     public static class Output {
         static String stdout;
-        static boolean writerCheckError;
+        static boolean writerClosed;
 
         @Implementation protected static void returnData(BroadcastReceiver receiver, Context context, Intent intent,
                 ResultReturner.ResultWriter writer, Runnable onFinished) throws Exception {
@@ -272,11 +275,14 @@ public class SpeechAndTtsApiHardeningTest {
                 String text = intent.getStringExtra("text");
                 input.setInput(new ByteArrayInputStream((text == null ? "" : text).getBytes(StandardCharsets.UTF_8)));
             }
-            StringWriter output = new StringWriter();
+            StringWriter output = new StringWriter() {
+                @Override public void close() {
+                    writerClosed = true;
+                }
+            };
             PrintWriter pw = new PrintWriter(output);
             writer.writeResult(pw);
             pw.flush();
-            writerCheckError = pw.checkError();
             stdout = output.toString();
             if (onFinished != null) onFinished.run();
         }

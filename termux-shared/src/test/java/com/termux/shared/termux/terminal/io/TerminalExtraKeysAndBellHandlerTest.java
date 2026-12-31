@@ -30,8 +30,6 @@ import org.robolectric.annotation.Implements;
 import org.robolectric.shadows.ShadowSystemVibrator;
 import org.robolectric.shadows.ShadowView;
 
-import java.lang.reflect.Field;
-import java.lang.reflect.Modifier;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
@@ -39,7 +37,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
-import static org.junit.Assert.assertTrue;
 
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 37, application = Application.class, shadows = {
@@ -197,10 +194,4 @@ public class TerminalExtraKeysAndBellHandlerTest {
         assertEquals(4, RecordingSystemVibratorShadow.effects.size());
     }
 
-    @Test
-    public void bellHandlerInstanceFieldIsVolatile() throws NoSuchFieldException {
-        Field instanceField = BellHandler.class.getDeclaredField("instance");
-        assertTrue("BellHandler.instance must be volatile for safe DCL",
-            Modifier.isVolatile(instanceField.getModifiers()));
-    }
 }

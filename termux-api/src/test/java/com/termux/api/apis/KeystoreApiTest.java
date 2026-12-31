@@ -57,6 +57,7 @@ public class KeystoreApiTest {
     private static final String FAILING_ALGORITHM = "FailingSignature";
     private static final String ALIAS = "signing-key";
     private static KeyPair keyPair;
+    private final Provider provider = new TestProvider();
 
     @Rule public final TemporaryFolder files = new TemporaryFolder();
 
@@ -66,11 +67,13 @@ public class KeystoreApiTest {
             generator.initialize(2048);
             keyPair = generator.generateKeyPair();
         }
-        assertTrue(Security.addProvider(new TestProvider()) > 0);
+        assertTrue(Security.addProvider(provider) > 0);
     }
 
     @After public void removeInMemoryKeystore() {
-        Security.removeProvider("AndroidKeyStore");
+        if (Security.getProvider(provider.getName()) == provider) {
+            Security.removeProvider(provider.getName());
+        }
         CliResult.input = InputStream.nullInputStream();
         CliResult.output = null;
     }

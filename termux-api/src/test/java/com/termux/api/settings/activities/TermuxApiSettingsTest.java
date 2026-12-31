@@ -11,6 +11,7 @@ import androidx.preference.Preference;
 
 import com.termux.api.R;
 import com.termux.api.settings.fragments.termux_api_app.TermuxAPIPreferencesFragment;
+import com.termux.api.settings.fragments.termux_api_app.debugging.DebuggingPreferencesFragment;
 import com.termux.shared.models.ReportInfo;
 
 import org.junit.Test;
@@ -165,21 +166,17 @@ public class TermuxApiSettingsTest {
         assertEquals("Destroyed fragment must not start ReportActivity", 0, fragment.reportStartCount.get());
     }
 
-    // R13-19: Dead TermuxAPIPreferencesDataStore is removed and fragment inflates without leaking Activity context
     @Test
-    public void r13_19_termuxApiPreferencesFragmentRemovesDeadDataStore() {
-        assertThrows(ClassNotFoundException.class, () ->
-            Class.forName("com.termux.api.settings.fragments.termux_api_app.TermuxAPIPreferencesDataStore"));
-
-        var controller = Robolectric.buildActivity(TestHostActivity.class).setup();
-        TermuxAPIPreferencesFragment fragment = new TermuxAPIPreferencesFragment();
-        controller.get().getSupportFragmentManager()
-            .beginTransaction()
-            .replace(R.id.settings, fragment)
-            .commitNow();
-
-        assertNull("TermuxAPIPreferencesFragment must not install a dead custom PreferenceDataStore",
-            fragment.getPreferenceManager().getPreferenceDataStore());
-        controller.destroy();
+    public void apiPreferencesOffersDebuggingSettings() {
+        try (var controller = Robolectric.buildActivity(TestHostActivity.class).setup()) {
+            var fragment = new TermuxAPIPreferencesFragment();
+            controller.get().getSupportFragmentManager()
+                .beginTransaction()
+                .replace(R.id.settings, fragment)
+                .commitNow();
+            Preference screen = fragment.getPreferenceScreen().getPreference(0);
+            assertTrue(screen.isVisible());
+            assertEquals(DebuggingPreferencesFragment.class.getName(), screen.getFragment());
+        }
     }
 }

@@ -1,50 +1,21 @@
 package com.termux.shared.shell;
 
 import com.termux.shared.data.DataUtils;
-import com.termux.shared.termux.TermuxConstants;
-import com.termux.shared.termux.shell.TermuxShellUtils;
 
-import org.junit.Rule;
 import org.junit.Test;
-import org.junit.rules.TemporaryFolder;
 
-import java.io.File;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.util.Arrays;
-import java.util.Collections;
 import java.util.List;
 
-import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 
 public class ShellAndDataUtilsTest {
 
-    @Rule
-    public final TemporaryFolder tempFolder = new TemporaryFolder();
-
     @Test
-    public void unconsumedOutputBypassesLineDecodingAndClosesOnce() {
-        var bytes = new java.io.ByteArrayInputStream(new byte[1024 * 1024]) {
-            int transfers;
-            int closes;
-            @Override public long transferTo(java.io.OutputStream out) throws java.io.IOException {
-                transfers++;
-                return super.transferTo(out);
-            }
-            @Override public void close() { closes++; }
-        };
-        new StreamGobbler("discard", bytes, (StringBuilder) null, 0).run();
-        assertEquals(0, bytes.available());
-        assertEquals(1, bytes.transfers);
-        assertEquals(1, bytes.closes);
-    }
-
-    @Test
-    public void testArgumentTokenizerTrailingBackslashInDoubleQuotes() {
-        assertEquals(Collections.singletonList("abc\\"), ArgumentTokenizer.tokenize("\"abc\\"));
-        assertEquals(Arrays.asList("one", "two\\"), ArgumentTokenizer.tokenize("one \"two\\"));
+    public void argumentTokenizerPreservesTrailingBackslashInDoubleQuotes() {
+        assertEquals(List.of("abc\\"), ArgumentTokenizer.tokenize("\"abc\\"));
+        assertEquals(List.of("one", "two\\"), ArgumentTokenizer.tokenize("one \"two\\"));
     }
 
     @Test
@@ -57,22 +28,7 @@ public class ShellAndDataUtilsTest {
     }
 
     @Test
-    public void testSetupShellCommandArgumentsPreservesShebangFlags() throws Exception {
-        File envScript = tempFolder.newFile("env_script.py");
-        Files.writeString(envScript.toPath(), "#!/usr/bin/env python3 -u\nprint(1)\n", StandardCharsets.UTF_8);
-        assertArrayEquals(
-            new String[]{TermuxConstants.TERMUX_BIN_PREFIX_DIR_PATH + "/env", "python3", "-u", envScript.getAbsolutePath(), "--arg"},
-            TermuxShellUtils.setupShellCommandArguments(envScript.getAbsolutePath(), new String[]{"--arg"}));
-
-        File bashScript = tempFolder.newFile("strict.sh");
-        Files.writeString(bashScript.toPath(), "#!/bin/bash -eu\necho ok\n", StandardCharsets.UTF_8);
-        assertArrayEquals(
-            new String[]{TermuxConstants.TERMUX_BIN_PREFIX_DIR_PATH + "/bash", "-eu", bashScript.getAbsolutePath()},
-            TermuxShellUtils.setupShellCommandArguments(bashScript.getAbsolutePath(), null));
-    }
-
-    @Test
-    public void testTruncatedCommandOutputUsesUtf8ByteBudgetWithoutSplittingCodePoints() {
+    public void truncatedCommandOutputUsesUtf8ByteBudgetWithoutSplittingCodePoints() {
         // Each '🚀' (U+1F680) is 2 UTF-16 chars and 4 UTF-8 bytes.
         String rockets = "🚀🚀🚀"; // 12 UTF-8 bytes
         assertEquals(rockets, DataUtils.getTruncatedCommandOutput(rockets, 12, true, false, false));

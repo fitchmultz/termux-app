@@ -246,4 +246,93 @@ public class ResizeTest extends TerminalTestCase {
 		resize(5, rows).assertLinesAre("ＱＲ ", "     ", "     ", "     ");
 	}
 
+
+    public void testReflowRepairsUnpairedLowSurrogatesInSimpleRows() {
+        withTerminalSized(5, 2).enterString("abcd");
+        TerminalBuffer screen = mTerminal.getScreen();
+        TerminalRow source = screen.allocateFullLineIfNecessary(screen.externalToInternalRow(0));
+        assertFalse(source.hasNonSimpleChars());
+        source.mText[0] = '\uDC00';
+        source.mText[3] = '\uDFFF';
+        resize(6, 2).assertLinesAre("\uFFFDbc\uFFFD  ", "      ");
+    }
+
+    public void testReflowDoesNotWrapUnstyledCursorPaddingOrEvictVisibleRows() {
+        TerminalBuffer buffer = new TerminalBuffer(10, 10, 3);
+        for (int i = 0; i < 3; i++) buffer.setChar(i, 0, 'A', TextStyle.NORMAL);
+        for (int i = 0; i < 3; i++) buffer.setChar(i, 1, 'B', TextStyle.NORMAL);
+        buffer.setChar(0, 2, 'C', TextStyle.NORMAL);
+        buffer.setChar(1, 2, 'C', TextStyle.NORMAL);
+        int[] cursor = {9, 2};
+        buffer.resize(3, 3, 10, cursor, TextStyle.NORMAL, false);
+        assertEquals("AAA\nBBB\nCC", buffer.getSelectedText(0, 0, 2, 2));
+        assertFalse(buffer.getLineWrap(0));
+        assertFalse(buffer.getLineWrap(1));
+        assertFalse(buffer.getLineWrap(2));
+        assertEquals(2, cursor[0]);
+        assertEquals(2, cursor[1]);
+
+        TerminalBuffer blankCursorRow = new TerminalBuffer(10, 10, 3);
+        for (int i = 0; i < 3; i++) blankCursorRow.setChar(i, 0, 'A', TextStyle.NORMAL);
+        for (int i = 0; i < 3; i++) blankCursorRow.setChar(i, 1, 'B', TextStyle.NORMAL);
+        int[] blankCursor = {9, 2};
+        blankCursorRow.resize(3, 3, 10, blankCursor, TextStyle.NORMAL, false);
+        assertEquals("AAA\nBBB\n", blankCursorRow.getSelectedText(0, 0, 2, 2));
+        assertFalse(blankCursorRow.getLineWrap(2));
+        assertEquals(2, blankCursor[0]);
+        assertEquals(2, blankCursor[1]);
+
+        TerminalBuffer fullRowWithPaddingCursor = new TerminalBuffer(10, 10, 3);
+        for (int i = 0; i < 3; i++) fullRowWithPaddingCursor.setChar(i, 0, 'A', TextStyle.NORMAL);
+        for (int i = 0; i < 3; i++) fullRowWithPaddingCursor.setChar(i, 1, 'B', TextStyle.NORMAL);
+        for (int i = 0; i < 3; i++) fullRowWithPaddingCursor.setChar(i, 2, 'C', TextStyle.NORMAL);
+        int[] fullCursor = {9, 2};
+        fullRowWithPaddingCursor.resize(3, 3, 10, fullCursor, TextStyle.NORMAL, false);
+        assertEquals("AAA\nBBB\nCCC", fullRowWithPaddingCursor.getSelectedText(0, 0, 2, 2));
+        assertFalse(fullRowWithPaddingCursor.getLineWrap(2));
+        assertEquals(2, fullCursor[0]);
+        assertEquals(2, fullCursor[1]);
+    }
+
+    public void testReflowWideGlyphIntoSingleColumnReplacesInsteadOfThrowing() {
+        long wideStyle = TextStyle.encode(3, 5, TextStyle.CHARACTER_ATTRIBUTE_UNDERLINE);
+        for (int initialCursorCol : new int[]{1, 2}) {
+            TerminalBuffer buffer = new TerminalBuffer(4, 6, 4);
+            buffer.setChar(0, 0, 'a', TextStyle.NORMAL);
+            buffer.setChar(1, 0, '漢', wideStyle, 42);
+            buffer.setChar(3, 0, 'b', TextStyle.NORMAL);
+            int[] cursor = {initialCursorCol, 0};
+
+            buffer.resize(1, 4, 6, cursor, TextStyle.NORMAL, false);
+            assertEquals("a", buffer.getSelectedText(0, 0, 0, 0));
+            assertEquals("\uFFFD", buffer.getSelectedText(0, 1, 0, 1));
+            assertEquals("b", buffer.getSelectedText(0, 2, 0, 2));
+            assertTrue(buffer.getLineWrap(0));
+            assertTrue(buffer.getLineWrap(1));
+            assertFalse(buffer.getLineWrap(2));
+            assertEquals(wideStyle, buffer.getStyleAt(1, 0));
+            assertEquals(42, buffer.getRowIfAllocated(buffer.externalToInternalRow(1)).getHyperlink(0));
+            assertEquals(0, cursor[0]);
+            assertEquals(1, cursor[1]);
+        }
+    }
+
+    public void testResizeClampsCursorAxesIndependently() {
+        TerminalBuffer fastBuffer = new TerminalBuffer(8, 10, 4);
+        for (int row = 0; row < 4; row++) fastBuffer.setChar(0, row, 'A' + row, TextStyle.NORMAL);
+        int[] fastCursor = {5, 0};
+        fastBuffer.resize(8, 2, 10, fastCursor, TextStyle.NORMAL, false);
+        assertEquals(5, fastCursor[0]);
+        assertEquals(0, fastCursor[1]);
+
+        TerminalBuffer reflowBuffer = new TerminalBuffer(8, 10, 2);
+        for (int col = 0; col < 6; col++) {
+            reflowBuffer.setChar(col, 0, '1' + col, TextStyle.NORMAL);
+            reflowBuffer.setChar(col, 1, 'a' + col, TextStyle.NORMAL);
+        }
+        int[] reflowCursor = {4, 0};
+        reflowBuffer.resize(3, 2, 10, reflowCursor, TextStyle.NORMAL, false);
+        assertEquals(1, reflowCursor[0]);
+        assertEquals(0, reflowCursor[1]);
+    }
 }

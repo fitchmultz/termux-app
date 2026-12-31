@@ -65,4 +65,14 @@ public class TextStyleTest extends TestCase {
         } catch (IllegalArgumentException expected) {}
     }
 
+
+    public void testDecodeEffectMasksOutTrueColorBits() {
+        int fg = 0xFF123456;
+        int bg = 0xFF654321;
+        assertEquals(0, TextStyle.decodeEffect(TextStyle.encode(fg, 0, 0)));
+        assertEquals(0, TextStyle.decodeEffect(TextStyle.encode(0, bg, 0)));
+        assertEquals(0, TextStyle.decodeEffect(TextStyle.encode(fg, bg, 0)));
+        int fx = TextStyle.CHARACTER_ATTRIBUTE_BOLD | TextStyle.CHARACTER_ATTRIBUTE_UNDERLINE | TextStyle.CHARACTER_ATTRIBUTE_DIM;
+        assertEquals(fx, TextStyle.decodeEffect(TextStyle.encode(fg, bg, fx)));
+    }
 }

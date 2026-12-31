@@ -30,6 +30,7 @@ import org.robolectric.util.ReflectionHelpers;
 
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
 
 @RunWith(RobolectricTestRunner.class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -96,5 +97,23 @@ public abstract class KeyboardNavigationFixture {
 
     String input(TerminalSession session) {
         return TestSessions.input(session);
+    }
+
+    void withProperty(TermuxActivity activity, String key, Object value, Runnable body) {
+        Object properties = ReflectionHelpers.getField(activity.getProperties(), "mSharedProperties");
+        Map<String, Object> values = ReflectionHelpers.getField(properties, "mMap");
+        Object previous = values.put(key, value);
+        try {
+            body.run();
+        } finally {
+            if (previous == null) values.remove(key); else values.put(key, previous);
+        }
+    }
+
+    void openPairedPanes(TermuxActivity activity, TerminalSession first) {
+        View root = activity.findViewById(com.termux.R.id.activity_termux_root_view);
+        TestActivities.size(root, 900, 650);
+        activity.getTerminalPanes().openBeside(first);
+        TestActivities.size(root, 900, 650);
     }
 }

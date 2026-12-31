@@ -6,6 +6,7 @@ package com.termux.terminal;
  * "DECSTBM moves the cursor to column 1, line 1 of the page" (http://www.vt100.net/docs/vt510-rm/DECSTBM).
  */
 public class ScrollRegionTest extends TerminalTestCase {
+    private static final String CSI = "\033[";
 
 	public void testScrollRegionTop() {
 		withTerminalSized(3, 4).enterString("111222333444").assertLinesAre("111", "222", "333", "444");
@@ -195,4 +196,38 @@ public class ScrollRegionTest extends TerminalTestCase {
 		}
 	}
 
+
+    public void testInvalidVerticalMarginsLeaveRegionAndCursorUntouched() {
+        withTerminalSized(6, 5).enterString(CSI + "2;4r" + CSI + "?6h" + CSI + "2;3H");
+        for (String bounds : new String[]{"3;3", "4;3", "6;99", "5;99"}) {
+            enterString(CSI + bounds + "r").assertCursorAt(2, 2);
+            enterString(CSI + "99;3H").assertCursorAt(3, 2);
+            enterString(CSI + "H").assertCursorAt(1, 0);
+            enterString(CSI + "2;3H");
+        }
+        enterString(CSI + "3;99r").assertCursorAt(2, 0);
+        enterString(CSI + "99;3H").assertCursorAt(4, 2);
+    }
+
+    public void testZeroTopMarginDefaultsToFirstRowAndHomesCursor() {
+        withTerminalSized(6, 5).enterString(CSI + "?6h" + CSI + "2;4r").assertCursorAt(1, 0);
+        enterString(CSI + "2;3H" + CSI + "0;4r").assertCursorAt(0, 0);
+        enterString(CSI + "99;3H").assertCursorAt(3, 2);
+        enterString(CSI + "2;4r" + CSI + "2;3H" + CSI + "0r").assertCursorAt(0, 0);
+        enterString(CSI + "99;3H").assertCursorAt(4, 2);
+    }
+
+    public void testOneColumnMarginRequestLeavesExistingMarginsAndCursor() {
+        withTerminalSized(8, 3).enterString(CSI + "?69h" + CSI + "2;5s" + CSI + "?6h" + CSI + "2;2H");
+        enterString(CSI + "4;4s").assertCursorAt(1, 2);
+        enterString(CSI + "2;99H").assertCursorAt(1, 4);
+        enterString(CSI + "4;5s").assertCursorAt(0, 3);
+        enterString(CSI + "2;99H").assertCursorAt(1, 4);
+    }
+
+    public void testOriginModeSetAndResetHomeTheCursor() {
+        withTerminalSized(10, 6).enterString(CSI + "2;5r" + CSI + "?69h" + CSI + "4;8s" + CSI + "4;7H");
+        enterString(CSI + "?6h").assertCursorAt(1, 3);
+        enterString(CSI + "2;2H" + CSI + "?6l").assertCursorAt(0, 0);
+    }
 }

@@ -3,10 +3,10 @@ package android.os;
 import java.util.Comparator;
 import java.util.PriorityQueue;
 
-/** Stand-in for the Android SDK stub: tests advance the main queue's virtual clock explicitly. */
+/** Each runner thread has a test main queue whose virtual clock advances explicitly. */
 public final class Looper {
-    private static final Looper MAIN = new Looper();
-    private static final Thread MAIN_THREAD = Thread.currentThread();
+    private static final ThreadLocal<Looper> MAIN = new ThreadLocal<>();
+    private final Thread owner = Thread.currentThread();
     private final PriorityQueue<PendingMessage> queue = new PriorityQueue<>(
         Comparator.comparingLong(PendingMessage::due).thenComparingLong(PendingMessage::sequence));
     private long now;
@@ -15,11 +15,20 @@ public final class Looper {
     private Looper() {}
 
     public static Looper getMainLooper() {
-        return MAIN;
+        Looper looper = MAIN.get();
+        if (looper == null) {
+            looper = new Looper();
+            MAIN.set(looper);
+        }
+        return looper;
     }
 
     public static Looper myLooper() {
-        return Thread.currentThread() == MAIN_THREAD ? MAIN : null;
+        return MAIN.get();
+    }
+
+    public static void clearTestLooper() {
+        MAIN.remove();
     }
 
     synchronized void enqueue(Handler target, Message message, long delayMillis) {
@@ -31,7 +40,7 @@ public final class Looper {
     }
 
     public void advanceTimeBy(long millis) {
-        if (Thread.currentThread() != MAIN_THREAD) throw new IllegalStateException("Not on the test main thread");
+        if (Thread.currentThread() != owner) throw new IllegalStateException("Not on the test main thread");
         if (millis < 0) throw new IllegalArgumentException("Time cannot move backwards");
         long end = now + millis;
         while (true) {

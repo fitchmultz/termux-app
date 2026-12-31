@@ -1,6 +1,7 @@
 package com.termux.terminal;
 
 public class RectangularAreasTest extends TerminalTestCase {
+    private static final String CSI = "\033[";
 
 	/** http://www.vt100.net/docs/vt510-rm/DECFRA */
 	public void testFillRectangularArea() {
@@ -122,4 +123,12 @@ public class RectangularAreasTest extends TerminalTestCase {
 		assertEffectAttributesSet(effectLine(b, u, 0), effectLine(bu, bu, 0), effectLine(0, 0, 0));
 	}
 
+
+    public void testSelectiveEraseUsesWholeRowsAwayFromCursor() {
+        String content = "abc" + CSI + "1\"qP" + CSI + "0\"q\r\nABCD\r\n"
+            + CSI + "1\"qQ" + CSI + "0\"q234" + CSI + "2;2H";
+        withTerminalSized(4, 3).enterString(content + CSI + "?0J").assertLinesAre("abcP", "A   ", "Q   ");
+        withTerminalSized(4, 3).enterString(content + CSI + "?1J").assertLinesAre("   P", "  CD", "Q234");
+        withTerminalSized(4, 3).enterString(content + CSI + "?1K").assertLinesAre("abcP", "  CD", "Q234");
+    }
 }

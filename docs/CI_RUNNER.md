@@ -13,6 +13,12 @@ The container toolchain pins Python `3.15.3` (matching `.python-version`), Clang
 - **Bootstrap & Companion gates:** `bootstrap_validation.yml` pre-restores snapshot inputs and verifies offline, negative, and two-generation bootstrap reproducibility; `termux_api_companion.yml` tests and builds the in-tree [Termux:API companion](TERMUX_API_COMPANION.md) automatically on PRs/pushes, with optional isolated signing on `main` when manually dispatched with `sign_companion=true`.
 - **Isolated signing:** Signer jobs run on separate VMs in `termux-fold-signing`. They check out the workflow commit without persisting credentials, run no Gradle build, and clean up temporary key material on exit.
 
+### JVM test workers
+
+Gradle distributes test classes across separate JVMs for `:app`, `:termux-api`, `:termux-shared`, and `:terminal-view` inside the existing jobs. Each module uses up to two workers by default, or one if fewer than four processors are available. Set `-PfoldTestForks=1` to use one test worker per module when debugging. Gradle's worker limit still applies across modules. The fast, pure-JVM `:terminal-emulator` suite uses one worker.
+
+Tests run sequentially inside each worker. Give each test its own writable files with `TemporaryFolder` or `Files.createTempDirectory`, and restore any JVM-wide state in teardown so classes can safely share a worker.
+
 ## Creating a signed update
 
 `signed_release.yml` requires an **annotated tag on the workflow commit**. Dispatch from `main` while it still points at the qualified revision. When `verify_reproducibility=false` (default) and a successful `run_tests.yml` run on `main` matches the exact tagged commit, it verifies the unsigned APK's GitHub build-provenance attestation (`gh attestation verify --signer-workflow fitchmultz/termux-app/.github/workflows/run_tests.yml --signer-digest <commit> --source-ref refs/heads/main --source-digest <commit> --deny-self-hosted-runners`), skips full SDK/NDK/Gradle rebuilds, and runs `tools/ci/verify-release-apk.sh` before isolated signing. Both paths build or verify the standalone recovery ZIP against the tagged lock and include it with the signed APK in `SHA256SUMS`. Pass `verify_reproducibility=true` to require two byte-identical builds of each artifact:

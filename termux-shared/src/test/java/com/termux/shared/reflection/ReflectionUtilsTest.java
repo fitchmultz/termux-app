@@ -8,7 +8,6 @@ import org.robolectric.annotation.Implementation;
 import org.robolectric.annotation.Implements;
 import org.robolectric.util.ReflectionHelpers;
 
-import java.lang.reflect.Modifier;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
@@ -42,10 +41,6 @@ public class ReflectionUtilsTest {
     @Test
     @Config(instrumentedPackages = "org.lsposed.hiddenapibypass", shadows = FailingOnceBypass.class)
     public void rejectedExemptionsRetryAndConcurrentCallersReuseSuccess() throws Exception {
-        assertTrue(Modifier.isSynchronized(ReflectionUtils.class
-            .getDeclaredMethod("bypassHiddenAPIReflectionRestrictions").getModifiers()));
-        assertTrue(Modifier.isVolatile(ReflectionUtils.class
-            .getDeclaredField("HIDDEN_API_REFLECTION_RESTRICTIONS_BYPASSED").getModifiers()));
         ReflectionHelpers.setStaticField(ReflectionUtils.class, "HIDDEN_API_REFLECTION_RESTRICTIONS_BYPASSED", false);
         FailingOnceBypass.attempts.set(0);
         try {

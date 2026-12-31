@@ -40,3 +40,19 @@ subprojects {
         options.compilerArgs.addAll(["-Xlint:all", "-Werror"])
     }
 }
+
+def defaultRobolectricForks = Math.max(1, Math.min(2, Runtime.runtime.availableProcessors().intdiv(2)))
+def robolectricForks = providers.gradleProperty("foldTestForks").map { it.toInteger() }.orElse(defaultRobolectricForks)
+def robolectricApps = [project(":app"), project(":termux-api")]
+configure(robolectricApps + [project(":termux-shared"), project(":terminal-view")]) { module ->
+    def applicationTests = module in robolectricApps
+    module.tasks.withType(Test).configureEach {
+        maxParallelForks = robolectricForks.get()
+        // Silence JDK 25 restricted-method warnings from Robolectric native runtime loading.
+        jvmArgs("--enable-native-access=ALL-UNNAMED")
+        if (applicationTests) {
+            maxHeapSize = "1536m"
+            testLogging.exceptionFormat = "full"
+        }
+    }
+}

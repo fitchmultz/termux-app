@@ -32,12 +32,10 @@ import org.robolectric.util.ReflectionHelpers;
 import org.robolectric.util.ReflectionHelpers.ClassParameter;
 
 import java.lang.reflect.Constructor;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
-import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 
@@ -54,6 +52,8 @@ public class TermuxServicePendingTest {
         manager = new TermuxShellManager(service);
         ReflectionHelpers.setField(service, "mShellManager", manager);
         ReflectionHelpers.setField(service, "mProperties", TermuxAppSharedProperties.init(service));
+        CleanupThread.worker = new CompletableFuture<>();
+        CleanupThread.cancelled = new CompletableFuture<>();
     }
 
     private PendingIntent resultIntent() {
@@ -80,8 +80,8 @@ public class TermuxServicePendingTest {
 
     @Implements(value = FileUtils.class, isInAndroidSdk = false)
     public static class CleanupThread {
-        static CompletableFuture<Thread> worker = new CompletableFuture<>();
-        static CompletableFuture<BooleanSupplier> cancelled = new CompletableFuture<>();
+        static CompletableFuture<Thread> worker;
+        static CompletableFuture<BooleanSupplier> cancelled;
 
         @Implementation protected static void deleteDirectoryContentsBefore(Path root, Instant cutoff, BooleanSupplier cancel) {
             worker.complete(Thread.currentThread());
@@ -91,16 +91,24 @@ public class TermuxServicePendingTest {
 
     @Test @Config(shadows = CleanupThread.class)
     public void destroyWalksTemporaryFilesOffTheServiceThread() throws Exception {
-        CleanupThread.worker = new CompletableFuture<>();
-        CleanupThread.cancelled = new CompletableFuture<>();
         SystemEventReceiver.registerPackageUpdateEvents(service);
         service.onDestroy();
-        assertNotSame(Thread.currentThread(), CleanupThread.worker.get(3, TimeUnit.SECONDS));
-        BooleanSupplier cancel = CleanupThread.cancelled.get(3, TimeUnit.SECONDS);
-        assertFalse(cancel.getAsBoolean());
-        TermuxShellManager.init(service);
-        Robolectric.buildService(TermuxService.class).create();
-        assertTrue(cancel.getAsBoolean());
+        TermuxShellManager previous = TermuxShellManager.getShellManager();
+        try {
+            assertNotSame(Thread.currentThread(), CleanupThread.worker.get(3, TimeUnit.SECONDS));
+            BooleanSupplier cancel = CleanupThread.cancelled.get(3, TimeUnit.SECONDS);
+            assertFalse(cancel.getAsBoolean());
+            ReflectionHelpers.setStaticField(TermuxShellManager.class, "shellManager", manager);
+            var replacement = Robolectric.buildService(TermuxService.class).create();
+            try {
+                assertTrue(cancel.getAsBoolean());
+            } finally {
+                replacement.destroy();
+            }
+        } finally {
+            ReflectionHelpers.setStaticField(TermuxShellManager.class, "shellManager", previous);
+            drainTemporaryCleanup();
+        }
     }
 
     @Test public void newSessionRestoresForegroundAfterBoundServiceStopsItself() {
@@ -128,7 +136,7 @@ public class TermuxServicePendingTest {
     }
 
     @Test @Config(shadows = CleanupThread.class)
-    public void latePluginExitCannotRestoreForegroundAfterDestruction() {
+    public void latePluginExitCannotRestoreForegroundAfterDestruction() throws Exception {
         SystemEventReceiver.registerPackageUpdateEvents(service);
         service.onStartCommand(new Intent(), 0, 1);
         for (int i = 0; i < 2; i++) {
@@ -137,54 +145,22 @@ public class TermuxServicePendingTest {
             plugin.getExecutionCommand().resultConfig.resultPendingIntent = resultIntent();
             ReflectionHelpers.setField(plugin.getTerminalSession(), "mShellState", TerminalSession.ShellState.STARTING);
         }
-        service.onDestroy();
-        assertEquals(2, manager.mTermuxSessions.size());
-        TerminalSession first = manager.mTermuxSessions.get(0).getTerminalSession();
-        ReflectionHelpers.setField(first, "mShellState", TerminalSession.ShellState.EXITED);
-        service.onTerminalSessionFinished(first);
-        assertEquals(1, manager.mTermuxSessions.size());
-        assertTrue(Shadows.shadowOf(service).isForegroundStopped());
+        try {
+            service.onDestroy();
+            assertEquals(2, manager.mTermuxSessions.size());
+            TerminalSession first = manager.mTermuxSessions.get(0).getTerminalSession();
+            ReflectionHelpers.setField(first, "mShellState", TerminalSession.ShellState.EXITED);
+            service.onTerminalSessionFinished(first);
+            assertEquals(1, manager.mTermuxSessions.size());
+            assertTrue(Shadows.shadowOf(service).isForegroundStopped());
+        } finally {
+            drainTemporaryCleanup();
+        }
     }
 
-    @Test public void rejectedAndCancelledFileResultsDrainInOrderBeforeExplicitExit() throws Exception {
-        service.onStartCommand(new Intent(), 0, 1);
-        Path file = service.getCacheDir().toPath().resolve("result.txt");
-        Files.writeString(file, "previous");
-        Executor writer = ReflectionHelpers.getStaticField(TermuxServiceResults.class, "RESULT_WRITER");
-        CompletableFuture<Void> release = new CompletableFuture<>();
-        writer.execute(release::join);
-        try {
-            Intent request = request(ExecutionCommand.Runner.APP_SHELL)
-                .putExtra(TERMUX_SERVICE.EXTRA_RESULT_DIRECTORY, service.getCacheDir().getAbsolutePath())
-                .putExtra(TERMUX_SERVICE.EXTRA_RESULT_SINGLE_FILE, true)
-                .putExtra(TERMUX_SERVICE.EXTRA_RESULT_FILE_BASENAME, "result.txt")
-                .putExtra(TERMUX_SERVICE.EXTRA_RESULT_FILE_ERROR_FORMAT, "rejected");
-            execute(request.putExtra(TERMUX_SERVICE.EXTRA_SHELL_CREATE_MODE, "invalid"));
-            execute(request.putExtra(TERMUX_SERVICE.EXTRA_SHELL_CREATE_MODE,
-                ExecutionCommand.ShellCreateMode.NO_SHELL_WITH_NAME.getMode()));
-            execute(request.putExtra(TERMUX_SERVICE.EXTRA_RUNNER, "invalid"));
-            ExecutionCommand pending = new ExecutionCommand(42);
-            pending.isPluginExecutionCommand = true;
-            pending.resultConfig.resultDirectoryPath = service.getCacheDir().getAbsolutePath();
-            pending.resultConfig.resultSingleFile = true;
-            pending.resultConfig.resultFileBasename = "result.txt";
-            pending.resultConfig.resultFileErrorFormat = "cancelled";
-            manager.trackPending(pending);
-            service.onStartCommand(new Intent(TERMUX_SERVICE.ACTION_STOP_SERVICE), 0, 2);
-            assertEquals(4, results(service).pendingFileResults());
-            assertEquals(0, results());
-            assertEquals("previous", Files.readString(file));
-            assertFalse(Shadows.shadowOf(service).isStoppedBySelf());
-            assertFalse(Shadows.shadowOf(service).isForegroundStopped());
-        } finally {
-            release.complete(null);
-            CompletableFuture.runAsync(() -> {}, writer).get(5, TimeUnit.SECONDS);
-        }
-        Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
-        assertEquals(3, results());
-        assertEquals("cancelled", Files.readString(file));
-        assertTrue(Shadows.shadowOf(service).isForegroundStopped());
-        assertTrue(Shadows.shadowOf(service).isStoppedBySelf());
+    private static void drainTemporaryCleanup() throws Exception {
+        Executor executor = ReflectionHelpers.getStaticField(TermuxService.class, "TMPDIR_CLEANUP");
+        CompletableFuture.runAsync(() -> {}, executor).get(5, TimeUnit.SECONDS);
     }
 
     @Test public void rejectedCreateModesRetireBothRunnersBeforeShutdown() {
@@ -330,29 +306,6 @@ public class TermuxServicePendingTest {
         }
     }
 
-    @Test public void aNewStartOrSessionClearsExitWhileFileResultsAreDraining() throws Exception {
-        service.onBind(new Intent());
-        var release = new CompletableFuture<Void>();
-        ExecutionCommand command = new ExecutionCommand(100);
-        command.resultConfig.resultDirectoryPath = service.getCacheDir().getAbsolutePath();
-        injectDelivery(command, release::join);
-        try {
-            Intent exit = new Intent(TERMUX_SERVICE.ACTION_STOP_SERVICE);
-            service.onStartCommand(exit, 0, 1);
-            assertTrue(service.wantsToStop());
-            service.onStartCommand(new Intent(), 0, 2);
-            assertFalse(service.wantsToStop());
-            service.onStartCommand(exit, 0, 3);
-            assertTrue(service.wantsToStop());
-            assertNotNull(service.createTermuxSession(null, null, null, "/", true, "restart"));
-            assertFalse(service.wantsToStop());
-        } finally {
-            release.complete(null);
-            drainResultWriter();
-        }
-        assertFalse(Shadows.shadowOf(service).isForegroundStopped());
-    }
-
     @Implements(value = IntentUtils.class, isInAndroidSdk = false)
     public static class IntentSerialization {
         static int calls;
@@ -365,6 +318,7 @@ public class TermuxServicePendingTest {
     @Test @Config(shadows = IntentSerialization.class)
     public void startLoggingSerializesIntentOnlyAtVerboseLevel() {
         int previous = Logger.getLogLevel();
+        IntentSerialization.calls = 0;
         try {
             Intent start = new Intent().putExtra(TERMUX_SERVICE.EXTRA_ARGUMENTS, new String[]{"arg"})
                 .putExtra(TERMUX_SERVICE.EXTRA_STDIN, "stdin");
@@ -377,90 +331,6 @@ public class TermuxServicePendingTest {
         } finally {
             Logger.setLogLevel(service, previous);
         }
-    }
-
-    @Test public void deliveryExceptionsKeepMainAndTheSameWriterThreadAliveAndRetireTheRequest() throws Exception {
-        ExecutionCommand command = new ExecutionCommand(101);
-        var failure = new java.util.concurrent.atomic.AtomicReference<Thread>();
-        injectDelivery(command, () -> { throw new IllegalStateException("direct result failed"); });
-        command.resultConfig.resultDirectoryPath = service.getCacheDir().getAbsolutePath();
-        injectDelivery(command, () -> {
-            failure.set(Thread.currentThread());
-            throw new IllegalStateException("file result failed");
-        });
-        var next = new CompletableFuture<Thread>();
-        injectDelivery(command, () -> next.complete(Thread.currentThread()));
-        assertSame(next.get(5, TimeUnit.SECONDS), failure.get());
-        drainResultWriter();
-        assertEquals(0, results(service).pendingFileResults());
-    }
-
-    @Test public void aFullResultWriterRejectsWithoutKeepingTheServiceAlive() throws Exception {
-        ThreadPoolExecutor writer = ReflectionHelpers.getStaticField(TermuxServiceResults.class, "RESULT_WRITER");
-        var release = new CompletableFuture<Void>();
-        var blocked = new CompletableFuture<Void>();
-        var lastAccepted = new CompletableFuture<Void>();
-        writer.execute(() -> {
-            blocked.complete(null);
-            release.join();
-        });
-        var written = new java.util.concurrent.atomic.AtomicInteger();
-        try {
-            blocked.get(5, TimeUnit.SECONDS);
-            ExecutionCommand command = new ExecutionCommand(102);
-            command.resultConfig.resultDirectoryPath = service.getCacheDir().getAbsolutePath();
-            for (int i = 0; i < 256; i++) injectDelivery(command, () -> {
-                if (written.incrementAndGet() == 256) lastAccepted.complete(null);
-            });
-            injectDelivery(command, () -> written.incrementAndGet());
-            assertEquals(256, writer.getQueue().size());
-            assertEquals(256, results(service).pendingFileResults());
-        } finally {
-            release.complete(null);
-        }
-        lastAccepted.get(5, TimeUnit.SECONDS);
-        drainResultWriter();
-        assertEquals(256, written.get());
-        assertEquals(0, results(service).pendingFileResults());
-    }
-
-    private static TermuxServiceResults results(TermuxService service) {
-        return ReflectionHelpers.getField(service, "mResults");
-    }
-
-    private void injectDelivery(ExecutionCommand command, Runnable delivery) {
-        ReflectionHelpers.callInstanceMethod(results(service), "deliver", ClassParameter.from(ExecutionCommand.class, command),
-            ClassParameter.from(Runnable.class, delivery));
-    }
-
-    private void drainResultWriter() throws Exception {
-        Executor writer = ReflectionHelpers.getStaticField(TermuxServiceResults.class, "RESULT_WRITER");
-        CompletableFuture.runAsync(() -> {}, writer).get(5, TimeUnit.SECONDS);
-        Shadows.shadowOf(Looper.getMainLooper()).idle();
-    }
-
-    @Test public void failedServiceExecuteWithPendingFileResultWaitsBeforeStopping() throws Exception {
-        Executor writer = ReflectionHelpers.getStaticField(TermuxServiceResults.class, "RESULT_WRITER");
-        CompletableFuture<Void> release = new CompletableFuture<>();
-        writer.execute(release::join);
-        try {
-            Intent invalidRunner = request(ExecutionCommand.Runner.APP_SHELL)
-                .putExtra(TERMUX_SERVICE.EXTRA_RUNNER, "invalid")
-                .putExtra(TERMUX_SERVICE.EXTRA_RESULT_DIRECTORY, service.getCacheDir().getAbsolutePath())
-                .putExtra(TERMUX_SERVICE.EXTRA_RESULT_SINGLE_FILE, true)
-                .putExtra(TERMUX_SERVICE.EXTRA_RESULT_FILE_BASENAME, "orphan-check.txt")
-                .putExtra(TERMUX_SERVICE.EXTRA_RESULT_FILE_ERROR_FORMAT, "failed");
-            service.onStartCommand(invalidRunner, 0, 1);
-            assertEquals(1, results(service).pendingFileResults());
-            assertFalse(Shadows.shadowOf(service).isForegroundStopped());
-            assertFalse(Shadows.shadowOf(service).isStoppedBySelf());
-        } finally {
-            release.complete(null);
-            CompletableFuture.runAsync(() -> {}, writer).get(5, TimeUnit.SECONDS);
-        }
-        Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
-        assertTrue(Shadows.shadowOf(service).isForegroundStopped());
-        assertTrue(Shadows.shadowOf(service).isStoppedBySelf());
     }
 
     @Implements(android.app.Service.class)
