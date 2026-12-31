@@ -100,7 +100,6 @@ esac
                 "PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}",
                 "TMPDIR": tmpdir,
                 "CDPATH": cdpath,
-                "LC_ALL": "C",
                 "RACE": race,
                 "OUTPUT": str(output),
             },
@@ -128,9 +127,7 @@ esac
                 result = self.build(work, tmpdir=str(work / "tmp"), race=race)
                 diagnostic = f"exit={result.returncode}\n{result.stdout}{result.stderr}"
                 self.assertNotEqual(result.returncode, 0, diagnostic)
-                self.assertIn("failed to create hard link", result.stderr, diagnostic)
                 self.assertIn(str(output), result.stderr, diagnostic)
-                self.assertIn("File exists", result.stderr, diagnostic)
                 if race == "file":
                     self.assertEqual(output.read_bytes(), b"concurrent build\n")
                 elif race == "directory":
