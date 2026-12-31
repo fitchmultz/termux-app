@@ -59,6 +59,8 @@ public class BootstrapArchiveTest {
 
     @Implements(value = TermuxFileUtils.class, isInAndroidSdk = false)
     public static class PopulatedPrefix {
+        @Implementation protected static com.termux.shared.errors.Error isTermuxFilesDirectoryAccessible(
+            Context context, boolean create, boolean permissions) { return null; }
         @Implementation protected static boolean isTermuxPrefixDirectoryEmpty() { return false; }
     }
 
