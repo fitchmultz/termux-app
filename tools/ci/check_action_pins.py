@@ -33,6 +33,9 @@ YAML_BLOCK = re.compile(r"[|>](?:[1-9][+-]?|[+-][1-9]?)?")
 # Match shell tokens only outside quoted strings and arithmetic expressions.
 # Heredoc delimiters can combine quoted, escaped, and unquoted word segments.
 SHELL_TOKEN = re.compile(r"""\$\(\(|\$\(|\(\(|<<<|<<|\\.|\$?'|["`#()]|\\$""")
+SHELL_SHEBANG = re.compile(
+    rb"^\s*(?:/usr/bin/env\s+(?:-S\s+)?)?(?:[^\s]*/)?(?:sh|bash|dash)(?:\s|$)"
+)
 DELIMITER = re.compile(
     r"""(-?)[ \t]*('(?:[^']*)'|"(?:[^"\\]|\\.)*"|\\.|[^ \t'"\\<>&;|()])+"""
 )
@@ -205,16 +208,14 @@ def heredoc_errors(lines: Sequence[str], start: int = 1) -> Iterator[tuple[int, 
         yield header, f"heredoc {word!r} has no closing delimiter"
 
 
-def yaml_errors(
-    lines: Sequence[str], check_heredocs: bool
-) -> Iterator[tuple[int, str]]:
+def yaml_errors(lines: Sequence[str]) -> Iterator[tuple[int, str]]:
     anchors: dict[str, str] = {}
     for number, key, value, block in yaml_fields(lines):
         anchor = YAML_ANCHOR.fullmatch(value)
         if anchor:
             value = anchor[2] or ""
         if block:
-            if check_heredocs:
+            if key == "run":
                 yield from heredoc_errors(block, number + 1)
             value = " ".join(line.strip() for line in block).strip()
         if value.startswith("*"):
@@ -229,27 +230,51 @@ def yaml_errors(
             yield number, error
 
 
-def tracked_shell_scripts(root: Path) -> Iterator[Path]:
-    paths = subprocess.check_output(["git", "ls-files", "-z", "--", "*.sh"], cwd=root)
+def worktree_paths(root: Path) -> Iterator[Path]:
+    paths = subprocess.check_output(
+        [
+            "git",
+            "ls-files",
+            "-z",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+            "--deduplicate",
+        ],
+        cwd=root,
+    )
     return (Path(os.fsdecode(path)) for path in paths.split(b"\0") if path)
+
+
+def source_errors(root: Path, path: Path) -> Iterator[tuple[int, str]]:
+    is_yaml = path.suffix in {".yaml", ".yml"} and (
+        path.parent == Path(".github/workflows")
+        or (path.stem == "action" and path.is_relative_to(".github/actions"))
+    )
+    is_shell = path.suffix in {".sh", ".bash"}
+    if not (is_yaml or is_shell) and path.suffix:
+        return
+    try:
+        with (root / path).open("rb") as stream:
+            if not (is_yaml or is_shell):
+                if stream.read(2) != b"#!" or not SHELL_SHEBANG.match(
+                    stream.readline()
+                ):
+                    return
+                stream.seek(0)
+            lines = stream.read().decode("utf-8").splitlines()
+    except FileNotFoundError, IsADirectoryError:
+        # A cached path can be deleted or replaced by a directory in the worktree.
+        return
+    yield from yaml_errors(lines) if is_yaml else heredoc_errors(lines)
 
 
 def main() -> int:
     root = Path(__file__).resolve().parents[2]
     failed = False
     try:
-        workflows = sorted((root / ".github/workflows").glob("*.yml"))
-        actions = sorted((root / ".github/actions").glob("*/action.yml"))
-        scripts = (root / path for path in tracked_shell_scripts(root))
-        for source in (*workflows, *actions, *scripts):
-            path = source.relative_to(root)
-            lines = source.read_text(encoding="utf-8").splitlines()
-            errors = (
-                heredoc_errors(lines)
-                if path.suffix == ".sh"
-                else yaml_errors(lines, path.parent == Path(".github/workflows"))
-            )
-            for number, error in errors:
+        for path in worktree_paths(root):
+            for number, error in source_errors(root, path):
                 sys.stderr.write(f"{path}:{number}: {error}\n")
                 failed = True
     except (OSError, UnicodeError, subprocess.CalledProcessError) as error:

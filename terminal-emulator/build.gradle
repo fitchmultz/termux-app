@@ -28,16 +28,6 @@ android {
         ndk {
             abiFilters.addAll(rootProject.ext.foldProfile.supportedAbis)
         }
-        externalNativeBuild {
-            ndkBuild {
-                cFlags.addAll([
-                    "-std=c23", "-Wall", "-Wextra", "-Werror", "-Wpedantic",
-                    "-Wswitch-enum", "-Wformat=2", "-Wmissing-prototypes", "-Wundef",
-                    "-Wconversion", "-Wsign-conversion", "-Wshadow",
-                    "-Os", "-ffunction-sections", "-fdata-sections"
-                ])
-            }
-        }
     }
 
     externalNativeBuild {

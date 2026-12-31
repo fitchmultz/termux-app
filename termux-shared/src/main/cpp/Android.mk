@@ -1,7 +1,8 @@
 LOCAL_PATH:= $(call my-dir)
 include $(CLEAR_VARS)
 LOCAL_CPPFLAGS += -std=c++23 -fno-exceptions -fno-rtti -Wall -Wextra -Werror -Wshadow \
-    -Wconversion -Wsign-conversion -Wundef -Wpedantic -Wswitch-enum -Wformat=2
+    -Wconversion -Wsign-conversion -Wundef -Wpedantic -Wswitch-enum -Wformat=2 \
+    -Os -ffunction-sections -fdata-sections -fvisibility=hidden
 LOCAL_BRANCH_PROTECTION := standard
 LOCAL_LDLIBS := -llog
 LOCAL_LDFLAGS += -Wl,--gc-sections -Wl,--version-script=$(LOCAL_PATH)/local-socket.map

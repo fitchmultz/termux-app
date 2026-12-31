@@ -3,14 +3,13 @@
 #include <android/log.h>
 #include <jni.h>
 
-#include <atomic>
 #include <cerrno>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
 #include <limits>
 #include <memory>
-#include <pthread.h>
+#include <type_traits>
 #include <unistd.h>
 
 namespace socket_core = local_socket;
@@ -18,6 +17,22 @@ namespace socket_core = local_socket;
 namespace {
 
 constexpr char kLogTag[] = "local-socket";
+
+struct DeleteLocalRef {
+    JNIEnv *env;
+    void operator()(jobject ref) const noexcept {
+        env->DeleteLocalRef(ref);
+    }
+};
+
+template <class Ref> using LocalRef = std::unique_ptr<std::remove_pointer_t<Ref>, DeleteLocalRef>;
+
+bool ensure_local_capacity(JNIEnv *env, jint count) noexcept {
+    if (env->ExceptionCheck())
+        return false;
+    const jint status = env->EnsureLocalCapacity(count);
+    return !env->ExceptionCheck() && status == JNI_OK;
+}
 
 // Ill-formed UTF-8 is replaced with U+FFFD. Output never exceeds input.size() UTF-16 units.
 jchar *append_utf8(std::string_view input, jchar *out) noexcept {
@@ -119,11 +134,9 @@ jchar *append_utf8(std::string_view input, jchar *out) noexcept {
 void throw_out_of_memory(JNIEnv *env) noexcept {
     if (env->ExceptionCheck())
         return;
-    jclass clazz = env->FindClass("java/lang/OutOfMemoryError");
+    LocalRef<jclass> clazz(env->FindClass("java/lang/OutOfMemoryError"), {env});
     if (!env->ExceptionCheck() && clazz)
-        env->ThrowNew(clazz, "Native out of memory");
-    if (clazz)
-        env->DeleteLocalRef(clazz);
+        env->ThrowNew(clazz.get(), "Native out of memory");
 }
 
 struct JniStringChars {
@@ -207,90 +220,32 @@ auto borrow_byte_array(JNIEnv *env, jbyteArray array, jint mode) noexcept {
                                                      release);
 }
 
-// Publish only a complete cache. A failed lookup must not poison later calls.
-struct JniIds {
-    pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
-    std::atomic<bool> ready{false};
-    jclass clazz = nullptr;
-
-    template <class Lookup> bool ensure(JNIEnv *env, const char *name, Lookup lookup) noexcept {
-        if (ready.load(std::memory_order_acquire))
-            return true;
-        if (pthread_mutex_lock(&lock) != 0) {
-            __android_log_write(ANDROID_LOG_ERROR, kLogTag, "Failed to lock JNI member cache");
-            return false;
-        }
-        const auto unlock = [](pthread_mutex_t *mutex) noexcept { pthread_mutex_unlock(mutex); };
-        const std::unique_ptr<pthread_mutex_t, decltype(unlock)> locked(&lock, unlock);
-        if (ready.load(std::memory_order_relaxed))
-            return true;
-        jclass local = env->FindClass(name);
-        if (!env->ExceptionCheck() && local)
-            clazz = static_cast<jclass>(env->NewGlobalRef(local));
-        if (local)
-            env->DeleteLocalRef(local);
-        if (env->ExceptionCheck() || !clazz || !lookup() || env->ExceptionCheck()) {
-            if (clazz)
-                env->DeleteGlobalRef(clazz);
-            clazz = nullptr;
-            __android_log_write(ANDROID_LOG_ERROR, kLogTag, name);
-            return false;
-        }
-        ready.store(true, std::memory_order_release);
-        return true;
-    }
-};
-
-struct ResultIds : JniIds {
-    jmethodID constructor = nullptr;
-
-    bool ensure(JNIEnv *env) noexcept {
-        return JniIds::ensure(env, "com/termux/shared/jni/models/JniResult", [&] noexcept {
-            constructor = env->GetMethodID(clazz, "<init>", "(IILjava/lang/String;I)V");
-            return constructor != nullptr;
-        });
-    }
-} resultIds;
-
-struct PeerIds : JniIds {
-    jfieldID pid = nullptr, uid = nullptr, gid = nullptr, name = nullptr, command = nullptr;
-
-    bool ensure(JNIEnv *env) noexcept {
-        return JniIds::ensure(env, "com/termux/shared/net/socket/local/PeerCred", [&] noexcept {
-            return (pid = env->GetFieldID(clazz, "pid", "I")) && !env->ExceptionCheck() &&
-                   (uid = env->GetFieldID(clazz, "uid", "I")) && !env->ExceptionCheck() &&
-                   (gid = env->GetFieldID(clazz, "gid", "I")) && !env->ExceptionCheck() &&
-                   (name = env->GetFieldID(clazz, "pname", "Ljava/lang/String;")) &&
-                   !env->ExceptionCheck() &&
-                   (command = env->GetFieldID(clazz, "cmdline", "Ljava/lang/String;"));
-        });
-    }
-} peerIds;
-
 jobject getJniResult(JNIEnv *env, jstring title, int retval, int error, std::string_view text,
                      int data) noexcept {
-    if (env->ExceptionCheck() || env->EnsureLocalCapacity(2) != JNI_OK || env->ExceptionCheck() ||
-        !resultIds.ensure(env))
+    if (!ensure_local_capacity(env, 3))
         return nullptr;
 
-    jstring message = nullptr;
+    LocalRef<jclass> clazz(env->FindClass("com/termux/shared/jni/models/JniResult"), {env});
+    if (env->ExceptionCheck() || !clazz)
+        return nullptr;
+    const jmethodID constructor =
+        env->GetMethodID(clazz.get(), "<init>", "(IILjava/lang/String;I)V");
+    if (env->ExceptionCheck() || !constructor)
+        return nullptr;
+
+    LocalRef<jstring> message(nullptr, {env});
     if (!text.empty()) {
-        message = utf8_to_jstring(env, text, title);
-        if (env->ExceptionCheck() || !message) {
-            if (message)
-                env->DeleteLocalRef(message);
+        message.reset(utf8_to_jstring(env, text, title));
+        if (env->ExceptionCheck() || !message)
             return nullptr;
-        }
     }
-    jobject obj =
-        env->NewObject(resultIds.clazz, resultIds.constructor, retval, error, message, data);
-    if (message)
-        env->DeleteLocalRef(message);
+    LocalRef<jobject> obj(
+        env->NewObject(clazz.get(), constructor, retval, error, message.get(), data), {env});
     if (env->ExceptionCheck())
         return nullptr;
     if (!obj)
         __android_log_write(ANDROID_LOG_ERROR, kLogTag, "Failed to create JniResult");
-    return obj;
+    return obj.release();
 }
 
 jobject getJniResult(JNIEnv *env, jstring title, int data = 0) noexcept {
@@ -305,13 +260,16 @@ jobject failure(JNIEnv *env, jstring title, int error, int data, const char *for
     va_start(args, format);
     const int length = std::vsnprintf(text, sizeof(text), format, args);
     va_end(args);
-    if (length < 0)
+    if (length < 0 || static_cast<std::size_t>(length) >= sizeof(text))
         return getJniResult(env, title, -1, error, "Native socket operation failed", data);
-    if (error && static_cast<std::size_t>(length) < sizeof(text)) {
+    if (error) {
         char reason[128];
         const auto used = static_cast<std::size_t>(length);
-        std::snprintf(text + used, sizeof(text) - used, ": %s",
-                      socket_core::errno_message(error, reason));
+        const auto space = sizeof(text) - used;
+        const int appended =
+            std::snprintf(text + used, space, ": %s", socket_core::errno_message(error, reason));
+        if (appended < 0 || static_cast<std::size_t>(appended) >= space)
+            text[used] = '\0';
     }
     return getJniResult(env, title, -1, error, text, data);
 }
@@ -595,16 +553,31 @@ Java_com_termux_shared_net_socket_local_LocalSocketManager_getPeerCredNative(
         return failure(env, title, saved_errno, 0,
                        "getPeerCredNative(): Failed to get peer credentials for fd %d", fd);
     }
-    if (env->EnsureLocalCapacity(1) != JNI_OK || env->ExceptionCheck() || !peerIds.ensure(env))
+    if (!ensure_local_capacity(env, 2))
+        return nullptr;
+    LocalRef<jclass> clazz(env->FindClass("com/termux/shared/net/socket/local/PeerCred"), {env});
+    if (env->ExceptionCheck() || !clazz)
+        return nullptr;
+    const auto field = [&](const char *name, const char *signature) noexcept -> jfieldID {
+        const jfieldID id = env->GetFieldID(clazz.get(), name, signature);
+        return env->ExceptionCheck() ? nullptr : id;
+    };
+    const jfieldID pid = field("pid", "I");
+    const jfieldID uid = pid ? field("uid", "I") : nullptr;
+    const jfieldID gid = uid ? field("gid", "I") : nullptr;
+    constexpr char string_signature[] = "Ljava/lang/String;";
+    const jfieldID name = gid ? field("pname", string_signature) : nullptr;
+    const jfieldID command = name ? field("cmdline", string_signature) : nullptr;
+    if (!command)
         return nullptr;
     static_assert(sizeof(jint) == sizeof(uid_t) && sizeof(jint) == sizeof(gid_t));
-    env->SetIntField(peer_cred, peerIds.pid, static_cast<jint>(cred.pid));
+    env->SetIntField(peer_cred, pid, static_cast<jint>(cred.pid));
     if (env->ExceptionCheck())
         return nullptr;
-    env->SetIntField(peer_cred, peerIds.uid, static_cast<jint>(cred.uid));
+    env->SetIntField(peer_cred, uid, static_cast<jint>(cred.uid));
     if (env->ExceptionCheck())
         return nullptr;
-    env->SetIntField(peer_cred, peerIds.gid, static_cast<jint>(cred.gid));
+    env->SetIntField(peer_cred, gid, static_cast<jint>(cred.gid));
     if (env->ExceptionCheck())
         return nullptr;
 
@@ -613,18 +586,16 @@ Java_com_termux_shared_net_socket_local_LocalSocketManager_getPeerCredNative(
         socket_core::Cmdline cmdline;
         switch (socket_core::get_process_cmdline(cred.pid, cmdline)) {
         case socket_core::CmdlineStatus::Read: {
-            const auto set_field = [&](jfieldID field, std::string_view bytes) noexcept {
-                jstring value = utf8_to_jstring(env, bytes);
-                const bool pending = env->ExceptionCheck();
-                if (value && !pending)
-                    env->SetObjectField(peer_cred, field, value);
-                if (value)
-                    env->DeleteLocalRef(value);
-                return value && !pending && !env->ExceptionCheck();
+            const auto set_field = [&](jfieldID id, std::string_view bytes) noexcept {
+                LocalRef<jstring> value(utf8_to_jstring(env, bytes), {env});
+                if (env->ExceptionCheck() || !value)
+                    return false;
+                env->SetObjectField(peer_cred, id, value.get());
+                return !env->ExceptionCheck();
             };
-            if (!set_field(peerIds.name,
+            if (!set_field(name,
                            socket_core::get_process_name({cmdline.data.get(), cmdline.size})) ||
-                !set_field(peerIds.command,
+                !set_field(command,
                            socket_core::space_process_cmdline({cmdline.data.get(), cmdline.size})))
                 return nullptr;
             break;
@@ -636,6 +607,7 @@ Java_com_termux_shared_net_socket_local_LocalSocketManager_getPeerCredNative(
             return nullptr;
         }
     }
+    clazz.reset();
     return getJniResult(env, title);
 }
 

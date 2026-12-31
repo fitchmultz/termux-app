@@ -29,6 +29,7 @@ import org.robolectric.annotation.GraphicsMode;
 import org.robolectric.util.ReflectionHelpers;
 
 import java.time.Duration;
+import java.util.List;
 
 @RunWith(RobolectricTestRunner.class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -43,7 +44,7 @@ public abstract class KeyboardNavigationFixture {
     @Before public void setUp() {
         app = RuntimeEnvironment.getApplication();
         manager = TermuxShellManager.init(app);
-        manager.mTermuxSessions.clear();
+        List.copyOf(manager.mTermuxSessions).forEach(manager::untrackSession);
     }
 
     TerminalSession session(String name) {
@@ -72,7 +73,7 @@ public abstract class KeyboardNavigationFixture {
         try {
             if (controller != null) controller.close();
         } finally {
-            if (manager != null) manager.mTermuxSessions.clear();
+            if (manager != null) List.copyOf(manager.mTermuxSessions).forEach(manager::untrackSession);
             if (service != null) service.destroy();
         }
     }

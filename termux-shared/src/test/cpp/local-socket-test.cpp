@@ -3,6 +3,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
+#include <fcntl.h>
 #include <fstream>
 #include <future>
 #include <iostream>
@@ -64,18 +65,21 @@ static thread_local int failIntField;
 static thread_local int intFieldWrites;
 static thread_local std::array<jint, 3> peerIdsWritten;
 static thread_local int peerStringsWritten;
-static int methodLookups;
-static int fieldLookups;
+static thread_local bool failMethodLookup;
+static thread_local int failFieldLookup;
+static thread_local int fieldLookups;
 static std::atomic<int> newStringCalls;
 static std::atomic<int> newStringUtfCalls;
 static std::atomic<int> liveLocalRefs;
 static thread_local std::vector<jchar> lastNewString;
 static jclass JNICALL findClass(JNIEnv *, const char *) {
+    CHECK(!lookupException);
     ++liveLocalRefs;
     return reinterpret_cast<jclass>(1);
 }
 static jmethodID JNICALL getMethodID(JNIEnv *, jclass, const char *, const char *) {
-    if (++methodLookups == 1) {
+    CHECK(!lookupException);
+    if (failMethodLookup) {
         lookupException = true;
         return nullptr;
     }
@@ -131,16 +135,15 @@ static JNIEnv environment() {
     static const JNINativeInterface_ functions = [] {
         JNINativeInterface_ table{};
         table.FindClass = findClass;
-        table.NewGlobalRef = [](JNIEnv *, jobject ref) { return ref; };
         table.GetMethodID = getMethodID;
         table.GetFieldID = [](JNIEnv *, jclass, const char *, const char *) -> jfieldID {
-            if (++fieldLookups == 2) {
+            CHECK(!lookupException);
+            if (++fieldLookups == failFieldLookup) {
                 lookupException = true;
                 return nullptr;
             }
             return reinterpret_cast<jfieldID>(1);
         };
-        table.DeleteGlobalRef = [](JNIEnv *, jobject) {};
         table.DeleteLocalRef = deleteLocalRef;
         table.EnsureLocalCapacity = [](JNIEnv *, jint) -> jint {
             CHECK(!lookupException);
@@ -594,6 +597,13 @@ static void jniErrorsShortCircuit() {
 
     int sockets[2];
     CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) == 0);
+    failFieldLookup = 2;
+    fieldLookups = 0;
+    CHECK(!Java_com_termux_shared_net_socket_local_LocalSocketManager_getPeerCredNative(
+        &env, nullptr, nullptr, sockets[0], reinterpret_cast<jobject>(1)));
+    CHECK(env.ExceptionCheck() && fieldLookups == 2 && intFieldWrites == 0 && liveLocalRefs == 0);
+    env.ExceptionClear();
+    failFieldLookup = 0;
     for (failIntField = 1; failIntField <= 3; ++failIntField) {
         intFieldWrites = 0;
         CHECK(!Java_com_termux_shared_net_socket_local_LocalSocketManager_getPeerCredNative(
@@ -622,11 +632,36 @@ static void jniErrorsShortCircuit() {
     std::cout << "PASS JNI errors short-circuit and time conversions reject invalid input\n";
 }
 
+#ifdef TERMUX_FUZZ_CODEC
+extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t *data, std::size_t size) {
+    JNIEnv env = environment();
+    const std::string_view input =
+        size ? std::string_view(reinterpret_cast<const char *>(data), size) : std::string_view{};
+    LocalRef<jstring> result_string(utf8_to_jstring(&env, input), {&env});
+    CHECK(result_string && !env.ExceptionCheck() && lastNewString.size() <= size);
+    for (std::size_t i = 0; i < lastNewString.size(); ++i) {
+        const jchar unit = lastNewString[i];
+        if (unit >= 0xD800 && unit <= 0xDBFF) {
+            ++i;
+            CHECK(i < lastNewString.size());
+            CHECK(lastNewString[i] >= 0xDC00 && lastNewString[i] <= 0xDFFF);
+        } else {
+            CHECK(unit < 0xDC00 || unit > 0xDFFF);
+        }
+    }
+    result_string.reset();
+    CHECK(liveLocalRefs == 0);
+    return 0;
+}
+#endif
+
 int main(int argc, char **argv) {
     JNIEnv env = environment();
+    failMethodLookup = true;
     CHECK(!getJniResult(&env, nullptr));
-    CHECK(lookupException);
+    CHECK(lookupException && liveLocalRefs == 0);
     env.ExceptionClear();
+    failMethodLookup = false;
     CHECK(getJniResult(&env, nullptr));
     CHECK(getJniResult(&env, nullptr));
     CHECK(result.retval == 0 && result.message == nullptr);
@@ -664,7 +699,6 @@ int main(int argc, char **argv) {
               &env, nullptr, nullptr, -1) != nullptr);
     CHECK(result.retval == -1);
     CHECK(liveLocalRefs == 0);
-    CHECK(methodLookups == 2);
     const auto spaced = [](std::string value) {
         return std::string(socket_core::space_process_cmdline(value));
     };
@@ -680,14 +714,7 @@ int main(int argc, char **argv) {
     CHECK(spaced(std::string("\0foo", 4)) == " foo");
     CHECK(spaced(std::string("\0", 1)).empty());
     CHECK(spaced(std::string("\0\0", 2)) == " ");
-    CHECK(!peerIds.ensure(&env));
-    CHECK(lookupException);
-    env.ExceptionClear();
-    CHECK(peerIds.ensure(&env));
-    CHECK(peerIds.ensure(&env));
-    CHECK(fieldLookups == 7);
     jniErrorsShortCircuit();
-    std::cout << "PASS failed JNI lookups preserve exceptions, retry and cache on success\n";
     if (argc == 1 || std::string(argv[1]) == "close") {
         closeWakesBlockedAccept();
         abstractSocketExactLengthAndMax108();
@@ -700,4 +727,5 @@ int main(int argc, char **argv) {
         deadlinePollsBlockingReadAndReportsPartialProgress();
         deadlinePollsBlockingSendAndReportsPartialProgress();
     }
+    return 0;
 }

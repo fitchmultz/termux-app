@@ -17,10 +17,12 @@ from pathlib import Path
 
 from native_gate_common import (
     android_analyzer,
+    check_codec_fuzzer,
     check_native_sources,
     check_sanitizer_runtime,
     check_static_analyzer,
     find_executable,
+    is_clang,
     run,
     sanitizer_env,
 )
@@ -118,6 +120,9 @@ def main() -> int:
         "-D_GLIBCXX_ASSERTIONS",
         "-fsanitize=address,undefined,float-divide-by-zero",
     ]
+    function_sanitizer = is_clang(compiler)
+    if function_sanitizer:
+        asan_build.append("-fsanitize=function")
     asan_env = sanitizer_env()
     tsan_build = [*sanitized, "-fsanitize=thread"]
     tsan_env = sanitizer_env(thread=True)
@@ -135,12 +140,21 @@ def main() -> int:
         env=asan_env,
     )
     if ndk := android_analyzer("c++", asan_env):
+        check_native_sources(
+            [*ndk, *CXX23_FLAGS],
+            (core, source),
+            (core.with_suffix(".h"),),
+            language="c++",
+            env=asan_env,
+        )
         check_static_analyzer([*ndk, *CXX23_FLAGS], (core, source), env=asan_env)
 
     with tempfile.TemporaryDirectory(prefix="termux-local-sockets-") as temporary:
         work = Path(temporary)
         # Prove each sanitizer fails on its own fault before testing socket code.
-        check_sanitizer_runtime(asan_build, work, language="c++", env=asan_env)
+        check_sanitizer_runtime(
+            asan_build, work, language="c++", env=asan_env, function=function_sanitizer
+        )
         check_sanitizer_runtime(
             tsan_build, work, language="c++", env=tsan_env, thread=True
         )
@@ -188,6 +202,13 @@ def main() -> int:
             env=asan_env,
         )
         run([opt_binary, *case_args], env=asan_env, timeout=20)
+
+        check_codec_fuzzer(
+            [analyzer, *CXX23_FLAGS, "-pthread", *common_cppflags],
+            harness_source,
+            work,
+            env=asan_env,
+        )
     return 0
 
 

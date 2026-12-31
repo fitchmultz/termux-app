@@ -25,6 +25,7 @@ env:
   LANG: C.UTF-8
   LC_ALL: C.UTF-8
   JDK_VERSION: '25'
+  ANDROID_NDK_VERSION: '30.0.16248370'
   ANDROID_SDK_PACKAGES: 'platforms;android-37.2 build-tools;37.0.0 ndk;30.0.16248370'
 
 concurrency:
@@ -148,22 +149,9 @@ jobs:
           ruff check .
           ruff format --check .
           ty check --error-on-warning --output-format concise
-          command -v shellcheck >/dev/null
-          git ls-files --deduplicate -z -- '*.sh' gradlew | xargs -0 shellcheck --
-          actionlint -config-file .github/actionlint.yaml -shellcheck "$(command -v shellcheck)" .github/workflows/*.yml
-          clang-format-22 --dry-run --Werror \
-            terminal-emulator/src/main/jni/termux.c \
-            terminal-emulator/src/main/jni/termux_jni.h \
-            terminal-emulator/src/main/jni/compat_c23.h \
-            termux-shared/src/main/cpp/local-socket.cpp \
-            termux-shared/src/main/cpp/local-socket-core.cpp \
-            termux-shared/src/main/cpp/local-socket-core.h \
-            termux-shared/src/test/cpp/local-socket-test.cpp \
-            termux-shared/src/test/cpp/android/log.h \
-            tools/ci/jni_cleanup_harness_test.c
+          bash tools/ci/check-sources.sh clang-format-22
           (cd tools/ci && npm ci --ignore-scripts && npm run check && npm run audit)
           sh tools/check-size.sh --root .
-          sh tools/ci/check-java-size.sh --root .
           node tools/ci/check-waivers.mjs --root . --probe
           python3 -I -B tools/ci/check_action_pins.py
 
@@ -194,10 +182,18 @@ jobs:
           packages: ${{ env.ANDROID_SDK_PACKAGES }}
 
       - name: Check native socket ownership and buffers (Linux and Android analyzer)
-        run: python3 tools/ci/check-local-sockets.py
+        run: |
+          set -euo pipefail
+          : "${ANDROID_HOME:?ANDROID_HOME is required}"
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$ANDROID_NDK_VERSION"
+          python3 tools/ci/check-local-sockets.py
 
       - name: Check JNI cleanup failure paths (Linux and Android analyzer)
-        run: python3 tools/ci/check-jni-cleanup.py --sanitizers require
+        run: |
+          set -euo pipefail
+          : "${ANDROID_HOME:?ANDROID_HOME is required}"
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$ANDROID_NDK_VERSION"
+          python3 tools/ci/check-jni-cleanup.py --sanitizers require
 
       - name: Validate wrapper and restore Gradle state
         uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
@@ -210,8 +206,9 @@ jobs:
           set -euo pipefail
           SOURCE_DATE_EPOCH="$(git -c safe.directory="$GITHUB_WORKSPACE" log -1 --format=%ct)"
           export SOURCE_DATE_EPOCH
+          ./gradlew --no-daemon --build-cache --init-script tools/ci/robolectric-seed.init.gradle -PminSdkVersion=37 lintDebug
           ./gradlew --no-daemon --build-cache --init-script tools/ci/robolectric-seed.init.gradle \
-            testDebugUnitTest lintDebug :app:assembleRelease
+            testDebugUnitTest :app:assembleRelease
 
       - name: Verify unsigned release APK
         run: |

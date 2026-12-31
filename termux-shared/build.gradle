@@ -12,8 +12,6 @@ android {
     lint {
         abortOnError = true
         warningsAsErrors = true
-        // Standing waiver android-target-sdk-28-fold8 (.fitchhub/standards-record.json).
-        disable 'NewApi', 'InlinedApi'
     }
 
     namespace = "com.termux.shared"
@@ -29,17 +27,6 @@ android {
         minSdk = providers.gradleProperty("minSdkVersion").get().toInteger()
         ndk {
             abiFilters.addAll(rootProject.ext.foldProfile.supportedAbis)
-        }
-        externalNativeBuild {
-            ndkBuild {
-                cppFlags.addAll([
-                    "-std=c++23", "-fno-exceptions", "-fno-rtti",
-                    "-Wall", "-Wextra", "-Werror", "-Wpedantic",
-                    "-Wswitch-enum", "-Wformat=2", "-Wundef",
-                    "-Wconversion", "-Wsign-conversion", "-Wshadow",
-                    "-Os", "-ffunction-sections", "-fdata-sections"
-                ])
-            }
         }
     }
 
@@ -79,5 +66,6 @@ dependencies {
 
     testImplementation "junit:junit:4.13.2"
     testRuntimeOnly "org.json:json:20261213"
+    testCompileOnly files(rootProject.tasks.named("robolectricAnnotations"))
     testImplementation "org.robolectric:robolectric:4.18.1"
 }

@@ -30,6 +30,7 @@ env:
   LC_ALL: C.UTF-8
   JDK_VERSION: '25'
   WORKFLOW_COMMIT: ${{ github.sha }}
+  ANDROID_NDK_VERSION: '30.0.16248370'
   ANDROID_SDK_PACKAGES: 'platforms;android-37.2 build-tools;37.0.0 ndk;30.0.16248370'
 
 concurrency:
@@ -97,6 +98,10 @@ jobs:
           source_date_epoch="$(git -c safe.directory="$GITHUB_WORKSPACE" log -1 --format=%ct)"
           test "$(git -c safe.directory="$GITHUB_WORKSPACE" rev-parse "$REQUESTED_TAG^{commit}")" = "$source_commit"
           test "$(git -c safe.directory="$GITHUB_WORKSPACE" cat-file -t "$REQUESTED_TAG")" = tag
+          if [ "$source_commit" != "$WORKFLOW_COMMIT" ]; then
+            echo "Release tag $REQUESTED_TAG points to $source_commit, but workflow ran at $WORKFLOW_COMMIT; dispatch from the exact tagged revision." >&2
+            exit 1
+          fi
 
           env_out="$(bash "$FOLD_CI_WORK/ci-helper/check-static-profile.sh" --print-env)"
           value() { awk -F= -v key="$1" '$1 == key {print substr($0, index($0, "=") + 1); exit}' <<<"$env_out"; }
@@ -254,6 +259,17 @@ jobs:
           accept-android-sdk-licenses: false # These tools no longer support the legacy --licenses handshake.
           packages: ${{ env.ANDROID_SDK_PACKAGES }}
 
+      - name: Check native JNI and socket gates (local build path)
+        if: ${{ steps.qualify.outputs.reused != 'true' }}
+        run: |
+          set -euo pipefail
+          : "${ANDROID_HOME:?ANDROID_HOME is required}"
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libc6-dev clang-22 libclang-rt-22-dev
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$ANDROID_NDK_VERSION"
+          python3 tools/ci/check-local-sockets.py
+          python3 tools/ci/check-jni-cleanup.py --sanitizers require
+
       - name: Validate wrapper and restore Gradle state (local build path)
         if: ${{ steps.qualify.outputs.reused != 'true' }}
         uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
@@ -300,6 +316,9 @@ jobs:
         run: |
           set -euo pipefail
           candidate="$FOLD_CI_WORK/fold-release-candidate"
+          if [ "$CANDIDATE_REUSED" != 'true' ]; then
+            ./gradlew --no-daemon --init-script "$FOLD_CI_WORK/robolectric-helper/robolectric-seed.init.gradle" -PminSdkVersion=37 lintDebug
+          fi
           if [ "$CANDIDATE_REUSED" = 'true' ]; then
             mapfile -t apks < <(find "$FOLD_CI_WORK/main-apk" -maxdepth 1 -type f -name '*.apk' | sort)
             test "${#apks[@]}" -eq 1
@@ -455,6 +474,7 @@ jobs:
           build_run="$(value build_run)"
 
           [[ "$source_commit" =~ ^[0-9a-f]{40}$ ]]
+          test "$source_commit" = "$WORKFLOW_COMMIT"
           test "$release_tag" = "$REQUESTED_TAG"
           [[ "$version_name" =~ ^[0-9]+[.][0-9]+[.][0-9]+-fold[.][1-9][0-9]*$ ]]
           [[ "$version_code" =~ ^[1-9][0-9]*$ ]]
@@ -474,14 +494,30 @@ jobs:
           key_store=""
           store_pass=""
           key_pass=""
+          child_pid=""
           cleanup() {
             trap - EXIT HUP INT TERM
+            if [ -n "$child_pid" ]; then
+              kill -- "-$child_pid" 2>/dev/null || kill "$child_pid" 2>/dev/null || true
+              wait "$child_pid" 2>/dev/null || true
+              child_pid=""
+            fi
             rm -f -- "$key_store" "$store_pass" "$key_pass"
           }
           trap cleanup EXIT
           trap 'cleanup; exit 129' HUP
           trap 'cleanup; exit 130' INT
           trap 'cleanup; exit 143' TERM
+          run_tracked() {
+            local rc=0
+            set -m
+            "$@" &
+            child_pid=$!
+            set +m
+            wait "$child_pid" || rc=$?
+            child_pid=""
+            return "$rc"
+          }
           key_store="$(mktemp "$FOLD_CI_WORK/fold-keystore.XXXXXXXX")"
           store_pass="$(mktemp "$FOLD_CI_WORK/fold-store-pass.XXXXXXXX")"
           key_pass="$(mktemp "$FOLD_CI_WORK/fold-key-pass.XXXXXXXX")"
@@ -491,13 +527,13 @@ jobs:
           expected_ks_sha="$EXPECTED_KEYSTORE_SHA256"
           unset FOLD_KEYSTORE_BASE64 FOLD_KEYSTORE_PASSWORD EXPECTED_KEYSTORE_SHA256
           printf '%s  %s\n' "$expected_ks_sha" "$key_store" | sha256sum -c -
-          keytool -list -keystore "$key_store" -storetype PKCS12 -storepass:file "$store_pass" >/dev/null
+          run_tracked keytool -list -keystore "$key_store" -storetype PKCS12 -storepass:file "$store_pass" >/dev/null
           echo 'keystore integrity and password verified'
 
           mkdir -p release-output
           cp candidate/termux-fold-bootstrap-aarch64.zip release-output/
           signed_apk="release-output/termux-fold-${version_name}.apk"
-          "$build_tools/apksigner" sign \
+          run_tracked "$build_tools/apksigner" sign \
             --ks "$key_store" \
             --ks-type PKCS12 \
             --ks-key-alias termux-fold-release \
@@ -527,10 +563,17 @@ jobs:
           echo 'ZIP alignment verified'
 
           badging="$("$build_tools/aapt" dump badging "$signed_apk")"
-          grep -F "package: name='com.termux' versionCode='$version_code' versionName='$version_name'" <<<"$badging"
+          package_header="$(grep '^package: ' <<<"$badging" || true)"
+          expected_package="package: name='com.termux' versionCode='$version_code' versionName='$version_name'"
+          [[ "$package_header" == "$expected_package" || "$package_header" == "$expected_package "* ]]
           grep -Fx "application-label:'Termux Fold'" <<<"$badging"
           grep -Fx "native-code: 'arm64-v8a'" <<<"$badging"
+          grep -Fx "sdkVersion:'28'" <<<"$badging"
           grep -Fx "targetSdkVersion:'28'" <<<"$badging"
+          if grep -Eq '^application-debuggable([[:space:]]|$)' <<<"$badging"; then
+            echo 'Signed APK must not be application-debuggable' >&2
+            exit 1
+          fi
           echo 'packaged metadata and ABI verified'
 
           signed_hash="$(sha256sum "$signed_apk" | cut -d' ' -f1)"

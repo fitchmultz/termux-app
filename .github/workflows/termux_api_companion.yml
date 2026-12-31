@@ -94,8 +94,9 @@ jobs:
         run: bash tools/ci/restore-robolectric-seed.sh
       - run: |
           set -euo pipefail
+          ./gradlew --no-daemon --build-cache --init-script tools/ci/robolectric-seed.init.gradle -PminSdkVersion=37 :termux-api:lintDebug
           ./gradlew --no-daemon --build-cache --init-script tools/ci/robolectric-seed.init.gradle \
-            :termux-api:testDebugUnitTest :termux-api:lintDebug :termux-api:assembleRelease
+            :termux-api:testDebugUnitTest :termux-api:assembleRelease
       - name: Verify unsigned companion and notification icons
         id: verify
         env:
@@ -148,6 +149,7 @@ jobs:
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends gnupg ca-certificates git curl unzip libstdc++6
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.sha }}
           persist-credentials: false
       - *java
       - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
@@ -180,8 +182,9 @@ jobs:
           cleanup() {
             trap - EXIT HUP INT TERM
             if [ -n "$child_pid" ]; then
-              kill -- "-$child_pid" 2>/dev/null || true
+              kill -- "-$child_pid" 2>/dev/null || kill "$child_pid" 2>/dev/null || true
               wait "$child_pid" 2>/dev/null || true
+              child_pid=""
             fi
             rm -f -- "$key" "$store_pass" "$key_pass"
           }
@@ -203,6 +206,7 @@ jobs:
             --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true \
             --v4-signing-enabled false --out "$SIGNED_APK" termux-api-release-unsigned.apk &
           child_pid=$!
+          set +m
           status=0
           wait "$child_pid" || status=$?
           child_pid=""

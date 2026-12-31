@@ -26,6 +26,5 @@
     "isolatedDeclarations": false,
     "skipLibCheck": false,
     "noCheck": false
-  },
-  "files": ["generate-pi-kitty-fixture.mjs", "check-waivers.mjs"]
+  }
 }

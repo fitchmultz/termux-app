@@ -53,7 +53,7 @@ final class TestSessions {
             ClassParameter.from(ExecutionCommand.class, command),
             ClassParameter.from(TermuxSession.TermuxSessionClient.class, null),
             ClassParameter.from(boolean.class, false));
-        manager.mTermuxSessions.add(session);
+        manager.trackSession(session);
         return terminal;
     }
 

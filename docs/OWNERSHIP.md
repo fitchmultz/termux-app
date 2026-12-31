@@ -25,4 +25,5 @@ Paths are relative to each module's `src/main/java` (`app` paths default to `com
 Fork-owned APIs must enforce immutability mechanically. Use `List.copyOf` or `Set.copyOf` for snapshots and read-only views for live data. Rely on a documented read-only convention only on measured allocation hot paths.
 
 - **`TerminalRendererState`:** Never mutate the borrowed `TerminalBuffer`, palette `int[]`, or shared `Bitmap` pixels.
-- **Extra-key & preference collections:** Copy borrowed arrays, lists, and sets from `ExtraKeysInfo`, `SharedPreferences.getStringSet`, `TermuxShellManager`, and `EvidenceStore` before mutating them.
+- **Shell membership:** `TermuxShellManager` exposes read-only live lists, including the session list passed to the activity adapter. Track and untrack through the manager; take a snapshot on the owning thread for stable membership.
+- **Extra-key & preference collections:** Copy borrowed arrays, lists, and sets from `ExtraKeysInfo`, `SharedPreferences.getStringSet`, and `EvidenceStore` before mutating them.

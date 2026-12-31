@@ -19,6 +19,7 @@ from pathlib import Path
 
 from native_gate_common import (
     android_analyzer,
+    check_codec_fuzzer,
     check_native_sources,
     check_sanitizer_runtime,
     check_static_analyzer,
@@ -113,7 +114,8 @@ def main() -> int:
         "-fno-sanitize-recover=all",
         "-fno-omit-frame-pointer",
     ]
-    if is_clang(compiler):
+    function_sanitizer = is_clang(compiler)
+    if function_sanitizer:
         sanitizer_flags.append("-fsanitize=function")
 
     literal = str(source).replace("\\", "\\\\").replace('"', '\\"')
@@ -136,6 +138,14 @@ def main() -> int:
         [analyzer, *C23_FLAGS, *common_cppflags], (source, harness), env=env
     )
     if ndk := android_analyzer("c", env):
+        check_native_sources(
+            [*ndk, *C23_FLAGS],
+            (source,),
+            (jni_dir / "termux_jni.h", jni_dir / "compat_c23.h"),
+            language="c",
+            env=env,
+            fallback=True,
+        )
         check_static_analyzer([*ndk, *C23_FLAGS], (source,), env=env)
 
     with tempfile.TemporaryDirectory(prefix="termux-jni-cleanup-") as temporary:
@@ -146,6 +156,10 @@ def main() -> int:
             work,
             language="c",
             env=env,
+            function=function_sanitizer,
+        )
+        check_codec_fuzzer(
+            [analyzer, *C23_FLAGS, *common_cppflags], harness, work, env=env
         )
 
         binary = work / "jni-cleanup-harness"

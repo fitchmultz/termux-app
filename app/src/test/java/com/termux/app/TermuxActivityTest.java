@@ -42,6 +42,8 @@ import org.robolectric.shadows.ShadowEnvironment;
 import org.robolectric.util.ReflectionHelpers;
 import org.robolectric.util.ReflectionHelpers.ClassParameter;
 
+import java.util.List;
+
 @RunWith(RobolectricTestRunner.class)
 @Config(application = TestApplication.class)
 public class TermuxActivityTest {
@@ -147,7 +149,7 @@ public class TermuxActivityTest {
             Assert.assertEquals(!hasSession, serviceShadow.isForegroundStopped());
             if (hasSession) Assert.assertSame(existing, runningService.getTermuxSession(0));
         } finally {
-            manager.mTermuxSessions.clear();
+            List.copyOf(manager.mTermuxSessions).forEach(manager::untrackSession);
             serviceController.destroy();
         }
     }
@@ -247,7 +249,7 @@ public class TermuxActivityTest {
         Application app = RuntimeEnvironment.getApplication();
         TermuxAppSharedProperties.init(app);
         TermuxShellManager manager = TermuxShellManager.init(app);
-        manager.mTermuxSessions.clear();
+        List.copyOf(manager.mTermuxSessions).forEach(manager::untrackSession);
         TermuxService service = Robolectric.buildService(TermuxService.class).create().get();
         Shadows.shadowOf(app).setComponentNameAndServiceForBindService(
             new ComponentName(app, TermuxService.class), service.onBind(new Intent(app, TermuxService.class)));
@@ -390,7 +392,7 @@ public class TermuxActivityTest {
         Application app = RuntimeEnvironment.getApplication();
         TermuxAppSharedProperties.init(app);
         TermuxShellManager manager = TermuxShellManager.init(app);
-        manager.mTermuxSessions.clear();
+        List.copyOf(manager.mTermuxSessions).forEach(manager::untrackSession);
         TermuxService service = Robolectric.buildService(TermuxService.class).create().get();
         Shadows.shadowOf(app).setComponentNameAndServiceForBindService(
             new ComponentName(app, TermuxService.class), service.onBind(new Intent(app, TermuxService.class)));
@@ -446,7 +448,7 @@ public class TermuxActivityTest {
         Application app = RuntimeEnvironment.getApplication();
         TermuxAppSharedProperties.init(app);
         TermuxShellManager manager = TermuxShellManager.init(app);
-        manager.mTermuxSessions.clear();
+        List.copyOf(manager.mTermuxSessions).forEach(manager::untrackSession);
         TermuxService service = Robolectric.buildService(TermuxService.class).create().get();
         Shadows.shadowOf(app).setComponentNameAndServiceForBindService(
             new ComponentName(app, TermuxService.class), service.onBind(new Intent(app, TermuxService.class)));

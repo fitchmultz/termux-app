@@ -2,6 +2,8 @@
 
 Termux Fold compiles against modern Android APIs (`compileSdk 37.2`) for Android 17 (API 37) on Fold 8 while deliberately retaining **`targetSdk 28`** (`untrusted_app_27` SELinux domain on Android 17). `minSdk 28` is kept purely as a warning-free AGP convention alongside `targetSdk 28`, not as an AOSP/AGP hard requirement or an older-Android compatibility target.
 
+Run `./gradlew -PminSdkVersion=37 lintDebug` separately. This sets lint’s runtime floor to Android 17, so it checks API availability including newer minor releases without requiring dead branches for Android 9. AGP warns about the lint-only minimum exceeding the target. Never pass that override to builds or tests. Both APKs retain and verify minimum and target 28.
+
 ## Why `targetSdk 28` Is Required
 
 Android 10 (API 29+) enforces W^X, blocking direct `execve()` from writable app data (`/data/data/com.termux/files/usr`); see [Android 10 execute-permission changes](https://developer.android.com/about/versions/10/behavior-changes-10#execute-permission).

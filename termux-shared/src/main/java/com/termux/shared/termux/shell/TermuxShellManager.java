@@ -13,6 +13,7 @@ import com.termux.shared.termux.shell.command.runner.terminal.TermuxSession;
 import com.termux.shared.termux.settings.preferences.TermuxAppSharedPreferences;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 
 public class TermuxShellManager {
@@ -23,6 +24,10 @@ public class TermuxShellManager {
 
     protected final Context mContext;
 
+    private final List<TermuxSession> sessions = new ArrayList<>();
+    private final List<AppShell> tasks = new ArrayList<>();
+    private final List<ExecutionCommand> pendingCommands = new ArrayList<>();
+
     /**
      * The foreground TermuxSessions which this service manages.
      * Note that this list is observed by an activity, like TermuxActivity.mTermuxSessionListViewController,
@@ -31,14 +36,14 @@ public class TermuxShellManager {
      * Borrowers do not own membership or session cleanup. A list copy freezes membership only;
      * its entries remain live sessions. Copying and iteration use the same UI-thread discipline.
      */
-    public final List<TermuxSession> mTermuxSessions = new ArrayList<>();
+    public final List<TermuxSession> mTermuxSessions = Collections.unmodifiableList(sessions);
 
     /**
      * The background TermuxTasks which this service manages.
      * This is a live service-owned list, not a snapshot or a caller-owned cleanup registry.
      * Track and untrack through this manager. A copy freezes membership only, not task state.
      */
-    public final List<AppShell> mTermuxTasks = new ArrayList<>();
+    public final List<AppShell> mTermuxTasks = Collections.unmodifiableList(tasks);
 
     /**
      * The pending plugin ExecutionCommands that have yet to be processed by this service.
@@ -46,7 +51,7 @@ public class TermuxShellManager {
      * deliver results for its entries. Synchronization of a manager method does not protect a
      * caller's later traversal; traversal and updates need the same owner-thread or lock discipline.
      */
-    public final List<ExecutionCommand> mPendingPluginExecutionCommands = new ArrayList<>();
+    public final List<ExecutionCommand> mPendingPluginExecutionCommands = Collections.unmodifiableList(pendingCommands);
 
     /**
      * Where an execution command currently lives. A command moves
@@ -59,45 +64,45 @@ public class TermuxShellManager {
 
     /** Track a command that has been accepted but has not started a session or task yet. */
     public synchronized void trackPending(@NonNull ExecutionCommand command) {
-        if (!mPendingPluginExecutionCommands.contains(command)) {
-            mPendingPluginExecutionCommands.add(command);
+        if (!pendingCommands.contains(command)) {
+            pendingCommands.add(command);
         }
     }
 
     /** Retire a request after dispatch, including rejection or reuse of an existing shell. */
     public synchronized boolean retirePending(@NonNull ExecutionCommand command) {
-        return mPendingPluginExecutionCommands.remove(command);
+        return pendingCommands.remove(command);
     }
 
     /** Transfer pending requests to shutdown before delivering any cancellation results. */
     public synchronized List<ExecutionCommand> takePendingCommands() {
-        List<ExecutionCommand> pending = new ArrayList<>(mPendingPluginExecutionCommands);
-        mPendingPluginExecutionCommands.clear();
+        List<ExecutionCommand> pending = new ArrayList<>(pendingCommands);
+        pendingCommands.clear();
         return pending;
     }
 
     /** Track a started session, removing its command from the pending list. */
     public synchronized void trackSession(@NonNull TermuxSession session) {
         retirePending(session.getExecutionCommand());
-        if (!mTermuxSessions.contains(session)) {
-            mTermuxSessions.add(session);
+        if (!sessions.contains(session)) {
+            sessions.add(session);
         }
     }
 
     /** Track a started background task, removing its command from the pending list. */
     public synchronized void trackTask(@NonNull AppShell task) {
         retirePending(task.getExecutionCommand());
-        if (!mTermuxTasks.contains(task)) {
-            mTermuxTasks.add(task);
+        if (!tasks.contains(task)) {
+            tasks.add(task);
         }
     }
 
     public synchronized void untrackSession(@NonNull TermuxSession session) {
-        mTermuxSessions.remove(session);
+        sessions.remove(session);
     }
 
     public synchronized void untrackTask(@NonNull AppShell task) {
-        mTermuxTasks.remove(task);
+        tasks.remove(task);
     }
 
     /**

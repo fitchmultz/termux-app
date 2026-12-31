@@ -79,6 +79,7 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 @RunWith(RobolectricTestRunner.class)
@@ -127,11 +128,13 @@ public class TermuxShellAndPluginHardeningTest {
         // Duplicate tracking must not leak entries on untrack
         ExecutionCommand cmd = new ExecutionCommand(1, "/bin/sh", null, null, "/",
             ExecutionCommand.Runner.TERMINAL_SESSION.getName(), false);
+        var pending = manager.mPendingPluginExecutionCommands;
+        var sessions = manager.mTermuxSessions;
+        var tasks = manager.mTermuxTasks;
         manager.trackPending(cmd);
         manager.trackPending(cmd);
-        assertEquals(1, manager.mPendingPluginExecutionCommands.size());
-        assertTrue(manager.retirePending(cmd));
-        assertTrue(manager.mPendingPluginExecutionCommands.isEmpty());
+        assertEquals(List.of(cmd), pending);
+        assertThrows(UnsupportedOperationException.class, pending::clear);
 
         TerminalSession terminal = new TerminalSession("/unused", "/", new String[0],
             new String[0], 100, new TermuxTerminalSessionClientBase());
@@ -142,19 +145,27 @@ public class TermuxShellAndPluginHardeningTest {
             ClassParameter.from(boolean.class, false));
         manager.trackSession(session);
         manager.trackSession(session);
-        assertEquals(1, manager.mTermuxSessions.size());
+        assertEquals(List.of(session), sessions);
+        assertTrue(pending.isEmpty());
+        assertThrows(UnsupportedOperationException.class, () -> sessions.remove(session));
         manager.untrackSession(session);
-        assertTrue(manager.mTermuxSessions.isEmpty());
+        assertTrue(sessions.isEmpty());
 
         AppShell task = ReflectionHelpers.callConstructor(AppShell.class,
             ClassParameter.from(Process.class, null),
             ClassParameter.from(ExecutionCommand.class, cmd),
             ClassParameter.from(AppShell.AppShellClient.class, null));
+        manager.trackPending(cmd);
         manager.trackTask(task);
         manager.trackTask(task);
-        assertEquals(1, manager.mTermuxTasks.size());
+        assertEquals(List.of(task), tasks);
+        assertTrue(pending.isEmpty());
+        assertThrows(UnsupportedOperationException.class, () -> tasks.set(0, null));
         manager.untrackTask(task);
-        assertTrue(manager.mTermuxTasks.isEmpty());
+        assertTrue(tasks.isEmpty());
+        manager.trackPending(cmd);
+        assertTrue(manager.retirePending(cmd));
+        assertTrue(pending.isEmpty());
 
         // SHELL_ID wraps cleanly to 0 at Integer.MAX_VALUE instead of wrapping negative into -1
         ReflectionHelpers.setStaticField(TermuxShellManager.class, "SHELL_ID", Integer.MAX_VALUE - 1);

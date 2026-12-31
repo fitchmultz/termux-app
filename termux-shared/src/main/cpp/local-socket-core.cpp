@@ -4,7 +4,6 @@
 #include <climits>
 #include <cstdio>
 #include <cstring>
-#include <fcntl.h>
 #include <poll.h>
 #include <sys/ioctl.h>
 #include <unistd.h>
@@ -58,41 +57,16 @@ const char *make_socket_address(std::string_view path, SocketAddress &result) no
     return nullptr;
 }
 
-namespace {
-
-int with_cloexec(int fd) noexcept {
-    if (fd == -1)
-        return -1;
-    const int flags = fcntl(fd, F_GETFD);
-    if (flags != -1 && fcntl(fd, F_SETFD, flags | FD_CLOEXEC) != -1)
-        return fd;
-    const int saved_errno = errno;
-    close(fd);
-    errno = saved_errno;
-    return -1;
-}
-
-} // namespace
-
 int create_unix_stream_socket() noexcept {
-    const int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
-    const int saved_errno = errno;
-    if (fd != -1 || saved_errno != EINVAL)
-        return fd;
-    return with_cloexec(socket(AF_UNIX, SOCK_STREAM, 0));
+    return socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
 }
 
 int accept_cloexec(int fd) noexcept {
-    for (;;) {
-        int accepted = accept4(fd, nullptr, nullptr, SOCK_CLOEXEC);
-        int saved_errno = errno;
-        if (accepted == -1 && (saved_errno == ENOSYS || saved_errno == EINVAL)) {
-            accepted = with_cloexec(accept(fd, nullptr, nullptr));
-            saved_errno = errno;
-        }
-        if (accepted != -1 || saved_errno != EINTR)
-            return accepted;
-    }
+    int accepted;
+    do {
+        accepted = accept4(fd, nullptr, nullptr, SOCK_CLOEXEC);
+    } while (accepted == -1 && errno == EINTR);
+    return accepted;
 }
 
 int bytes_available(int fd, int &available) noexcept {
@@ -168,12 +142,14 @@ DeadlineWaitStatus wait_until_deadline(int fd, short events, std::int64_t deadli
         const int timeout_ms = remaining > INT_MAX ? INT_MAX : static_cast<int>(remaining);
         pollfd pfd{.fd = fd, .events = events, .revents = 0};
         const int status = poll(&pfd, 1, timeout_ms);
-        const int saved_errno = errno;
         if (status > 0)
             return DeadlineWaitStatus::Ready;
-        if (status == -1 && saved_errno != EINTR) {
-            error = saved_errno;
-            return DeadlineWaitStatus::PollError;
+        if (status == -1) {
+            const int saved_errno = errno;
+            if (saved_errno != EINTR) {
+                error = saved_errno;
+                return DeadlineWaitStatus::PollError;
+            }
         }
     }
 }
@@ -203,8 +179,8 @@ TransferResult transfer(int fd, std::span<Byte> data, std::int64_t deadline, sho
         }
 
         const ssize_t count = operation(fd, data, nonblocking);
-        const int saved_errno = errno;
         if (count == -1) {
+            const int saved_errno = errno;
             if (saved_errno == EINTR ||
                 (nonblocking && (saved_errno == EAGAIN || saved_errno == EWOULDBLOCK)))
                 continue;
@@ -235,8 +211,9 @@ const char *errno_message(int error, std::span<char> buffer) noexcept {
     if (const char *message =
             strerror_text(strerror_r(error, buffer.data(), buffer.size()), buffer.data()))
         return message;
-    std::snprintf(buffer.data(), buffer.size(), "errno=%d", error);
-    return buffer.data();
+    const int length = std::snprintf(buffer.data(), buffer.size(), "errno=%d", error);
+    return length < 0 || static_cast<std::size_t>(length) >= buffer.size() ? "Unknown error"
+                                                                           : buffer.data();
 }
 
 TransferResult read_socket(int fd, std::span<char> data, std::int64_t deadline,
@@ -265,9 +242,10 @@ CmdlineStatus get_process_cmdline(pid_t pid, Cmdline &result) noexcept {
     if (length < 0 || static_cast<std::size_t>(length) >= sizeof(path))
         return CmdlineStatus::Unavailable;
     FILE *file = fopen(path, "rb");
-    const int open_errno = errno;
-    if (!file)
+    if (!file) {
+        const int open_errno = errno;
         return open_errno == ENOMEM ? CmdlineStatus::OutOfMemory : CmdlineStatus::Unavailable;
+    }
     const auto close_file = [](FILE *stream) noexcept { std::fclose(stream); };
     const std::unique_ptr<FILE, decltype(close_file)> fp(file, close_file);
 
@@ -276,9 +254,8 @@ CmdlineStatus get_process_cmdline(pid_t pid, Cmdline &result) noexcept {
     char chunk[4096];
     for (;;) {
         const std::size_t count = fread(chunk, 1, sizeof(chunk), fp.get());
-        const int read_errno = errno;
-        if (ferror(fp.get()))
-            return read_errno == ENOMEM ? CmdlineStatus::OutOfMemory : CmdlineStatus::Unavailable;
+        if (count < sizeof(chunk) && ferror(fp.get()))
+            return errno == ENOMEM ? CmdlineStatus::OutOfMemory : CmdlineStatus::Unavailable;
         if (count > max_size - cmdline.size)
             return CmdlineStatus::Unavailable;
         const std::size_t needed = cmdline.size + count;
@@ -296,7 +273,7 @@ CmdlineStatus get_process_cmdline(pid_t pid, Cmdline &result) noexcept {
         if (count < sizeof(chunk))
             break;
     }
-    if (!cmdline.size)
+    if (std::fclose(fp.release()) != 0 || !cmdline.size)
         return CmdlineStatus::Unavailable;
     result = std::move(cmdline);
     return CmdlineStatus::Read;

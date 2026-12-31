@@ -7,9 +7,26 @@ import argparse
 import os
 import sys
 from pathlib import Path
+from typing import Literal
 
 
-def candidate_fields(args: argparse.Namespace) -> dict[str, str]:
+class _ReleaseArguments(argparse.Namespace):
+    # argparse populates only the fields of the selected subcommand.
+    command: Literal["candidate", "provenance"]
+    output: Path
+    build_run: str
+    unsigned_apk_sha256: str
+    java_version: str
+    source_commit: str
+    source_tag: str
+    version_name: str
+    version_code: str
+    signed_apk_sha256: str
+    bootstrap_sha256: str
+    certificate_sha256: str
+
+
+def candidate_fields(args: _ReleaseArguments) -> dict[str, str]:
     return {
         "source_commit": os.environ["FOLD_SOURCE_COMMIT"],
         "workflow_commit": os.environ["WORKFLOW_COMMIT"],
@@ -30,7 +47,7 @@ def candidate_fields(args: argparse.Namespace) -> dict[str, str]:
     }
 
 
-def provenance_fields(args: argparse.Namespace) -> dict[str, str]:
+def provenance_fields(args: _ReleaseArguments) -> dict[str, str]:
     server_url = os.environ["GITHUB_SERVER_URL"]
     repository = os.environ["GITHUB_REPOSITORY"]
     run_id = os.environ["GITHUB_RUN_ID"]
@@ -75,8 +92,8 @@ def main(argv: list[str] | None = None) -> int:
     provenance.add_argument("signed_apk_sha256")
     provenance.add_argument("bootstrap_sha256")
     provenance.add_argument("certificate_sha256")
-    args = parser.parse_args(argv)
-    output: Path = args.output
+    args = parser.parse_args(argv, namespace=_ReleaseArguments())
+    output = args.output
     try:
         fields = (
             candidate_fields(args)

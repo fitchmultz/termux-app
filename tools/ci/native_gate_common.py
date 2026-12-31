@@ -15,23 +15,33 @@ from pathlib import Path
 ASAN_PROBE = """\
 #include <limits.h>
 #include <stdlib.h>
+#include <string.h>
+
+static void no_argument(void) {}
 
 int main(int argc, char **argv) {
     if (argc == 1) return 0;
     if (argv[1][0] == 'u') {
         int *p = (int *)malloc(sizeof(*p));
-        if (p == NULL) return 0;
+        if (p == nullptr) return 0;
         void (*volatile release)(void *) = free;
         release(p);
         *(volatile int *)p = 1;
     } else if (argv[1][0] == 'l') {
         volatile char *p = (char *)malloc(32);
-        if (p == NULL) return 0;
+        if (p == nullptr) return 0;
         *p = 1;
     } else if (argv[1][0] == 'f') {
         volatile double zero = 0.0;
         volatile double quotient = 1.0 / zero;
         (void)quotient;
+    } else if (argv[1][0] == 'c') {
+        void (*target)(void) = no_argument;
+        void (*mismatched)(int);
+        static_assert(sizeof(target) == sizeof(mismatched));
+        memcpy(&mismatched, &target, sizeof(mismatched));
+        void (*volatile call)(int) = mismatched;
+        call(1);
     } else {
         volatile int max = INT_MAX;
         volatile int overflow = max + 1;
@@ -76,6 +86,8 @@ _C_TOKENS = re.compile(
 )
 _BANNED_CALLS = {
     "alloca",
+    "__builtin_alloca",
+    "__builtin_alloca_with_align",
     "gets",
     "strcpy",
     "strcat",
@@ -91,7 +103,11 @@ _SCANF_FORMAT_ARGS = {
     "vfscanf": 1,
     "vsscanf": 1,
 }
-_SCANF_STRINGS = re.compile(r"%%|%(?:l)?s")
+_SCANF_CONVERSIONS = re.compile(
+    r"%%|%(?:[0-9]+\$)?(?P<discard>\*)?(?P<width>[0-9]+)?(?P<allocate>m)?"
+    r"(?:hh|ll|[hljztL])?(?P<conversion>\[\^?\]?[^]]*\]|[a-zA-Z])",
+)
+_C_ESCAPE = re.compile(r"\\(?:[0-7]{1,3}|x[0-9a-fA-F]+|.)")
 
 
 def find_executable(explicit: str | None, candidates: tuple[str, ...]) -> str | None:
@@ -158,6 +174,7 @@ def check_sanitizer_runtime(
     language: str,
     env: dict[str, str],
     thread: bool = False,
+    function: bool = False,
 ) -> None:
     name = "tsan-probe" if thread else "asan-ubsan-probe"
     source = work / (name + ".c")
@@ -176,6 +193,8 @@ def check_sanitizer_runtime(
             ("float-divide-by-zero", "runtime error: division by zero"),
         )
     )
+    if function:
+        faults = (*faults, ("call", "through pointer to incorrect function type"))
     for fault, diagnostic in faults:
         result = run(
             [str(binary), fault], env=env, timeout=20, check=False, capture=True
@@ -185,6 +204,15 @@ def check_sanitizer_runtime(
                 f"{name}: expected fatal {fault} (status {result.returncode}); "
                 f"diagnostic: {diagnostic}\n{result.stdout}{result.stderr}",
             )
+
+
+def _decode_c_escape(match: re.Match[str]) -> str:
+    value = match[0][1:]
+    if value.startswith("x") and len(value) > 1:
+        return chr(int(value[1:], 16) & 0xFF)
+    if value[0] in "01234567":
+        return chr(int(value, 8) & 0xFF)
+    return value
 
 
 def _has_unbounded_scanf(tokens: list[str], open_paren: int, format_arg: int) -> bool:
@@ -201,8 +229,16 @@ def _has_unbounded_scanf(tokens: list[str], open_paren: int, format_arg: int) ->
         elif item == ")":
             depth -= 1
         elif arg == format_arg and item.startswith('"'):
-            literal.append(item[1:-1])
-    return any(match != "%%" for match in _SCANF_STRINGS.findall("".join(literal)))
+            literal.append(_C_ESCAPE.sub(_decode_c_escape, item[1:-1]))
+        elif arg == format_arg and item.startswith('R"'):
+            literal.append(item.partition("(")[2].rpartition(")")[0])
+    format_string = "".join(literal).partition("\0")[0]
+    return any(
+        spec["conversion"] is not None
+        and spec["conversion"].startswith(("s", "S", "["))
+        and not (spec["width"] or spec["discard"] or spec["allocate"])
+        for spec in _SCANF_CONVERSIONS.finditer(format_string)
+    )
 
 
 def _check_source_calls(path: Path) -> None:
@@ -236,13 +272,24 @@ def check_native_sources(
 ) -> None:
     for path in (*sources, *headers):
         _check_source_calls(path)
-    syntax = [*build, "-Werror=vla", "-fsyntax-only"]
-    for source in sources:
-        run([*syntax, str(source)], env=env)
-        if fallback:
-            run([*syntax, "-DCOMPAT_C23_FORCE_FALLBACK", str(source)], env=env)
-    for header in headers:
-        run([*syntax, "-x", language, "-include", str(header), "/dev/null"], env=env)
+    release = ("-O2", "-DNDEBUG")
+    modes = (
+        ((), release, (*release, "-DCOMPAT_C23_FORCE_FALLBACK"))
+        if fallback
+        else ((), release)
+    )
+    for mode in modes:
+        # None of these TUs use legitimately variable-bound parameter types.
+        syntax = [*build, *mode, "-Werror=vla", "-Werror=alloca", "-fsyntax-only"]
+        for source in sources:
+            run([*syntax, str(source)], env=env)
+        for header in headers:
+            stdin = "static_assert(1);\n"
+            run(
+                [*syntax, "-x", language, "-include", str(header), "-"],
+                env=env,
+                stdin=stdin,
+            )
 
 
 def check_static_analyzer(
@@ -252,11 +299,12 @@ def check_static_analyzer(
     env: dict[str, str],
 ) -> None:
     for source in sources:
+        release = [*build, "-O2", "-DNDEBUG"]
+        run([*release, "-c", str(source), "-o", "/dev/null"], env=env)
         run(
             [
-                *build,
-                "-O2",
-                "-DNDEBUG",
+                *release,
+                "-Werror=fortify-source",
                 "--analyze",
                 "-Xanalyzer",
                 "-analyzer-output=text",
@@ -268,6 +316,35 @@ def check_static_analyzer(
             ],
             env=env,
         )
+
+
+def check_codec_fuzzer(
+    build: list[str], source: Path, work: Path, *, env: dict[str, str]
+) -> None:
+    binary = work / "jni-utf-codec"
+    run(
+        [
+            *build,
+            "-g",
+            "-O1",
+            "-DTERMUX_FUZZ_CODEC",
+            "-Dmain=termux_native_smoke_main",
+            "-Werror=vla",
+            "-Werror=alloca",
+            "-fsanitize=fuzzer,address,undefined,float-divide-by-zero,function",
+            "-fno-sanitize-recover=all",
+            "-fno-omit-frame-pointer",
+            str(source),
+            "-o",
+            str(binary),
+        ],
+        env=env,
+    )
+    run(
+        [str(binary), "-runs=4000", "-max_len=4096", f"-artifact_prefix={work}/"],
+        env=env,
+        timeout=20,
+    )
 
 
 def android_analyzer(language: str, env: dict[str, str]) -> list[str] | None:

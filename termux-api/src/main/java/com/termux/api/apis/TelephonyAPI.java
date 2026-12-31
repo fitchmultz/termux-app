@@ -208,7 +208,7 @@ public class TelephonyAPI {
     }
 
     // Legacy TelephonyManager.getMeid() has no non-deprecated replacement for CDMA device_id lookup.
-    @SuppressLint({"HardwareIds", "MissingPermission"})
+    @SuppressLint("MissingPermission")
     @SuppressWarnings("deprecation")
     private static String readLegacyMeid(TelephonyManager manager) {
         return manager.getMeid();

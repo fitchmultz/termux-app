@@ -6,16 +6,13 @@ import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
 
 import com.termux.app.TermuxActivity;
-import com.termux.shared.shell.command.ExecutionCommand;
 import com.termux.shared.termux.TermuxConstants;
-import com.termux.shared.termux.shell.command.runner.terminal.TermuxSession;
 import com.termux.terminal.TerminalSession;
 
 import org.junit.Test;
 import org.robolectric.android.controller.ActivityController;
 import org.robolectric.annotation.Config;
 import org.robolectric.util.ReflectionHelpers;
-import org.robolectric.util.ReflectionHelpers.ClassParameter;
 
 import static org.junit.Assert.*;
 
@@ -45,12 +42,8 @@ public class KeyboardSessionTest extends KeyboardNavigationFixture {
             InputConnection old = activity.getTerminalView().onCreateInputConnection(new EditorInfo());
             old.setComposingText("old preedit", 1);
             // Give the fake finished process the real service exit callback, without starting a PTY.
-            TermuxSession existing = manager.mTermuxSessions.get(0);
-            manager.mTermuxSessions.set(0, ReflectionHelpers.callConstructor(TermuxSession.class,
-                ClassParameter.from(TerminalSession.class, first),
-                ClassParameter.from(ExecutionCommand.class, existing.getExecutionCommand()),
-                ClassParameter.from(TermuxSession.TermuxSessionClient.class, activity.getTermuxService()),
-                ClassParameter.from(boolean.class, false)));
+            var service = activity.getTermuxService();
+            ReflectionHelpers.setField(service.getTermuxSessionForTerminalSession(first), "mTermuxSessionClient", service);
             TestSessions.markShell(first, -1);
             TerminalImeComposingFixture.RecordingImm.clear();
             activity.getTermuxTerminalSessionClient().removeFinishedSession(first);

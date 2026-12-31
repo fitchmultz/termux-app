@@ -1,99 +1,50 @@
 package com.termux.shared.android;
 
-import android.annotation.SuppressLint;
+import android.system.ErrnoException;
+import android.system.Os;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import com.termux.shared.logger.Logger;
-import com.termux.shared.reflection.ReflectionUtils;
 
-import java.lang.reflect.Method;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 
-public class SELinuxUtils {
-
-    public static final String ANDROID_OS_SELINUX_CLASS = "android.os.SELinux";
+public final class SELinuxUtils {
 
     private static final String LOG_TAG = "SELinuxUtils";
 
-    /**
-     * Gets the security context of the current process.
-     *
-     * @return Returns a {@link String} representing the security context of the current process.
-     * This will be {@code null} if an exception is raised.
-     */
+    private SELinuxUtils() {}
+
     @Nullable
     public static String getContext() {
-        ReflectionUtils.bypassHiddenAPIReflectionRestrictions();
-        String methodName = "getContext";
         try {
-            // Android has no public API for the current process's SELinux context.
-            @SuppressLint("PrivateApi") Class<?> clazz = Class.forName(ANDROID_OS_SELINUX_CLASS);
-            Method method = ReflectionUtils.getDeclaredMethod(clazz, methodName);
-            if (method == null) {
-                Logger.logError(LOG_TAG, "Failed to get " + methodName + "() method of " + ANDROID_OS_SELINUX_CLASS + " class");
-                return null;
-            }
-
-            return (String) ReflectionUtils.invokeMethod(method, null).value;
-        } catch (Exception e) {
-            Logger.logStackTraceWithMessage(LOG_TAG, "Failed to call " + methodName + "() method of " + ANDROID_OS_SELINUX_CLASS + " class", e);
+            return decodeContext(Files.readAllBytes(Path.of("/proc/self/attr/current")));
+        } catch (IOException | SecurityException e) {
+            Logger.logStackTraceWithMessage(LOG_TAG, "Failed to read process security context", e);
             return null;
         }
     }
 
-    /**
-     * Get the security context of a given process id.
-     *
-     * @param pid The pid of process.
-     * @return Returns a {@link String} representing the security context of the given pid.
-     * This will be {@code null} if an exception is raised.
-     */
-    @Nullable
-    public static String getPidContext(int pid) {
-        ReflectionUtils.bypassHiddenAPIReflectionRestrictions();
-        String methodName = "getPidContext";
-        try {
-            // Android has no public API for a PID's SELinux context.
-            @SuppressLint("PrivateApi") Class<?> clazz = Class.forName(ANDROID_OS_SELINUX_CLASS);
-            Method method = ReflectionUtils.getDeclaredMethod(clazz, methodName, int.class);
-            if (method == null) {
-                Logger.logError(LOG_TAG, "Failed to get " + methodName + "() method of " + ANDROID_OS_SELINUX_CLASS + " class");
-                return null;
-            }
-
-            return (String) ReflectionUtils.invokeMethod(method, null, pid).value;
-        } catch (Exception e) {
-            Logger.logStackTraceWithMessage(LOG_TAG, "Failed to call " + methodName + "() method of " + ANDROID_OS_SELINUX_CLASS + " class", e);
-            return null;
-        }
-    }
-
-    /**
-     * Get the security context of a file object.
-     *
-     * @param path The pathname of the file object.
-     * @return Returns a {@link String} representing the security context of the file.
-     * This will be {@code null} if an exception is raised.
-     */
     @Nullable
     public static String getFileContext(@NonNull String path) {
-        ReflectionUtils.bypassHiddenAPIReflectionRestrictions();
-        String methodName = "getFileContext";
         try {
-            // Android has no public API for a file's SELinux context.
-            @SuppressLint("PrivateApi") Class<?> clazz = Class.forName(ANDROID_OS_SELINUX_CLASS);
-            Method method = ReflectionUtils.getDeclaredMethod(clazz, methodName, String.class);
-            if (method == null) {
-                Logger.logError(LOG_TAG, "Failed to get " + methodName + "() method of " + ANDROID_OS_SELINUX_CLASS + " class");
-                return null;
-            }
-
-            return (String) ReflectionUtils.invokeMethod(method, null, path).value;
-        } catch (Exception e) {
-            Logger.logStackTraceWithMessage(LOG_TAG, "Failed to call " + methodName + "() method of " + ANDROID_OS_SELINUX_CLASS + " class", e);
+            return decodeContext(Os.getxattr(path, "security.selinux"));
+        } catch (ErrnoException | SecurityException e) {
+            Logger.logStackTraceWithMessage(LOG_TAG, "Failed to read file security context", e);
             return null;
         }
     }
 
+    // Both kernel interfaces can include a trailing NUL, which cannot enter a shell environment.
+    @Nullable
+    private static String decodeContext(@Nullable byte[] bytes) {
+        if (bytes == null || bytes.length == 0) return null;
+        int length = bytes.length;
+        if (bytes[length - 1] == 0) length--;
+        return new String(bytes, 0, length, StandardCharsets.UTF_8);
+    }
 }
