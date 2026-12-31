@@ -1,7 +1,5 @@
 package com.termux.shared.shell;
 
-import android.annotation.SuppressLint;
-
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
@@ -21,7 +19,8 @@ public class ShellUtils {
         if (p == null) return -1;
         try {
             // Fold ART 37.0 returns the child's real PID; the public SDK lists it only from 37.2.
-            @SuppressLint("NewApi") long pid = p.pid();
+            //noinspection NewApi
+            long pid = p.pid();
             return pid > 0 ? Math.toIntExact(pid) : -1;
         } catch (NoSuchMethodError | UnsupportedOperationException | ArithmeticException e) {
             return -1;
