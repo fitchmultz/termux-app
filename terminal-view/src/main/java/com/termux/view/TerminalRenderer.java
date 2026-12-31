@@ -8,7 +8,6 @@ import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.RenderNode;
 import android.graphics.Typeface;
-import android.os.Build;
 
 import java.util.IdentityHashMap;
 
@@ -170,7 +169,7 @@ public final class TerminalRenderer {
 
         if (mCache != null && (mCache.emulator != emulator ||
             mCache.columns != columns || mCache.pool.length != rows)) clearRowCache();
-        boolean hardware = canvas.isHardwareAccelerated() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q;
+        boolean hardware = canvas.isHardwareAccelerated();
         if (hardware) {
             if (mCache == null) mCache = new RowCache(emulator, columns, rows);
             mCache.beginFrame(screen, topRow);

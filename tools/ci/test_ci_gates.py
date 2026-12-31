@@ -112,13 +112,16 @@ class GitTest(HostTest):
 
 
 class ActionPinTest(GitTest):
-    def check(
-        self, action: str, container: str, lines: int
-    ) -> subprocess.CompletedProcess[str]:
+    def run_checker(self) -> subprocess.CompletedProcess[str]:
         checker = self.write(
             "tools/ci/check_action_pins.py",
             (CI / "check_action_pins.py").read_text(encoding="utf-8"),
         )
+        return self.command(sys.executable, "-I", "-B", checker)
+
+    def check(
+        self, action: str, container: str, lines: int
+    ) -> subprocess.CompletedProcess[str]:
         self.write(
             ".github/workflows/checks.yml",
             "on: push\njobs:\n  check:\n    runs-on: ubuntu-26.04\n"
@@ -127,7 +130,7 @@ class ActionPinTest(GitTest):
             + "          message\n" * lines
             + "          EOF\n",
         )
-        return self.command(sys.executable, "-I", "-B", checker)
+        return self.run_checker()
 
     def test_rejects_unpinned_steps_images_and_long_heredocs(self) -> None:
         action = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
@@ -141,10 +144,56 @@ class ActionPinTest(GitTest):
                 self.reject(self.check(step, container, lines), diagnostic)
         self.succeeds(self.check(action, image, 15))
 
+    def test_discovers_yaml_actions_and_shell_scripts_in_the_worktree(self) -> None:
+        workflow = self.write(
+            ".github/workflows/checks.yaml",
+            "on: push\njobs:\n  check:\n    runs-on: ubuntu-26.04\n"
+            "    steps:\n      - uses: actions/checkout@v7\n",
+        )
+        heredoc = ["python3 - <<'PY'", *("print('hello')" for _ in range(16)), "PY"]
+        actions = []
+        for name in (
+            ".github/actions/setup/action.yaml",
+            ".github/actions/run/action.yml",
+        ):
+            actions.append(
+                self.write(
+                    name,
+                    "name: Run check\n"
+                    "description: Run a host check\n"
+                    "runs:\n  using: composite\n  steps:\n"
+                    "    - shell: bash\n      run: |\n"
+                    + "".join(f"        {line}\n" for line in heredoc),
+                )
+            )
+        script = self.write("tools/check.bash", "\n".join(heredoc) + "\n")
+        launcher = self.write(
+            "tools/check script",
+            "#!/usr/bin/env -S bash -e\n" + "\n".join(heredoc) + "\n",
+        )
+        self.succeeds(self.command("git", "add", "--", launcher))
 
-class JavaSizeTest(GitTest):
+        result = self.run_checker()
+        self.reject(result, f"{workflow.relative_to(self.work)}:6: pin action")
+        for source in (*actions, script, launcher):
+            self.assertRegex(
+                result.stderr,
+                rf"(?m)^{re.escape(str(source.relative_to(self.work)))}:\d+: "
+                r"heredoc 'PY' has 16 body lines \(max 15\)",
+            )
+
+        for source in (workflow, *actions, script, launcher):
+            source.unlink()
+        # Links are not worktree scripts, even when their targets contain shell text.
+        target = self.write("fixture.txt", "\n".join(heredoc) + "\n")
+        launcher.symlink_to(target)
+        script.symlink_to(target)
+        self.succeeds(self.run_checker())
+
+
+class FileSizeTest(GitTest):
     def check(self, *options: str) -> subprocess.CompletedProcess[str]:
-        return self.command("sh", CI / "check-java-size.sh", "--root", ".", *options)
+        return self.command("sh", ROOT / "tools/check-size.sh", "--root", ".", *options)
 
     def test_production_and_test_byte_ceilings(self) -> None:
         self.write("src/main/Production.java", "x" * 49152)
@@ -160,39 +209,72 @@ class JavaSizeTest(GitTest):
         self.write("src/main/Production.java", "é" * 24577)
         self.write("src/main/ExampleTests.java", "x" * 81921)
         result = self.check()
-        self.reject(result, '"src/main/Production.java": 49154 bytes (limit 49152)')
+        self.reject(result, "src/main/Production.java: 49154 bytes (limit 49152)")
         self.assertIn(
-            '"src/main/ExampleTests.java": 81921 bytes (limit 81920)', result.stderr
+            "src/main/ExampleTests.java: 81921 bytes (limit 81920)", result.stderr
+        )
+
+    def test_unbound_stacks_count_the_final_unterminated_line(self) -> None:
+        names = (
+            "src/main/Production.java",
+            "src/test/java/Fixture.java",
+            "src/main/Production.kt",
+            "build.gradle",
+            "settings.gradle.kts",
+            "Android.mk",
+            "AndroidManifest.xml",
+            "proguard-rules.pro",
+            ".github/workflows/check.yml",
+            ".github/actions/sample/action.yaml",
+        )
+        for name in names:
+            self.write(name, "\n" * 1999 + "// final line")
+        self.succeeds(self.check())
+        for name in names:
+            self.write(name, "\n" * 2000 + "// final line")
+        result = self.check()
+        self.assertEqual(1, result.returncode, result.stdout + result.stderr)
+        self.assertEqual(
+            {
+                f"{name}: 2013 bytes (limit {81920 if '/test/' in name else 49152}), "
+                "2001 lines (limit 2000)"
+                for name in names
+            },
+            set(result.stderr.splitlines()),
         )
 
     def test_override_is_finite_and_only_applies_to_the_exact_path(self) -> None:
-        name = "subdir/White space\nLarge.java"
-        self.write(name, "x" * 50000)
-        self.write("Large.java", "x" * 50000)
-        self.write(
+        name = "subdir/White space\nLarge\t.java"
+        literal = "subdir/White space%0ALarge%09.java"
+        self.write(name, "x" * 49998 + "\nx")
+        self.write(literal, "x" * 50000)
+        record = self.write(
             "custom.json",
             json.dumps(
                 {
                     "sizeOverrides": [
-                        {"path": name, "maxBytes": 50000},
-                        {"path": "Large.java", "maxBytes": 2**53},
+                        {"path": name, "maxBytes": 50000, "maxLines": 2},
+                        {"path": literal, "maxBytes": 2**53},
                     ]
                 }
             ),
         )
-        result = self.check("--record", "custom.json")
-        self.reject(result, '"Large.java": 50000 bytes (limit 49152)')
-        self.assertNotIn(json.dumps(name), result.stderr)
-        self.write("Large.java", "")
-        self.succeeds(self.check("--record", "custom.json"))
+        result = self.check("--record", str(record))
+        self.reject(result, f"{literal}: 50000 bytes (limit 49152)")
+        self.assertNotIn(name, result.stderr)
+        self.write(literal, "")
+        self.succeeds(self.check("--record", str(record)))
+        self.reject(self.check(), f"{name}: 50000 bytes (limit 49152)")
+        self.write(name, "x" * 49997 + "\nx\nx")
+        self.reject(self.check("--record", str(record)), "3 lines (limit 2)")
         self.write(name, "x" * 50001)
-        self.reject(self.check("--record", "custom.json"), "50001 bytes (limit 50000)")
+        self.reject(self.check("--record", str(record)), "50001 bytes (limit 50000)")
 
     def test_attributes_and_symlinked_files_or_parents_are_excluded(self) -> None:
         self.write(
             ".gitattributes",
-            "Generated.java linguist-generated=true\n"
-            "Vendor.java linguist-vendored\nExempt.java size-exempt\n"
+            "Generated.java linguist-generated=tRuE\n"
+            "Vendor.java linguist-vendored=yEs\nExempt.java size-exempt=tAbLe\n"
             "NotExempt.java size-exempt=false\n",
         )
         for name in ("Generated", "Vendor", "Exempt", "NotExempt"):
@@ -205,7 +287,7 @@ class JavaSizeTest(GitTest):
         indexed.unlink()
         indexed.parent.rmdir()
         indexed.parent.symlink_to(target.parent, target_is_directory=True)
-        self.reject(self.check(), '"NotExempt.java": 50000 bytes (limit 49152)')
+        self.reject(self.check(), "NotExempt.java: 50000 bytes (limit 49152)")
         self.write("NotExempt.java", "")
         self.succeeds(self.check())
 
@@ -255,12 +337,15 @@ class NativeGateTest(HostTest):
     def test_runtime_probe_rejects_a_real_compiler_without_instrumentation(
         self,
     ) -> None:
-        compiler = find_executable(None, ("cc", *CLANG_CANDIDATES))
+        compiler = find_executable(None, CLANG_CANDIDATES)
         if compiler is None:
-            self.fail("a host C compiler is required")
+            self.fail("host Clang is required")
         with self.assertRaisesRegex(SystemExit, "expected fatal uaf"):
             check_sanitizer_runtime(
-                [compiler, "-O1"], self.work, language="c", env=sanitizer_env()
+                [compiler, "-std=c23", "-O1"],
+                self.work,
+                language="c",
+                env=sanitizer_env(),
             )
 
     @unittest.skipUnless(
@@ -532,6 +617,7 @@ class LocalVerifyTest(GitTest):
         super().setUp()
         self.script = self.work / "tools/ci/local-verify.sh"
         self.script.parent.mkdir(parents=True)
+        shutil.copy(CI / "check-sources.sh", self.script.parent)
         shutil.copyfile(CI / self.script.name, self.script)
         wrapper = self.write("gradle/wrapper/gradle-wrapper.jar", "wrapper fixture")
         self.digest = hashlib.sha256(wrapper.read_bytes()).hexdigest()
@@ -562,9 +648,6 @@ class LocalVerifyTest(GitTest):
             "tools/check-size.sh",
             'printf "%s\\n" "$0 $*" >> "$TEST_WORK/standards-args"\n',
         )
-        shutil.copyfile(
-            CI / "check-java-size.sh", self.work / "tools/ci/check-java-size.sh"
-        )
         self.write(
             "tools/ci/check-static-profile.sh",
             'printf "versionName=0.1.0-fold.1\\nversionCode=42\\n"\n',
@@ -575,14 +658,15 @@ class LocalVerifyTest(GitTest):
         )
         self.write(
             "gradlew",
-            '#!/bin/bash\nprintf "%s\\n" "$@" > "$TEST_WORK/gradle-args"\n'
+            '#!/bin/bash\nprintf "%s\\n" "$*" >> "$TEST_WORK/gradle-args"\n'
             "mkdir -p app/build/outputs/apk/release\n"
             "touch app/build/outputs/apk/release/candidate.apk\n",
             executable=True,
         )
         extra_script = self.write("scripts/extra check.sh", "#!/bin/sh\n")
         self.write("scripts/untracked.sh", "#!/bin/sh\n")
-        self.succeeds(self.command("git", "add", "--", "gradlew", extra_script))
+        native = self.write("tools/codec.c", "int decode(void);\n")
+        self.succeeds(self.command("git", "add", "--", "gradlew", extra_script, native))
         for name, version in (
             ("ruff", "ruff 0.17.8"),
             ("ty", "ty 1.5.0"),
@@ -707,12 +791,16 @@ class LocalVerifyTest(GitTest):
             ],
             (self.work / "standards-args").read_text().splitlines(),
         )
-        self.assertIn("lintDebug", (self.work / "gradle-args").read_text().splitlines())
+        lint, build = (self.work / "gradle-args").read_text().splitlines()
+        self.assertIn("-PminSdkVersion=37 lintDebug", lint)
+        self.assertNotIn("minSdkVersion", build)
+        self.assertIn("testDebugUnitTest", build)
         self.assertEqual("run check\n", (self.work / "npm-args").read_text())
 
+        shutil.copyfile(ROOT / "tools/check-size.sh", self.work / "tools/check-size.sh")
         self.write("Oversize.java", "x" * 49153)
         (self.work / "gradle-args").unlink()
-        self.reject(self.local(), '"Oversize.java": 49153 bytes (limit 49152)')
+        self.reject(self.local(), "Oversize.java: 49153 bytes (limit 49152)")
         self.assertFalse((self.work / "gradle-args").exists())
 
     def test_missing_native_typescript_tools_trigger_dependency_reconciliation(

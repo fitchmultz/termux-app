@@ -185,7 +185,8 @@ if (png.toString("base64") !== encodedPng) {
 assert.equal(sha256(png), INPUT_SHA256, "Recovered input PNG changed");
 assert.equal(png.subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
 const dimensions = { widthPx: png.readUInt32BE(16), heightPx: png.readUInt32BE(20) };
-assert.deepEqual(dimensions, { widthPx: 480, heightPx: 680 });
+assert.equal(dimensions.widthPx, 480);
+assert.equal(dimensions.heightPx, 680);
 
 /** @type {unknown} */
 const rawPi = await import(pathToFileURL(sourcePath).href);

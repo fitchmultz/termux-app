@@ -371,7 +371,7 @@ public final class TermuxService extends Service implements AppShell.AppShellCli
 
     /** Process action to acquire Power and Wi-Fi WakeLocks. */
     // The user can hold the lock indefinitely until selecting Release Wakelock; exit also clears it.
-    @SuppressLint({"Wakelock", "WakelockTimeout", "BatteryLife"})
+    @SuppressLint({"Wakelock", "WakelockTimeout"})
     private void actionAcquireWakeLock() {
         if (mWakeLocks != null) {
             Logger.logDebug(LOG_TAG, "Ignoring acquiring WakeLocks since they are already held");
@@ -388,7 +388,6 @@ public final class TermuxService extends Service implements AppShell.AppShellCli
         try {
             WifiManager wm = getApplicationContext().getSystemService(WifiManager.class);
             // Android 14+ maps the former high-performance mode to this mode; the Fold 8 runs API 37.
-            @SuppressLint("InlinedApi")
             int wifiMode = WifiManager.WIFI_MODE_FULL_LOW_LATENCY;
             wifiLock = wm.createWifiLock(wifiMode, TermuxConstants.TERMUX_APP_NAME.toLowerCase(Locale.ROOT));
             wifiLock.acquire();
@@ -941,7 +940,7 @@ public final class TermuxService extends Service implements AppShell.AppShellCli
     }
 
     /**
-     * Borrows the manager's live session list, also observed by the activity's list adapter.
+     * Returns the manager's read-only live session list, also observed by the activity's list adapter.
      * This is not a snapshot and callers do not own membership or session cleanup.
      * UI observation and membership changes belong on the main thread through the service.
      * The method's lock protects only this call, not later iteration. Copy the list on its owning

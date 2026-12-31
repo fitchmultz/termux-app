@@ -26,6 +26,7 @@ import org.robolectric.annotation.Config;
 import org.robolectric.annotation.GraphicsMode;
 
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.Properties;
 
 import static org.junit.Assert.*;
@@ -51,7 +52,7 @@ public class SystemPaletteTest {
         dark.setProperty("cursor", "#ffffff");
         Application app = RuntimeEnvironment.getApplication();
         TermuxShellManager manager = TermuxShellManager.init(app);
-        manager.mTermuxSessions.clear();
+        List.copyOf(manager.mTermuxSessions).forEach(manager::untrackSession);
         int[] colors = TerminalColors.COLOR_SCHEME.mDefaultColors;
         int[] original = colors.clone();
         var service = Robolectric.buildService(TermuxService.class);
@@ -96,7 +97,7 @@ public class SystemPaletteTest {
                 }
             }
         } finally {
-            manager.mTermuxSessions.clear();
+            List.copyOf(manager.mTermuxSessions).forEach(manager::untrackSession);
             try {
                 service.destroy();
             } finally {

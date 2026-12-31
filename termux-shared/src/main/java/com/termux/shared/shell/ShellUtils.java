@@ -18,9 +18,11 @@ public class ShellUtils {
     public static int getPid(@Nullable Process p) {
         if (p == null) return -1;
         try {
+            // Fold ART 37.0 returns the child's real PID; the public SDK lists it only from 37.2.
+            //noinspection NewApi
             long pid = p.pid();
             return pid > 0 ? Math.toIntExact(pid) : -1;
-        } catch (UnsupportedOperationException | ArithmeticException e) {
+        } catch (NoSuchMethodError | UnsupportedOperationException | ArithmeticException e) {
             return -1;
         }
     }

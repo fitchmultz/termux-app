@@ -55,6 +55,7 @@ public class FileReceiverActivity extends AppCompatActivity {
     static final String URL_OPENER_PROGRAM = TermuxConstants.TERMUX_HOME_DIR_PATH + "/bin/termux-url-opener";
 
     private static final Executor RECEIVE_EXECUTOR = TermuxExecutors.newSingleDaemonExecutor("TermuxFileReceive");
+    private static final Executor COMPONENT_UPDATE_EXECUTOR = TermuxExecutors.newSingleDaemonExecutor("TermuxFileReceiverComponents");
     private final Handler mMain = new Handler(Looper.getMainLooper());
     private InputStream mPendingInput;
     private AlertDialog mNameDialog;
@@ -423,32 +424,25 @@ public class FileReceiverActivity extends AppCompatActivity {
      * {@link TermuxPropertyConstants#KEY_DISABLE_FILE_VIEW_RECEIVER} value.
      */
     public static void updateFileReceiverActivityComponentsState(@NonNull Context context) {
-        new Thread() {
-            @Override
-            public void run() {
-                TermuxAppSharedProperties properties = TermuxAppSharedProperties.getProperties();
+        updateFileReceiverActivityComponentsState(context, COMPONENT_UPDATE_EXECUTOR);
+    }
 
-                String errmsg;
-                boolean state;
+    static void updateFileReceiverActivityComponentsState(Context context, Executor executor) {
+        Context appContext = context.getApplicationContext();
+        executor.execute(() -> {
+            TermuxAppSharedProperties properties = TermuxAppSharedProperties.getProperties();
+            setReceiverComponentState(appContext, TERMUX_APP.FILE_SHARE_RECEIVER_ACTIVITY_CLASS_NAME,
+                !properties.isFileShareReceiverDisabled());
+            setReceiverComponentState(appContext, TERMUX_APP.FILE_VIEW_RECEIVER_ACTIVITY_CLASS_NAME,
+                !properties.isFileViewReceiverDisabled());
+        });
+    }
 
-                state = !properties.isFileShareReceiverDisabled();
-                Logger.logVerbose(LOG_TAG, "Setting " + TERMUX_APP.FILE_SHARE_RECEIVER_ACTIVITY_CLASS_NAME + " component state to " + state);
-                errmsg = PackageUtils.setComponentState(context,TermuxConstants.TERMUX_PACKAGE_NAME,
-                    TERMUX_APP.FILE_SHARE_RECEIVER_ACTIVITY_CLASS_NAME,
-                    state, null, false, false);
-                if (errmsg != null)
-                    Logger.logError(LOG_TAG, errmsg);
-
-                state = !properties.isFileViewReceiverDisabled();
-                Logger.logVerbose(LOG_TAG, "Setting " + TERMUX_APP.FILE_VIEW_RECEIVER_ACTIVITY_CLASS_NAME + " component state to " + state);
-                errmsg = PackageUtils.setComponentState(context,TermuxConstants.TERMUX_PACKAGE_NAME,
-                    TERMUX_APP.FILE_VIEW_RECEIVER_ACTIVITY_CLASS_NAME,
-                    state, null, false, false);
-                if (errmsg != null)
-                    Logger.logError(LOG_TAG, errmsg);
-
-            }
-        }.start();
+    private static void setReceiverComponentState(Context appContext, String className, boolean enabled) {
+        Logger.logVerbose(LOG_TAG, "Setting " + className + " component state to " + enabled);
+        String error = PackageUtils.setComponentState(appContext, TermuxConstants.TERMUX_PACKAGE_NAME,
+            className, enabled, null, false, false);
+        if (error != null) Logger.logError(LOG_TAG, error);
     }
 
 }

@@ -8,7 +8,7 @@ import os
 import re
 import subprocess
 import tempfile
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
@@ -389,9 +389,20 @@ def parse_lock_json(raw: object, *, require_archive_sha256: bool = False) -> Loc
     )
 
 
+def _stanzas(text: str) -> Iterator[str]:
+    # Stream one stanza at a time instead of retaining an entire Packages index
+    # as a second list of strings.
+    body = text.strip()
+    start = 0
+    for separator in re.finditer(r"\n\s*\n", body):
+        yield body[start : separator.start()]
+        start = separator.end()
+    yield body[start:]
+
+
 def paragraphs(text: str) -> list[dict[str, str]]:
     records: list[dict[str, str]] = []
-    for stanza in re.split(r"\n\s*\n", text.strip()):
+    for stanza in _stanzas(text):
         record: dict[str, str] = {}
         key: str | None = None
         for line in stanza.splitlines():

@@ -13,6 +13,7 @@
 #include <signal.h>
 #include <stdarg.h>
 #include <stdbool.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -50,7 +51,7 @@ struct Object {
 struct Block {
     void *pointer;
     size_t size;
-    bool active;
+    bool active, utf8;
 };
 struct Chars {
     jstring string;
@@ -102,11 +103,11 @@ static void add_local_ref(struct Object *value) {
     ++value->local_refs;
     ++state.local_refs;
 }
-static void track(void *pointer, size_t size) {
+static void track(void *pointer, size_t size, bool utf8) {
     CHECK(pointer != nullptr);
     for (int i = 0; i < MAX_BLOCKS; ++i) {
         if (!state.blocks[i].active) {
-            state.blocks[i] = (struct Block){pointer, size, true};
+            state.blocks[i] = (struct Block){pointer, size, true, utf8};
             ++state.active_blocks;
             return;
         }
@@ -129,7 +130,7 @@ static void *checked_malloc(size_t size) {
     void *pointer = malloc(size);
     CHECK(pointer != nullptr);
     memset(pointer, 0xa5, size);
-    track(pointer, size);
+    track(pointer, size, true);
     return pointer;
 }
 static void *checked_calloc(size_t count, size_t size) {
@@ -137,7 +138,7 @@ static void *checked_calloc(size_t count, size_t size) {
         return nullptr;
     void *pointer = calloc(count, size);
     CHECK(pointer != nullptr);
-    track(pointer, count * size);
+    track(pointer, count * size, false);
     return pointer;
 }
 static void checked_free(void *pointer) {
@@ -145,6 +146,11 @@ static void checked_free(void *pointer) {
         return;
     for (int i = 0; i < MAX_BLOCKS; ++i) {
         if (state.blocks[i].active && state.blocks[i].pointer == pointer) {
+            if (state.blocks[i].utf8) {
+                const unsigned char *bytes = pointer;
+                for (size_t j = 0; j < state.blocks[i].size; ++j)
+                    CHECK(bytes[j] == 0);
+            }
             state.blocks[i].active = false;
             --state.active_blocks;
             free(pointer);
@@ -614,7 +620,7 @@ static void run_utf16_conversion_tests(void) {
         } else {
             CHECK(!encoded && error && state.active_chars == 0);
         }
-        checked_free(encoded);
+        free_utf8(encoded);
     }
     command = UTF16_OBJECT(emoji);
     arg0 = UTF16_OBJECT(lone);
@@ -667,6 +673,10 @@ static void run_jni_entry_guard_tests(void) {
     state.expected_size = (struct winsize){30, 100, 900, 540};
     Java_com_termux_terminal_JNI_setPtyWindowSize(&environment, nullptr, PTM_FD, 30, 100, 9, 18);
     CHECK(state.ioctl_calls == 2);
+    state.expected_size = (struct winsize){0, UINT16_MAX, UINT16_MAX, 0};
+    Java_com_termux_terminal_JNI_setPtyWindowSize(&environment, nullptr, PTM_FD, -1, UINT16_MAX,
+                                                  UINT16_MAX, UINT16_MAX);
+    CHECK(state.ioctl_calls == 3);
     fake_close(PTM_FD);
     puts("PASS jni-entry-guards");
 }
@@ -711,6 +721,39 @@ static void run_path_lookup_tests(void) {
     }
     puts("PASS execve-path-async-safe");
 }
+#ifdef TERMUX_FUZZ_CODEC
+int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size);
+int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
+    reset("fuzz-utf16-to-utf8");
+    // Use explicit byte assembly rather than imposing alignment or endianness on fuzzer input.
+    constexpr size_t max_units = 2048u;
+    jchar units[max_units];
+    const size_t count = size / 2u;
+    if (count > max_units)
+        return 0;
+    bool contains_nul = false;
+    for (size_t i = 0; i < count; ++i) {
+        units[i] = (jchar)((uint32_t)data[2u * i] | ((uint32_t)data[2u * i + 1u] << 8u));
+        contains_nul |= units[i] == 0;
+    }
+    struct Object input = {.kind = STRING, .utf16 = units, .utf16_length = (jsize)count};
+    const char *error = nullptr;
+    char *encoded = jstring_to_utf8(&environment, (jstring)&input, &error);
+    CHECK(state.pending == NO_EXCEPTION && state.active_chars == 0);
+    if (contains_nul) {
+        CHECK(encoded == nullptr && error != nullptr);
+    } else {
+        CHECK(encoded != nullptr && error == nullptr);
+        CHECK(strlen(encoded) <= 3u * count);
+        free_utf8(encoded);
+    }
+    CHECK(state.active_blocks == 0 && state.local_refs == 0);
+    return 0;
+}
+
+// The sanitizer runtime supplies main in the fuzz build.
+int main(int argc, char **argv);
+#endif
 int main(int argc, char **argv) {
 #define FAULT(label, member, fault, exception) \
     {.name = label, .faults.member = fault, .expected_exception = exception}

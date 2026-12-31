@@ -22,13 +22,21 @@ buildscript {
     }
 }
 
+// Robolectric's shadows reference two framework annotations omitted from the public SDK.
+// Expose only those classes to javac, never the rest of the Android runtime or hidden APIs.
+def robolectricSdk = configurations.detachedConfiguration(
+    dependencies.create("org.robolectric:android-all-instrumented:17-robolectric-16653203-i7@jar")
+)
+tasks.register("robolectricAnnotations", Jar) {
+    archiveFileName = "robolectric-annotations.jar"
+    destinationDirectory = layout.buildDirectory.dir("test-annotations")
+    from(zipTree(robolectricSdk.singleFile)) {
+        include "android/annotation/RequiresApi.class", "android/annotation/RequiresPermission*.class"
+    }
+}
+
 subprojects {
     tasks.withType(JavaCompile).configureEach {
-        def isUnitTest = name.endsWith("UnitTestJavaWithJavac")
-        options.compilerArgs.addAll(
-            isUnitTest
-                ? ["-Xlint:all", "-Xlint:-classfile", "-Werror"]
-                : ["-Xlint:all", "-Werror"]
-        )
+        options.compilerArgs.addAll(["-Xlint:all", "-Werror"])
     }
 }

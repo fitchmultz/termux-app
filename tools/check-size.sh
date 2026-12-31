@@ -101,8 +101,9 @@ elif [ -f "$record_file" ]; then
             Number.isSafeInteger(item.maxLines) && item.maxLines >= 1
               ? item.maxLines
               : 0;
+          const path = item.path.replaceAll("%", "%25").replaceAll("\t", "%09").replaceAll("\n", "%0A");
           process.stdout.write(
-            item.path + "\t" + String(item.maxBytes) + "\t" + String(ml) + "\n"
+            path + "\t" + String(item.maxBytes) + "\t" + String(ml) + "\n"
           );
         }
       }
@@ -111,9 +112,17 @@ elif [ -f "$record_file" ]; then
 fi
 
 if [ -f "$overrides_file" ]; then
+  # Keep TSV input paths literal; escape their percent signs in the lookup map.
   awk '
     /^[[:space:]]*#/ || /^[[:space:]]*$/ { next }
-    { print }
+    {
+      sep = index($0, "\t")
+      if (sep > 0) {
+        path = substr($0, 1, sep - 1)
+        gsub(/%/, "%25", path)
+        print path substr($0, sep)
+      }
+    }
   ' "$overrides_file" >> "$overrides_tmp"
 fi
 
@@ -132,7 +141,7 @@ xargs -0 -n 64 sh -ec '
   for f do
     p="./$f"
     while [ "$p" != . ] && [ ! -L "$p" ]; do p=${p%/*}; done
-    if [ "$p" = . ] && [ -f "./$f" ] && [ -r "./$f" ]; then
+    if [ "$p" = . ] && [ -f "./$f" ]; then
       set -- "$@" "$f"
     fi
   done
@@ -146,7 +155,7 @@ xargs -0 -n 64 sh -ec '
     for _ in 1 2 3; do
       IFS= read -r attr
       case "${attr##*: }" in
-        set|true|TRUE|True|yes|YES|Yes|1|table|TABLE|Table)
+        [Ss][Ee][Tt]|[Tt][Rr][Uu][Ee]|[Yy][Ee][Ss]|1|[Tt][Aa][Bb][Ll][Ee])
           exempt=1
           ;;
       esac
@@ -240,6 +249,8 @@ awk_prog='\''
     else if (f ~ /\.(py|pyi)$/) kind = "py"
     else if (f ~ /\.go$/) kind = "go"
     else if (f ~ /\.cs$/) kind = "cs"
+    else if (f ~ /\.(gradle(\.kts)?|xml|mk|pro|ya?ml)$/) kind = "build"
+    else if (f ~ /\.(java|kt)$/) kind = "jvm"
     else if (f ~ /\.swift$/) kind = "swift"
     else if (f ~ /\.(c|cpp|cc|cxx|m|mm|metal)$/) kind = "csrc"
     else if (f ~ /\.(h|hpp|hh|hxx|metalh)$/) kind = "chdr"
@@ -268,6 +279,10 @@ awk_prog='\''
     } else if (kind == "cs") {
       if (f ~ /(^|\/)(tests|[^\/]*Tests)\//) is_test = 1
       max_l = is_test ? 1800 : 900
+    } else if (kind == "jvm" || kind == "build") {
+      if (kind == "jvm" && (f ~ /(^|\/)(test|androidTest)\// || f ~ /Tests?\.(java|kt)$/)) is_test = 1
+      # Unbound stacks use the baseline single-read line limit.
+      max_l = 2000
     } else if (kind == "swift") {
       if (f ~ /(^|\/)Tests\// || f ~ /Tests\.swift$/) is_test = 1
       max_l = is_test ? 1600 : 800
@@ -336,8 +351,13 @@ awk_prog='\''
       split(spec, lim, " ")
       max_b = lim[1] + 0
       max_l = lim[2] + 0
-      if (f in ov_bytes && ov_bytes[f] > 0) max_b = ov_bytes[f]
-      if (f in ov_lines) max_l = ov_lines[f]
+      # Match JSON overrides even when a path contains TSV delimiters.
+      key = f
+      gsub(/%/, "%25", key)
+      gsub(/\t/, "%09", key)
+      gsub(/\n/, "%0A", key)
+      if (key in ov_bytes && ov_bytes[key] > 0) max_b = ov_bytes[key]
+      if (key in ov_lines) max_l = ov_lines[key]
       if (b > max_b || (max_l > 0 && l > max_l)) {
         line_limit = max_l > 0 ? max_l : "unlimited"
         printf "%s: %d bytes (limit %d), %d lines (limit %s)\n", f, b, max_b, l, line_limit > "/dev/stderr"
@@ -376,7 +396,8 @@ while [ "$n" -gt 0 ]; do
 
   case "$f" in
     *.ts|*.tsx|*.mts|*.cts|*.js|*.jsx|*.mjs|*.cjs|\
-    *.rs|*.py|*.pyi|*.cs|*.swift|\
+    *.rs|*.py|*.pyi|*.cs|*.java|*.kt|*.gradle|*.gradle.kts|*.swift|\
+    *.xml|*.mk|*.pro|*.yml|*.yaml|\
     *.c|*.cpp|*.cc|*.cxx|*.m|*.mm|*.metal|\
     *.h|*.hpp|*.hh|*.hxx|*.metalh|\
     *.css|*.sh|*.bash)
@@ -387,7 +408,8 @@ while [ "$n" -gt 0 ]; do
       fi
       ;;
     *)
-      IFS= read -r shebang < "./$f" || :
+      shebang=
+      { IFS= read -r shebang || :; } < "./$f" || exit 1
       case "$shebang" in
         "#!"*python*|"#!"*node*|"#!"*sh*)
           ;;

@@ -1,11 +1,9 @@
 package com.termux.shared.android;
 
-import android.annotation.SuppressLint;
 import android.app.ActivityManager;
 import android.app.admin.DevicePolicyManager;
 import android.content.ComponentName;
 import android.content.Context;
-import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
@@ -702,35 +700,6 @@ public class PackageUtils {
         }
 
         return null;
-    }
-
-    /**
-     * Check if an {@link android.app.Activity} {@link ComponentName} can be called by calling
-     * {@link PackageManager#queryIntentActivities(Intent, int)}.
-     *
-     * @param context The {@link Context} for operations.
-     * @param packageName The package name of the component.
-     * @param className The {@link Class} name of the component.
-     * @param flags The flags to filter results.
-     * @return Returns {@code true} if it exists, otherwise {@code false}.
-     */
-    public static boolean doesActivityComponentExist(@NonNull final Context context, @NonNull String packageName,
-                                                     @NonNull String className, int flags) {
-        try {
-            PackageManager packageManager = context.getPackageManager();
-            if (packageManager != null) {
-                Intent intent = new Intent();
-                intent.setClassName(packageName, className);
-                // The current target SDK (28) is exempt from Android 11 package visibility filtering.
-                @SuppressLint("QueryPermissionsNeeded") boolean exists =
-                    !packageManager.queryIntentActivities(intent, PackageManager.ResolveInfoFlags.of(flags)).isEmpty();
-                return exists;
-            }
-        } catch (final Exception e) {
-            // ignore
-        }
-
-        return false;
     }
 
 }

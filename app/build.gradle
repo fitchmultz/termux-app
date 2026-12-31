@@ -82,9 +82,6 @@ android {
     lint {
         abortOnError = true
         warningsAsErrors = true
-        // Standing waiver android-target-sdk-28-fold8 (.fitchhub/standards-record.json):
-        // Fold 8 runs Android 17 (API 37); minSdk/targetSdk 28 keeps prefix execve() working.
-        disable 'NewApi', 'InlinedApi'
     }
 
     testOptions {
@@ -118,6 +115,7 @@ dependencies {
     implementation project(":termux-shared")
 
     testImplementation "junit:junit:4.13.2"
+    testCompileOnly files(rootProject.tasks.named("robolectricAnnotations"))
     testImplementation "org.robolectric:robolectric:4.18.1"
 }
 

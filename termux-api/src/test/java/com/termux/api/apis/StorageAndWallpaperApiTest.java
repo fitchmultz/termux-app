@@ -32,7 +32,6 @@ import org.robolectric.annotation.GraphicsMode;
 import org.robolectric.annotation.Implementation;
 import org.robolectric.annotation.Implements;
 import org.robolectric.shadows.ShadowActivity;
-import org.robolectric.shadows.ShadowWallpaperManager;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -101,7 +100,7 @@ public class StorageAndWallpaperApiTest {
     }
 
     @Implements(WallpaperManager.class)
-    public static class TrackingWallpaperManagerShadow extends ShadowWallpaperManager {
+    public static class TrackingWallpaperManagerShadow {
         static final AtomicReference<Bitmap> lastSetBitmap = new AtomicReference<>();
         static final AtomicBoolean throwOnSetBitmap = new AtomicBoolean(false);
         static int lastWidth = -1;
@@ -114,20 +113,13 @@ public class StorageAndWallpaperApiTest {
             lastHeight = -1;
         }
 
-        // Generic type-erasure sneakyThrow lets the shadow throw checked IOException from WallpaperManager.setBitmap().
-        @SuppressWarnings("unchecked")
-        private static <E extends Throwable> void sneakyThrow(Throwable t) throws E {
-            throw (E) t;
-        }
-
         @Implementation
-        @Override
-        public int setBitmap(Bitmap fullImage, Rect visibleCropHint, boolean allowBackup, int which) {
+        public int setBitmap(Bitmap fullImage, Rect visibleCropHint, boolean allowBackup, int which) throws IOException {
             lastSetBitmap.set(fullImage);
             lastWidth = fullImage != null ? fullImage.getWidth() : -1;
             lastHeight = fullImage != null ? fullImage.getHeight() : -1;
             if (throwOnSetBitmap.get()) {
-                sneakyThrow(new IOException("simulated wallpaper write failure"));
+                throw new IOException("simulated wallpaper write failure");
             }
             return 1;
         }

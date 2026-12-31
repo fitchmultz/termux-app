@@ -1,6 +1,5 @@
 package com.termux.api.apis;
 
-import android.annotation.SuppressLint;
 import android.content.Context;
 import android.content.Intent;
 import android.security.keystore.KeyGenParameterSpec;
@@ -193,8 +192,6 @@ public class KeystoreAPI {
      *     </li>
      * </ul>
      */
-    // CLI `purposes` bitmask and `digests` array come from termux-keystore intent extras at runtime.
-    @SuppressLint("WrongConstant")
     private static void generateKey(TermuxApiReceiver apiReceiver, Context context, final Intent intent) {
         ResultReturner.returnData(apiReceiver, context, intent, out -> {
             String alias = intent.getStringExtra("alias");
@@ -216,6 +213,8 @@ public class KeystoreAPI {
             KeyGenParameterSpec.Builder builder =
                     new KeyGenParameterSpec.Builder(alias, purposes);
 
+            // The CLI supplies digest names at runtime; the Android Keystore provider validates them.
+            //noinspection WrongConstant
             builder.setDigests(digests);
             if (KeyProperties.KEY_ALGORITHM_RSA.equalsIgnoreCase(algorithm)) {
                 // only the exponent 65537 is supported for now

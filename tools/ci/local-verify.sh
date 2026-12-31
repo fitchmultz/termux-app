@@ -44,7 +44,7 @@ CHILD_PID=""
 cleanup() {
   trap - EXIT HUP INT TERM
   if [ -n "$CHILD_PID" ]; then
-    kill "$CHILD_PID" 2>/dev/null || true
+    kill -- "-$CHILD_PID" 2>/dev/null || kill "$CHILD_PID" 2>/dev/null || true
     wait "$CHILD_PID" 2>/dev/null || true
     CHILD_PID=""
   fi
@@ -60,8 +60,10 @@ trap 'cleanup; exit 143' TERM
 
 run_tracked() {
   local rc=0
+  set -m
   "$@" &
   CHILD_PID=$!
+  set +m
   wait "$CHILD_PID" || rc=$?
   CHILD_PID=""
   return "$rc"
@@ -201,18 +203,7 @@ fi
 ruff check .
 ruff format --check .
 ty check --error-on-warning --output-format concise
-git ls-files --deduplicate -z -- '*.sh' gradlew | xargs -0 shellcheck --
-actionlint -config-file .github/actionlint.yaml -shellcheck "$(command -v shellcheck)" .github/workflows/*.yml
-"$CLANG_FORMAT_BIN" --dry-run --Werror \
-  terminal-emulator/src/main/jni/termux.c \
-  terminal-emulator/src/main/jni/termux_jni.h \
-  terminal-emulator/src/main/jni/compat_c23.h \
-  termux-shared/src/main/cpp/local-socket.cpp \
-  termux-shared/src/main/cpp/local-socket-core.cpp \
-  termux-shared/src/main/cpp/local-socket-core.h \
-  termux-shared/src/test/cpp/local-socket-test.cpp \
-  termux-shared/src/test/cpp/android/log.h \
-  tools/ci/jni_cleanup_harness_test.c
+bash tools/ci/check-sources.sh "$CLANG_FORMAT_BIN"
 
 if command -v sha256sum >/dev/null 2>&1; then
   CI_LOCK_SHA="$(sha256sum "$ROOT/tools/ci/package-lock.json" | cut -d' ' -f1)"
@@ -233,7 +224,6 @@ if [ ! -x "$ROOT/tools/ci/node_modules/.bin/oxlint" ] \
 fi
 (cd "$ROOT/tools/ci" && npm run check)
 sh tools/check-size.sh --root .
-sh tools/ci/check-java-size.sh --root .
 node tools/ci/check-waivers.mjs --root . --probe
 python3 -I -B tools/ci/check_action_pins.py
 
@@ -249,6 +239,12 @@ FOLD_VERSION_CODE="$(profile_val versionCode)"
 if [ "$HOST_ONLY" -eq 1 ]; then
   echo "==> Host-only mode on $(uname -s): Linux-only C/JNI harnesses did NOT run (unverified). For C/JNI or local-socket changes, run on Linux or dispatch run_tests.yml."
 elif [ "$(uname -s)" = "Linux" ]; then
+  if [ -z "${ANDROID_NDK_HOME:-}" ] && [ -n "${ANDROID_HOME:-}" ]; then
+    ndk_version="$(awk -F= '$1 ~ /^[[:space:]]*ndkVersion[[:space:]]*$/ { gsub(/^[[:space:]]+|[[:space:]]+$/, "", $2); print $2; exit }' gradle.properties)"
+    if [ -n "$ndk_version" ]; then
+      export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$ndk_version"
+    fi
+  fi
   echo "==> Linux JNI cleanup checks"
   python3 tools/ci/check-jni-cleanup.py --sanitizers require
   echo "==> Linux AF_UNIX socket boundary checks"
@@ -264,7 +260,9 @@ if [ "$REBUILD_BOOTSTRAP" -eq 1 ]; then
   rm -f "$BOOTSTRAP_ZIP"
 fi
 
-TASKS=(testDebugUnitTest lintDebug)
+# Lint the actual runtime floor without changing the install contract of any APK.
+./gradlew "${EXTRA_GRADLE_FLAGS[@]}" -PminSdkVersion=37 lintDebug
+TASKS=(testDebugUnitTest)
 if [ "$REBUILD_BOOTSTRAP" -eq 1 ]; then
   TASKS+=(:app:generateBootstrap)
 fi

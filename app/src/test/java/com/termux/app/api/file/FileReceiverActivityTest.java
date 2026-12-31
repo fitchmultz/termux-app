@@ -1,10 +1,20 @@
 package com.termux.app.api.file;
 
+import android.app.Activity;
+import android.content.ComponentName;
+import android.content.Context;
+import android.content.ContextWrapper;
+import android.content.pm.PackageManager;
+
+import com.termux.shared.termux.TermuxConstants.TERMUX_APP;
+import com.termux.shared.termux.settings.properties.TermuxAppSharedProperties;
+
 import org.junit.Assert;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.Robolectric;
+import org.robolectric.RuntimeEnvironment;
 import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
 import org.robolectric.shadows.ShadowAlertDialog;
@@ -12,12 +22,55 @@ import org.robolectric.shadows.ShadowAlertDialog;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
 
 @RunWith(RobolectricTestRunner.class)
 @Config(application = android.app.Application.class)
 public class FileReceiverActivityTest {
+
+    @Test
+    public void queuedComponentUpdateUsesOnlyApplicationContextAfterActivityDestruction() {
+        Context app = RuntimeEnvironment.getApplication();
+        var properties = TermuxAppSharedProperties.init(app);
+        var packageManager = app.getPackageManager();
+        var share = new ComponentName(app, TERMUX_APP.FILE_SHARE_RECEIVER_ACTIVITY_CLASS_NAME);
+        var view = new ComponentName(app, TERMUX_APP.FILE_VIEW_RECEIVER_ACTIVITY_CLASS_NAME);
+        int expectedShare = componentState(!properties.isFileShareReceiverDisabled());
+        int expectedView = componentState(!properties.isFileViewReceiverDisabled());
+        packageManager.setComponentEnabledSetting(share, componentState(properties.isFileShareReceiverDisabled()),
+            PackageManager.DONT_KILL_APP);
+        packageManager.setComponentEnabledSetting(view, componentState(properties.isFileViewReceiverDisabled()),
+            PackageManager.DONT_KILL_APP);
+
+        var worker = new ArrayDeque<Runnable>();
+        Activity activity;
+        try (var controller = Robolectric.buildActivity(Activity.class).setup()) {
+            activity = controller.get();
+            Context caller = new ContextWrapper(activity) {
+                @Override public Context getApplicationContext() {
+                    Assert.assertFalse("The caller has been destroyed", activity.isDestroyed());
+                    return super.getApplicationContext();
+                }
+
+                @Override public PackageManager getPackageManager() {
+                    throw new AssertionError("Component updates must not use the activity context");
+                }
+            };
+            FileReceiverActivity.updateFileReceiverActivityComponentsState(caller, worker::add);
+            Assert.assertNotEquals(expectedShare, packageManager.getComponentEnabledSetting(share));
+            Assert.assertNotEquals(expectedView, packageManager.getComponentEnabledSetting(view));
+        }
+        Assert.assertTrue(activity.isDestroyed());
+        worker.remove().run();
+        Assert.assertEquals(expectedShare, packageManager.getComponentEnabledSetting(share));
+        Assert.assertEquals(expectedView, packageManager.getComponentEnabledSetting(view));
+    }
+
+    private static int componentState(boolean enabled) {
+        return enabled ? PackageManager.COMPONENT_ENABLED_STATE_ENABLED : PackageManager.COMPONENT_ENABLED_STATE_DISABLED;
+    }
 
     private static final class ReceivedInput extends InputStream {
         int closes;

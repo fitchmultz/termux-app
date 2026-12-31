@@ -22,8 +22,8 @@ android {
         minSdk = providers.gradleProperty("minSdkVersion").get().toInteger()
         targetSdk = providers.gradleProperty("targetSdkVersion").get().toInteger()
         // Upstream v0.54.1 is 1004. Keep Fold companion updates monotonic independently of :app.
-        versionCode = 1010
-        versionName = "0.54.1-fold.6"
+        versionCode = 1011
+        versionName = "0.54.1-fold.7"
         manifestPlaceholders.TERMUX_PACKAGE_NAME = "com.termux"
         ndk {
             abiFilters.addAll(rootProject.ext.foldProfile.supportedAbis)
@@ -57,8 +57,6 @@ android {
     lint {
         abortOnError = true
         warningsAsErrors = true
-        // Standing waiver android-target-sdk-28-fold8 (.fitchhub/standards-record.json).
-        disable 'NewApi', 'InlinedApi'
     }
 
     testOptions {
@@ -90,5 +88,6 @@ dependencies {
     implementation "com.google.android.material:material:$materialVersion"
 
     testImplementation "junit:junit:4.13.2"
+    testCompileOnly files(rootProject.tasks.named("robolectricAnnotations"))
     testImplementation "org.robolectric:robolectric:4.18.1"
 }

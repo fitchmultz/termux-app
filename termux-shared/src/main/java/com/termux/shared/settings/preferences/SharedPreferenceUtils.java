@@ -1,6 +1,5 @@
 package com.termux.shared.settings.preferences;
 
-import android.annotation.SuppressLint;
 import android.content.Context;
 import android.content.SharedPreferences;
 
@@ -215,7 +214,7 @@ public class SharedPreferenceUtils {
         persist(sharedPreferences.edit().putString(key, value), key, commitToFile);
     }
 
-    @SuppressLint("ApplySharedPref") // Cross-process readers need the write to finish before reloading from disk.
+    // Cross-process readers need the write to finish before reloading from disk.
     private static void persist(SharedPreferences.Editor editor, String key, boolean commitToFile) {
         if (commitToFile) {
             if (!editor.commit())

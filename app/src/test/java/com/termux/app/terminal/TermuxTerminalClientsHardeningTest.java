@@ -22,7 +22,6 @@ import com.termux.app.terminal.io.TermuxTerminalExtraKeys;
 import com.termux.shared.activities.ReportActivity;
 import com.termux.shared.termux.extrakeys.ExtraKeysConstants;
 import com.termux.shared.termux.settings.properties.TermuxPropertyConstants;
-import com.termux.shared.termux.shell.command.runner.terminal.TermuxSession;
 import com.termux.terminal.TerminalSession;
 import com.termux.view.TerminalView;
 
@@ -31,7 +30,6 @@ import org.robolectric.Shadows;
 import org.robolectric.android.controller.ActivityController;
 import org.robolectric.shadows.ShadowDialog;
 import org.robolectric.util.ReflectionHelpers;
-import org.robolectric.util.ReflectionHelpers.ClassParameter;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
@@ -82,13 +80,8 @@ public class TermuxTerminalClientsHardeningTest extends KeyboardNavigationFixtur
     }
 
     private void attachServiceRemovalClient(TermuxActivity activity, TerminalSession session) {
-        int index = activity.getTermuxService().getIndexOfSession(session);
-        TermuxSession existing = manager.mTermuxSessions.get(index);
-        manager.mTermuxSessions.set(index, ReflectionHelpers.callConstructor(TermuxSession.class,
-            ClassParameter.from(TerminalSession.class, session),
-            ClassParameter.from(com.termux.shared.shell.command.ExecutionCommand.class, existing.getExecutionCommand()),
-            ClassParameter.from(TermuxSession.TermuxSessionClient.class, activity.getTermuxService()),
-            ClassParameter.from(boolean.class, false)));
+        var service = activity.getTermuxService();
+        ReflectionHelpers.setField(service.getTermuxSessionForTerminalSession(session), "mTermuxSessionClient", service);
     }
 
     // R03-1: Ctrl+Alt hardware shortcuts consume repeats without re-firing actions; unrecognized keys pass through.

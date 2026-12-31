@@ -47,17 +47,23 @@ static int throw_runtime_exception(JNIEnv *env, char const *message) {
     jclass exClass = (*env)->FindClass(env, "java/lang/RuntimeException");
     if (!(*env)->ExceptionCheck(env) && exClass)
         (*env)->ThrowNew(env, exClass, message);
+    // DeleteLocalRef is permitted with the exception pending.
     if (exClass)
         (*env)->DeleteLocalRef(env, exClass);
     return -1;
 }
 
-static void free_string_array(char **array) {
-    if (!array)
-        return;
+static void free_utf8(char *text) {
+    if (text) {
+        // jstring_to_utf8 allocates exactly the encoded length plus the terminator.
+        compat_c23_wipe(text, strlen(text) + 1u);
+        free(text);
+    }
+}
+
+static void free_strings(char **array) {
     for (char **item = array; *item; ++item)
-        free(*item);
-    free(array);
+        free_utf8(*item);
 }
 
 static int open_retry(const char *path, int flags) {
@@ -92,7 +98,21 @@ static int ioctl_winsize_retry(int fd, struct winsize *sz) {
     return ret;
 }
 
-static char *jstring_to_utf8(JNIEnv *env, jstring str, char const **error_message) {
+static uint32_t next_code_point(const jchar *chars, size_t len, size_t *index) {
+    const uint32_t first = chars[(*index)++];
+    if (first < 0xD800u || first > 0xDFFFu)
+        return first;
+    if (first <= 0xDBFFu && *index < len) {
+        const uint32_t low = chars[*index];
+        if (low >= 0xDC00u && low <= 0xDFFFu) {
+            ++*index;
+            return 0x10000u + (((first - 0xD800u) << 10u) | (low - 0xDC00u));
+        }
+    }
+    return 0xFFFDu;
+}
+
+[[nodiscard]] static char *jstring_to_utf8(JNIEnv *env, jstring str, char const **error_message) {
     jsize raw_len = (*env)->GetStringLength(env, str);
     if ((*env)->ExceptionCheck(env))
         return nullptr;
@@ -103,93 +123,65 @@ static char *jstring_to_utf8(JNIEnv *env, jstring str, char const **error_messag
 
     size_t len = (size_t)raw_len;
     const jchar *chars = (*env)->GetStringChars(env, str, nullptr);
-    if ((*env)->ExceptionCheck(env)) {
-        if (chars)
-            (*env)->ReleaseStringChars(env, str, chars);
-        return nullptr;
-    }
+    unsigned char *out = nullptr;
+    if ((*env)->ExceptionCheck(env))
+        goto cleanup;
     if (!chars) {
         *error_message = "GetStringChars() failed";
-        return nullptr;
+        goto cleanup;
     }
 
     size_t utf8_len = 0;
-    for (size_t i = 0; i < len; ++i) {
-        uint32_t cp = chars[i];
+    for (size_t i = 0; i < len;) {
+        const uint32_t cp = next_code_point(chars, len, &i);
         if (cp == 0u) {
-            (*env)->ReleaseStringChars(env, str, chars);
             *error_message = "String contains embedded NUL";
-            return nullptr;
+            goto cleanup;
         }
-        size_t add = 0;
-        if (cp <= 0x7Fu) {
-            add = 1u;
-        } else if (cp <= 0x7FFu) {
-            add = 2u;
-        } else if (cp >= 0xD800u && cp <= 0xDBFFu) {
-            if (i + 1u < len && chars[i + 1u] >= 0xDC00u && chars[i + 1u] <= 0xDFFFu) {
-                ++i;
-                add = 4u;
-            } else {
-                add = 3u;
-            }
-        } else {
-            add = 3u;
-        }
+        const size_t add = cp <= 0x7Fu ? 1u : cp <= 0x7FFu ? 2u : cp <= 0xFFFFu ? 3u : 4u;
         if (ckd_add(&utf8_len, utf8_len, add)) {
-            (*env)->ReleaseStringChars(env, str, chars);
             *error_message = "UTF-8 string length overflow";
-            return nullptr;
+            goto cleanup;
         }
     }
 
     size_t capacity;
     if (ckd_add(&capacity, utf8_len, 1u)) {
-        (*env)->ReleaseStringChars(env, str, chars);
         *error_message = "UTF-8 string length overflow";
-        return nullptr;
+        goto cleanup;
     }
-    char *out = malloc(capacity);
+    out = malloc(capacity);
     if (!out) {
-        (*env)->ReleaseStringChars(env, str, chars);
         *error_message = "malloc() failed for UTF-8 string";
-        return nullptr;
+        goto cleanup;
     }
 
     size_t pos = 0;
-    for (size_t i = 0; i < len; ++i) {
-        uint32_t cp = chars[i];
-        if (cp >= 0xD800u && cp <= 0xDBFFu) {
-            if (i + 1u < len && chars[i + 1u] >= 0xDC00u && chars[i + 1u] <= 0xDFFFu) {
-                uint32_t low = chars[++i];
-                cp = 0x10000u + (((cp - 0xD800u) << 10u) | (low - 0xDC00u));
-            } else {
-                cp = 0xFFFDu;
-            }
-        } else if (cp >= 0xDC00u && cp <= 0xDFFFu) {
-            cp = 0xFFFDu;
-        }
+    for (size_t i = 0; i < len;) {
+        const uint32_t cp = next_code_point(chars, len, &i);
 
         if (cp <= 0x7Fu) {
-            out[pos++] = (char)cp;
+            out[pos++] = (unsigned char)cp;
         } else if (cp <= 0x7FFu) {
-            out[pos++] = (char)(0xC0u | (cp >> 6u));
-            out[pos++] = (char)(0x80u | (cp & 0x3Fu));
+            out[pos++] = (unsigned char)(0xC0u | (cp >> 6u));
+            out[pos++] = (unsigned char)(0x80u | (cp & 0x3Fu));
         } else if (cp <= 0xFFFFu) {
-            out[pos++] = (char)(0xE0u | (cp >> 12u));
-            out[pos++] = (char)(0x80u | ((cp >> 6u) & 0x3Fu));
-            out[pos++] = (char)(0x80u | (cp & 0x3Fu));
+            out[pos++] = (unsigned char)(0xE0u | (cp >> 12u));
+            out[pos++] = (unsigned char)(0x80u | ((cp >> 6u) & 0x3Fu));
+            out[pos++] = (unsigned char)(0x80u | (cp & 0x3Fu));
         } else {
-            out[pos++] = (char)(0xF0u | (cp >> 18u));
-            out[pos++] = (char)(0x80u | ((cp >> 12u) & 0x3Fu));
-            out[pos++] = (char)(0x80u | ((cp >> 6u) & 0x3Fu));
-            out[pos++] = (char)(0x80u | (cp & 0x3Fu));
+            out[pos++] = (unsigned char)(0xF0u | (cp >> 18u));
+            out[pos++] = (unsigned char)(0x80u | ((cp >> 12u) & 0x3Fu));
+            out[pos++] = (unsigned char)(0x80u | ((cp >> 6u) & 0x3Fu));
+            out[pos++] = (unsigned char)(0x80u | (cp & 0x3Fu));
         }
     }
     out[pos] = '\0';
 
-    (*env)->ReleaseStringChars(env, str, chars);
-    return out;
+cleanup:
+    if (chars)
+        (*env)->ReleaseStringChars(env, str, chars);
+    return (char *)out;
 }
 
 static_assert(USHRT_MAX == UINT16_MAX);
@@ -210,8 +202,8 @@ static unsigned short clamp_u16_dim(jint value) {
 static unsigned short clamp_u16_product(jint a, jint b) {
     if (a <= 0 || b <= 0)
         return 0;
-    uint64_t product = (uint64_t)a * (uint64_t)b;
-    return product > USHRT_MAX ? USHRT_MAX : (unsigned short)product;
+    unsigned short product;
+    return ckd_mul(&product, a, b) ? USHRT_MAX : product;
 }
 
 static struct winsize make_winsize(jint rows, jint cols, jint cell_width, jint cell_height) {
@@ -324,7 +316,7 @@ static void deduplicate_envp_last_wins(char **envp, jsize count) {
             }
         }
         if (superseded) {
-            free(entry);
+            free_utf8(entry);
         } else {
             envp[write_idx++] = entry;
         }
@@ -571,9 +563,7 @@ static int create_subprocess(JNIEnv *env, char const *cmd, char const *cwd, char
             SIGHUP,  SIGINT,  SIGQUIT, SIGPIPE, SIGALRM, SIGTERM,
             SIGUSR1, SIGUSR2, SIGCHLD, SIGTSTP, SIGTTIN, SIGTTOU,
         };
-        struct sigaction default_action;
-        memset(&default_action, 0, sizeof(default_action));
-        default_action.sa_handler = SIG_DFL;
+        struct sigaction default_action = {.sa_handler = SIG_DFL};
         sigemptyset(&default_action.sa_mask);
         for (size_t i = 0; i < sizeof(signals_to_reset) / sizeof(signals_to_reset[0]); ++i) {
             sigaction(signals_to_reset[i], &default_action, nullptr);
@@ -630,7 +620,8 @@ JNIEXPORT jint JNICALL Java_com_termux_terminal_JNI_createSubprocess(
     if ((*env)->ExceptionCheck(env))
         goto cleanup;
     if (size > 0) {
-        if ((*env)->EnsureLocalCapacity(env, 1) != JNI_OK || (*env)->ExceptionCheck(env))
+        const jint capacity_status = (*env)->EnsureLocalCapacity(env, 1);
+        if ((*env)->ExceptionCheck(env) || capacity_status != JNI_OK)
             goto cleanup;
         // Reserve slot 0 for async-signal-safe ENOEXEC _PATH_BSHELL fallback; argv[0..] lives at
         // argv_storage[1..].
@@ -662,7 +653,8 @@ JNIEXPORT jint JNICALL Java_com_termux_terminal_JNI_createSubprocess(
     if ((*env)->ExceptionCheck(env))
         goto cleanup;
     if (size > 0) {
-        if ((*env)->EnsureLocalCapacity(env, 1) != JNI_OK || (*env)->ExceptionCheck(env))
+        const jint capacity_status = (*env)->EnsureLocalCapacity(env, 1);
+        if ((*env)->ExceptionCheck(env) || capacity_status != JNI_OK)
             goto cleanup;
         size_t entries;
         if (ckd_add(&entries, (size_t)size, 1u) || !(envp = calloc(entries, sizeof(*envp)))) {
@@ -700,14 +692,16 @@ JNIEXPORT jint JNICALL Java_com_termux_terminal_JNI_createSubprocess(
                             cell_width, cell_height);
 
 cleanup:
-    free(cmd_utf8);
-    free(cmd_cwd);
+    free_utf8(cmd_utf8);
+    free_utf8(cmd_cwd);
+    if (envp) {
+        free_strings(envp);
+        free(envp);
+    }
     if (argv_storage) {
-        for (char **item = argv_storage + 1; *item; ++item)
-            free(*item);
+        free_strings(argv_storage + 1);
         free(argv_storage);
     }
-    free_string_array(envp);
 
     if (error_message && !(*env)->ExceptionCheck(env))
         return throw_runtime_exception(env, error_message);

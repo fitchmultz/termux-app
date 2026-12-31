@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- android-target-sdk-28-fold8: Keep the existing shared UID so installed Termux plugins retain access. -->
+<!-- Keep the existing shared UID so installed Termux plugins retain access. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools"
     android:installLocation="internalOnly"
@@ -37,17 +37,17 @@
     <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" tools:ignore="ProtectedPermissions" />
     <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
 
-    <!-- android-target-sdk-28-fold8: Enable predictive Back on Fold 8 while retaining targetSdk 28. -->
+    <!-- Enable predictive Back on Fold 8 while retaining targetSdk 28. -->
     <application
         android:enableOnBackInvokedCallback="true"
         android:name=".app.TermuxApplication"
         android:allowBackup="false"
+        android:dataExtractionRules="@xml/termux_data_extraction_rules"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/application_name"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="false"
-        android:theme="@style/Theme.TermuxApp.DayNight.DarkActionBar"
-        tools:ignore="UnusedAttribute">
+        android:theme="@style/Theme.TermuxApp.DayNight.DarkActionBar">
 
         <activity
             android:name=".app.TermuxActivity"
@@ -143,7 +143,7 @@
             android:targetActivity=".app.api.file.FileReceiverActivity">
 
             <!-- This is a generic file viewer, so the filter matches MIME types rather than web URLs. -->
-            <intent-filter tools:ignore="AppLinkUrlError">
+            <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
 
                 <category android:name="android.intent.category.DEFAULT" />

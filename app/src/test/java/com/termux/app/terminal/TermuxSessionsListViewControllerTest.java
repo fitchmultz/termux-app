@@ -28,6 +28,7 @@ import org.robolectric.annotation.Config;
 import org.robolectric.shadows.ShadowAlertDialog;
 import org.robolectric.util.ReflectionHelpers;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
@@ -51,8 +52,9 @@ public class TermuxSessionsListViewControllerTest {
         TerminalSession failed = TestSessions.register("Failed", manager);
         TestSessions.markShell(failed, -1);
         ReflectionHelpers.setField(failed, "mShellExitStatus", 1);
-        manager.mTermuxSessions.add(null);
-        var adapter = new TermuxSessionsListViewController(activity, manager.mTermuxSessions);
+        var rows = new ArrayList<>(manager.mTermuxSessions);
+        rows.add(null);
+        var adapter = new TermuxSessionsListViewController(activity, rows);
         var parent = new ListView(activity);
         View row = adapter.getView(0, null, parent);
         TextView title = row.findViewById(R.id.session_title);
@@ -113,7 +115,9 @@ public class TermuxSessionsListViewControllerTest {
         ReflectionHelpers.setField(activity, "mTermuxService", service);
         ReflectionHelpers.setField(activity, "mTermuxTerminalSessionActivityClient",
             new TermuxTerminalSessionActivityClient(activity));
-        var adapter = new TermuxSessionsListViewController(activity, manager.mTermuxSessions);
+        var adapter = new TermuxSessionsListViewController(activity, service.getTermuxSessions());
+        assertThrows(UnsupportedOperationException.class, adapter::clear);
+        assertEquals(1, service.getTermuxSessionsSize());
         var parent = new ListView(activity);
 
         AlertDialog first = showActions(adapter, parent);
@@ -124,13 +128,15 @@ public class TermuxSessionsListViewControllerTest {
         assertSame(replacement, ReflectionHelpers.getField(adapter, "activeDialog"));
 
         // The removal can occur after the long press, while the old actions are still visible.
-        manager.mTermuxSessions.clear();
+        manager.untrackSession(registered);
+        assertEquals(0, adapter.getCount());
         Shadows.shadowOf(replacement).clickOnItem(1);
         assertSame(replacement, ShadowAlertDialog.getLatestAlertDialog());
         Shadows.shadowOf(Looper.getMainLooper()).idle();
         assertNull(ReflectionHelpers.getField(adapter, "activeDialog"));
 
-        manager.mTermuxSessions.add(registered);
+        manager.trackSession(registered);
+        assertEquals(1, adapter.getCount());
         AlertDialog live = showActions(adapter, parent);
         Shadows.shadowOf(live).clickOnItem(1);
         AlertDialog confirmation = ShadowAlertDialog.getLatestAlertDialog();

@@ -29,6 +29,10 @@ expected_package="package: name='com.termux.api' versionCode='$version_code' ver
 if [[ "$package_header" != "$expected_package" && "$package_header" != "$expected_package "* ]]; then
     fail "Companion package/version mismatch: expected $expected_package"
 fi
+grep -Fxq "sdkVersion:'28'" <<<"$badging" || fail "Companion minSdkVersion must be 28"
+if grep -Eq '^application-debuggable([[:space:]]|$)' <<<"$badging"; then
+    fail "Companion APK must not be application-debuggable"
+fi
 grep -Fxq "targetSdkVersion:'28'" <<<"$badging" || fail "Companion targetSdkVersion must be 28"
 manifest="$("$aapt" dump xmltree "$apk" AndroidManifest.xml)"
 grep -Eq 'android:sharedUserId\([^)]+\)="com\.termux"' <<<"$manifest" ||
