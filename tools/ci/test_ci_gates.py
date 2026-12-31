@@ -342,7 +342,10 @@ class NativeGateTest(HostTest):
             self.fail("a host C compiler is required")
         with self.assertRaisesRegex(SystemExit, "expected fatal uaf"):
             check_sanitizer_runtime(
-                [compiler, "-O1"], self.work, language="c", env=sanitizer_env()
+                [compiler, "-std=c23", "-O1"],
+                self.work,
+                language="c",
+                env=sanitizer_env(),
             )
 
     @unittest.skipUnless(
