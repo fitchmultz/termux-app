@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { lstatSync, readFileSync } from "node:fs";
+import { closeSync, lstatSync, openSync, readFileSync, readSync } from "node:fs";
 import { basename, dirname, extname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { inspect, TextDecoder } from "node:util";
@@ -291,8 +291,8 @@ function yamlErrors(source, workflow) {
   return errors;
 }
 
-/** @param {string} root @param {string} path */
-function readWorktreeFile(root, path) {
+/** @param {string} root @param {string} path @param {boolean} needsShebang */
+function readWorktreeFile(root, path, needsShebang) {
   let dir = root;
   for (const parent of path.split("/").slice(0, -1)) {
     dir = join(dir, parent);
@@ -301,13 +301,45 @@ function readWorktreeFile(root, path) {
     }
   }
   const file = join(root, path);
-  return lstatSync(file, { throwIfNoEntry: false })?.isFile() === true ? readFileSync(file) : null;
+  if (lstatSync(file, { throwIfNoEntry: false })?.isFile() !== true) {
+    return null;
+  }
+  if (!needsShebang) {
+    return readFileSync(file);
+  }
+  const fd = openSync(file, "r");
+  try {
+    return hasShellShebang(fd) ? readFileSync(fd) : null;
+  } finally {
+    closeSync(fd);
+  }
 }
 
-/** @param {Buffer} bytes */
-function hasShellShebang(bytes) {
-  const newline = bytes.indexOf(0x0a);
-  return SHELL_SHEBANG.test(bytes.toString("latin1", 0, newline === -1 ? bytes.length : newline));
+/** @param {number} fd */
+function hasShellShebang(fd) {
+  const chunk = Buffer.alloc(4096);
+  // Positional reads leave the descriptor at byte zero for readFileSync.
+  for (let offset = 0; offset < 2;) {
+    const count = readSync(fd, chunk, offset, 2 - offset, offset);
+    if (count === 0) {
+      return false;
+    }
+    offset += count;
+  }
+  if (chunk.toString("latin1", 0, 2) !== "#!") {
+    return false;
+  }
+  let line = "#!";
+  let offset = 2;
+  for (;;) {
+    const count = readSync(fd, chunk, 0, chunk.length, offset);
+    const newline = chunk.subarray(0, count).indexOf(0x0a);
+    line += chunk.toString("latin1", 0, newline === -1 ? count : newline);
+    if (newline !== -1 || count === 0) {
+      return SHELL_SHEBANG.test(line);
+    }
+    offset += count;
+  }
 }
 
 /** @param {string} root @param {string} path */
@@ -321,8 +353,8 @@ function sourceErrors(root, path) {
   if (!yaml && !shell && suffix !== "") {
     return [];
   }
-  const bytes = readWorktreeFile(root, path);
-  if (bytes === null || (!yaml && !shell && !hasShellShebang(bytes))) {
+  const bytes = readWorktreeFile(root, path, !yaml && !shell);
+  if (bytes === null) {
     return [];
   }
   const source = UTF8.decode(bytes);
